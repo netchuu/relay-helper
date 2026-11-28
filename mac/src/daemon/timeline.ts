@@ -190,6 +190,26 @@ function recordedOutput(entry: TimelineEntry, block: Block, alone: boolean): str
   return [stdout.trimEnd(), stderr].filter((part) => part.trim()).join("\n");
 }
 
+/** A shell command's exit status from its result: the "Exit code N" line of a failure, 0 for a result without error. */
+function exitCodeOf(entry: TimelineEntry, block: Block): number | null {
+  const text = textOf(block.content);
+  if (!block.is_error) {
+    if (launchedInBackground(entry, block)) return null;
+    // Claude Code reports some non-zero exits (grep finding nothing) without is_error
+    const r = entry?.toolUseResult;
+    if (r && typeof r === "object" && !Array.isArray(r)) {
+      const { returnCodeInterpretation, interrupted } = r as {
+        returnCodeInterpretation?: unknown;
+        interrupted?: unknown;
+      };
+      if (returnCodeInterpretation || interrupted === true) return null;
+    }
+    return 0;
+  }
+  const exit = /^Exit code (\d+)(?:\n|$)/.exec(text);
+  return exit ? Number(exit[1]) : null;
+}
+
 /** A shell command's result that only says it went to the background: its time is not the command's. */
 function launchedInBackground(entry: TimelineEntry, block: Block): boolean {
   const r = entry?.toolUseResult;
@@ -521,6 +541,13 @@ export class TimelineReader {
             delete step.added;
             delete step.removed;
             touched = true;
+          }
+          if (step.tool === "Bash" && !this.sidechain && step.exitCode === undefined) {
+            const code = exitCodeOf(entry, block);
+            if (code !== null) {
+              step.exitCode = code;
+              touched = true;
+            }
           }
           if (step.kind === "run" && !this.sidechain && step.output === undefined) {
             const alone = content.filter((b) => (b as Block | null)?.type === "tool_result").length === 1;

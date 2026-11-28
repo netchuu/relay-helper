@@ -100,6 +100,8 @@ const TurnStepBase = z.object({
     .optional(),
   /** Lines before `output` were left out. Sent only when true. */
   outputCut: z.boolean().optional(),
+  /** A shell command's exit status once it has ended: 0 when it went well, the code when it failed. */
+  exitCode: z.number().int().nonnegative().optional(),
   // agent-progress: an agent's or workflow's step. Older phones ignore these.
   /** The agent is still running: its label is in the live form ("Running an agent: …"), not "Ran …". */
   running: z.boolean().optional(),

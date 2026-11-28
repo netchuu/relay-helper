@@ -232,7 +232,8 @@
             "tool": "Bash",
             "title": "Search working folder for a missing-file match and list contents",
             "detail": "find /Users/me/Projects/scratch -iname '*missing*' 2>/dev/null; ls -la /Users/me/Projects/scratch",
-            "durationMs": 1042
+            "durationMs": 1042,
+            "exitCode": 0
           }
         ],
         "thoughts": [
