@@ -2,7 +2,7 @@
 
 // Published on the support and privacy pages; the App Store needs a reachable contact.
 const SUPPORT_EMAIL = "medenov.azamat.t@gmail.com";
-const UPDATED = "25 November 2026";
+const UPDATED = "29 November 2026";
 const TERMS_UPDATED = "25 November 2026";
 
 const PAGES: Record<string, { title: string; body: string }> = {
@@ -106,8 +106,10 @@ See <a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>.</
 
 <h2>Photos and voice</h2>
 <p>Photos you pick in the app are sent, encrypted, to Claude Code on your Mac, and the app asks for access to your
-photos or camera only when you use them. Dictation uses Apple's speech recognition on your iPhone: the audio stays
-on the phone, and only the text you choose to send goes out.</p>
+photos or camera only when you use them. Dictation uses Apple's speech recognition, on your iPhone when the
+language's model is installed. Otherwise Apple's speech service may process the audio, under
+<a href="https://www.apple.com/legal/privacy/">Apple's privacy policy</a>. Only the text you choose to send goes to
+your Mac.</p>
 
 <h2>Subscriptions</h2>
 <p>Apple handles the subscription. We don't see your name, Apple ID or payment details.</p>
