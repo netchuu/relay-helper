@@ -340,9 +340,11 @@ function modelChangeable(s: SessionRecord): boolean {
   return terminalRoutesOf(s, { promised: isAppSession(s) }).length > 0;
 }
 
-/** Whether Shift+Tab can reach the session: its own terminal is a Relay host or `relay wrap`, which also read the screen. */
+/** Whether Shift+Tab can reach the session: a Relay host or `relay wrap`, or a terminal the helper types into and reads (iTerm, tmux, WezTerm, kitty). */
 function modeChangeable(s: SessionRecord): boolean {
-  return !s.runsInHelper && !s.idleStopped && !!s.ptySocket && !!s.ptyToken && !!s.pid;
+  if (s.runsInHelper || s.idleStopped) return false;
+  if (s.ptySocket) return !!s.ptyToken && !!s.pid;
+  return terminalRoutesOf(s, { promised: true }).length > 0;
 }
 
 /** What still runs in the background (background-work); left out when nothing does. */

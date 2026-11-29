@@ -1,6 +1,7 @@
 /** Switching Claude Code's permission mode the way the terminal does: Shift+Tab, until the footer shows the mode. */
 import { notePermissionMode, noteSeenModes, seenModesOf } from "./held.ts";
-import type { TypeOps } from "./inject.ts";
+import { pressShiftTab, readScreen, type TypeOps } from "./inject.ts";
+import type { SessionRecord } from "./registry.ts";
 
 /** The modes the phone offers for any session; the rest join once the session has shown them. */
 const ALWAYS = ["default", "acceptEdits", "plan"];
@@ -49,6 +50,16 @@ export interface SwitchOptions {
   maxPresses?: number;
 }
 
+/** A keyboard and screen to switch by: Relay's own pty, or the tab or pane the session runs in. */
+interface Keyboard {
+  /** The screen's text; null when it can't be read. */
+  read(): Promise<string | null>;
+  /** Presses Shift+Tab; a reason when it didn't land. */
+  press(): Promise<{ ok: true } | { ok: false; reason?: string }>;
+}
+
+const CANT = "This session's mode can't be changed from the phone.";
+
 /** Presses Shift+Tab until the footer shows `target`; returns the mode shown. Throws ModeSwitchError with a sentence for the phone. */
 export async function switchPermissionMode(
   session: SwitchTarget,
@@ -56,19 +67,58 @@ export async function switchPermissionMode(
   ops: Pick<TypeOps, "ptyScreen" | "ptyShiftTab">,
   opts: SwitchOptions = {},
 ): Promise<string> {
-  const { settleMs = 1500, maxPresses = 6 } = opts;
   const { ptySocket, ptyToken, pid } = session;
-  if (!ptySocket || !ptyToken || !pid || !ops.ptyScreen || !ops.ptyShiftTab)
-    throw new ModeSwitchError("This session's mode can't be changed from the phone.");
   const { ptyScreen, ptyShiftTab } = ops;
+  if (!ptySocket || !ptyToken || !pid || !ptyScreen || !ptyShiftTab) throw new ModeSwitchError(CANT);
+  return cycleTo(
+    session.id,
+    {
+      read: () => ptyScreen(ptySocket, ptyToken),
+      press: async () => (await ptyShiftTab(ptySocket, ptyToken, pid).catch(() => null)) ?? { ok: false },
+    },
+    target,
+    opts,
+  );
+}
+
+/** The same for a session in a terminal Relay didn't start (iTerm, tmux, WezTerm, kitty): the helper reads the screen and types the key the way it types a reply. */
+export async function switchInTerminal(
+  session: SessionRecord,
+  target: string,
+  ops: TypeOps,
+  opts: SwitchOptions = {},
+): Promise<string> {
+  return cycleTo(
+    session.id,
+    {
+      read: async () => (await readScreen(session, ops)) ?? null,
+      press: async () => {
+        const res = await pressShiftTab(session, ops).catch(() => "none" as const);
+        return res === "pressed"
+          ? { ok: true }
+          : { ok: false, reason: res === "front" ? "not_foreground" : "" };
+      },
+    },
+    target,
+    opts,
+  );
+}
+
+async function cycleTo(
+  sessionId: string,
+  kb: Keyboard,
+  target: string,
+  opts: SwitchOptions,
+): Promise<string> {
+  const { settleMs = 1500, maxPresses = 6 } = opts;
   const read = async () => {
-    const screen = await ptyScreen(ptySocket, ptyToken);
+    const screen = await kb.read();
     return screen === null ? null : modeFromScreen(screen);
   };
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   let shown = await read();
   if (shown === null) throw new ModeSwitchError("Claude Code's screen can't be read right now.");
-  noteShown(session.id, shown);
+  noteShown(sessionId, shown);
   if (shown === target) return shown;
   const covered = new ModeSwitchError(
     "Claude Code is showing a question. Answer it at the computer, then try again.",
@@ -77,15 +127,13 @@ export async function switchPermissionMode(
     if (press > 0) {
       shown = await read();
       if (shown === null) throw covered;
-      noteShown(session.id, shown);
+      noteShown(sessionId, shown);
       if (shown === target) return shown;
     }
-    const reply = await ptyShiftTab(ptySocket, ptyToken, pid).catch(() => null);
-    if (!reply?.ok)
+    const reply = await kb.press();
+    if (!reply.ok)
       throw new ModeSwitchError(
-        reply?.reason === "not_foreground"
-          ? "Claude Code isn't in front at the computer."
-          : "This session's mode can't be changed from the phone.",
+        reply.reason === "not_foreground" ? "Claude Code isn't in front at the computer." : CANT,
       );
     const before: string | null = shown;
     const until = Date.now() + settleMs;
@@ -95,7 +143,7 @@ export async function switchPermissionMode(
       if ((shown !== null && shown !== before) || Date.now() >= until) break;
     }
     if (shown === null) throw covered;
-    noteShown(session.id, shown);
+    noteShown(sessionId, shown);
     if (shown === target) return shown;
   }
   throw new ModeSwitchError(

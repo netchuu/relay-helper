@@ -33,6 +33,7 @@ import {
   paneEscape,
   paneInfo,
   paneScreen,
+  paneShiftTab,
   paneStash,
   paneTargetOf,
   paneType,
@@ -176,6 +177,10 @@ export interface TypeOps {
   ptyEscape?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   tmuxEscape?(socket: string, pane: string): Promise<void>;
   paneEscape?(target: PaneTarget): Promise<void>;
+  /** Shift+Tab in a tab, tmux pane or WezTerm/kitty pane, to switch the permission mode. Absent: that route can't. */
+  tmuxShiftTab?(socket: string, pane: string): Promise<void>;
+  paneShiftTab?(target: PaneTarget): Promise<void>;
+  shiftTab?(route: TypingRoute, tty: string): Promise<boolean>;
   escape?(route: TypingRoute, tty: string): Promise<boolean>;
   paneInfo?(target: PaneTarget): Promise<PaneInfo | null>;
   routes(termProgram: string | null): TypingRoute[];
@@ -262,6 +267,9 @@ export const defaultTypeOps: TypeOps = {
   ptyShiftTab: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "shiftTab" }),
   tmuxEscape,
   paneEscape,
+  tmuxShiftTab,
+  paneShiftTab,
+  shiftTab: (route, tty) => platform.typing.key(route, tty, "shiftTab"),
   escape: (route, tty) => platform.typing.key(route, tty, "escape"),
   arrow: (route, tty, key) => platform.typing.key(route, tty, key),
   enter: (route, tty) => platform.typing.key(route, tty, "enter"),
@@ -636,7 +644,7 @@ export function draftSubmitted(sessionId: string, prompt: string): void {
   }
 }
 
-type KeyName = "enter" | "escape" | "stash" | "clear" | "up" | "down" | "x";
+type KeyName = "enter" | "escape" | "stash" | "clear" | "up" | "down" | "x" | "shiftTab";
 
 /** What a route does with a message: typed whole, typed in part (text went in, then a step failed), or not at all. */
 type TypeOutcome = "sent" | "partial" | "failed";
@@ -717,13 +725,15 @@ function typeWire(ops: TypeOps): Wire {
       const press =
         key === "enter"
           ? ops.tmuxEnter
-          : key === "stash"
-            ? ops.tmuxStash
-            : key === "clear"
-              ? ops.tmuxClear
-              : key === "x"
-                ? ops.tmuxX
-                : undefined;
+          : key === "shiftTab"
+            ? ops.tmuxShiftTab
+            : key === "stash"
+              ? ops.tmuxStash
+              : key === "clear"
+                ? ops.tmuxClear
+                : key === "x"
+                  ? ops.tmuxX
+                  : undefined;
       if (!press) throw new DeliveryError("no such key");
       await press(socket, pane);
     },
@@ -745,13 +755,15 @@ function typeWire(ops: TypeOps): Wire {
       const press =
         key === "enter"
           ? ops.paneEnter
-          : key === "stash"
-            ? ops.paneStash
-            : key === "clear"
-              ? ops.paneClear
-              : key === "x"
-                ? ops.paneX
-                : undefined;
+          : key === "shiftTab"
+            ? ops.paneShiftTab
+            : key === "stash"
+              ? ops.paneStash
+              : key === "clear"
+                ? ops.paneClear
+                : key === "x"
+                  ? ops.paneX
+                  : undefined;
       if (!press) throw new DeliveryError("no such key");
       await press(target);
     },
@@ -768,9 +780,11 @@ function typeWire(ops: TypeOps): Wire {
             ? ops.clear(route, tty)
             : key === "escape" && ops.escape
               ? ops.escape(route, tty)
-              : (key === "up" || key === "down") && ops.arrow
-                ? ops.arrow(route, tty, key)
-                : false,
+              : key === "shiftTab" && ops.shiftTab
+                ? ops.shiftTab(route, tty)
+                : (key === "up" || key === "down") && ops.arrow
+                  ? ops.arrow(route, tty, key)
+                  : false,
     ttyOf: (pid) => ops.ttyOf(pid, procs),
     viewerTtyOf:
       ops.viewerTtyOf && ((pid, cwd) => ops.viewerTtyOf?.(pid, cwd, procs) ?? Promise.resolve(null)),
@@ -1322,6 +1336,24 @@ async function stopInPanel(
   return answer("unreachable", TASK_WORDS.notStopped);
 }
 
+/** Shift+Tab in the session's own terminal tab or pane (not a Relay pty); "front" when no route found Claude Code in front, "none" when there is no route or a key didn't land. */
+export async function pressShiftTab(
+  session: SessionRecord,
+  ops: TypeOps = defaultTypeOps,
+): Promise<"pressed" | "front" | "none"> {
+  let found = false;
+  let reached = false;
+  for (const route of routesFor(session, typeWire(ops))) {
+    if (route.kind === "pty") continue;
+    found = true;
+    const ready = await route.probe().catch(() => null);
+    if (!ready) continue;
+    reached = true;
+    if (await ready.key("shiftTab")) return "pressed";
+  }
+  return found && !reached ? "front" : "none";
+}
+
 /** The session's terminal screen, escape codes included; null or undefined when no route can read it. Quiet. */
 export async function readScreen(
   session: SessionRecord,
@@ -1859,6 +1891,18 @@ async function tmuxStash(socket: string, pane: string): Promise<void> {
 /** Esc in a tmux pane: the key alone, no Enter. */
 export function tmuxEscapeArgs(socket: string, pane: string): string[] {
   return ["tmux", "-S", socket, "send-keys", "-t", pane, "Escape"];
+}
+
+async function tmuxShiftTab(socket: string, pane: string): Promise<void> {
+  await tmuxLeaveMode(socket, pane);
+  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, "BTab"], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    env: { PATH: CHILD_PATH },
+  });
+  const code = await proc.exited;
+  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
 }
 
 async function tmuxEscape(socket: string, pane: string): Promise<void> {

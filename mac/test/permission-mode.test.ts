@@ -166,9 +166,9 @@ function helper(env: Record<string, unknown>, cycle: string[]) {
 describe("session.permissionMode", () => {
   const env = { pty: "/tmp/p.sock", ptyToken: "t", claudePid: 77 };
 
-  test("the session lists the modes only where Shift+Tab can reach it", () => {
+  test("the session lists the modes only where Shift+Tab can reach it (no terminal known: none)", () => {
     const wrapped = helper(env, ["default"]).registry;
-    const plain = helper({ termProgram: "iTerm.app", claudePid: 77 }, ["default"]).registry;
+    const plain = helper({ claudePid: 77 }, ["default"]).registry;
     const withModes = Session.parse(publicSession(wrapped.get("s1") as never));
     expect(withModes.permissionModes).toEqual(["default", "acceptEdits", "plan"]);
     expect(Session.parse(publicSession(plain.get("s1") as never)).permissionModes).toBeUndefined();

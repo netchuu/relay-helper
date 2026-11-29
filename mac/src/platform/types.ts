@@ -84,7 +84,7 @@ export interface Platform {
     key(
       route: TypingRoute,
       tty: string,
-      key: "escape" | "enter" | "stash" | "clear" | "up" | "down",
+      key: "escape" | "enter" | "stash" | "clear" | "up" | "down" | "shiftTab",
     ): Promise<boolean>;
     /** Seconds since a key was last pressed on this computer's keyboard (not the mouse); null when unknown. */
     keyIdleSeconds?(): number | null;

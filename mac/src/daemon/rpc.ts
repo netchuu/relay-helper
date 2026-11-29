@@ -55,7 +55,7 @@ import {
 import { liveActions, liveMessages, parseMessagesJson } from "./messages.ts";
 import type { Notifier } from "./notifier.ts";
 import { pendingPicks } from "./pendingPick.ts";
-import { ModeSwitchError, offeredModes, switchPermissionMode } from "./permissionMode.ts";
+import { ModeSwitchError, offeredModes, switchInTerminal, switchPermissionMode } from "./permissionMode.ts";
 import type { PresenceMonitor } from "./presence.ts";
 import { fitEvent, fitPrompts } from "./promptFit.ts";
 import {
@@ -603,7 +603,9 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         throw new RpcFailure("unavailable", "This session can't switch to that mode.");
       try {
         const shown = await inOrder(sessionId, () =>
-          switchPermissionMode(session, mode, d.typeOps ?? defaultTypeOps),
+          session.ptySocket
+            ? switchPermissionMode(session, mode, d.typeOps ?? defaultTypeOps)
+            : switchInTerminal(session, mode, d.typeOps ?? defaultTypeOps),
         );
         audit(d.db, actor, "session.permissionMode", { sessionId, mode: shown });
         return { mode: shown } satisfies PermissionModeResult;

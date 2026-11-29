@@ -88,6 +88,11 @@ export function paneEscapeSteps(target: PaneTarget): PaneStep[] {
   return [sendText(target, "\u001b", false)];
 }
 
+/** Shift+Tab alone: Claude Code cycles its permission mode with it. */
+export function paneShiftTabSteps(target: PaneTarget): PaneStep[] {
+  return [sendText(target, "\u001b[Z", false)];
+}
+
 /** The letter x alone: Claude Code's `/tasks` list stops the task under the cursor with it. */
 export function paneXSteps(target: PaneTarget): PaneStep[] {
   return [sendText(target, "x", false)];
@@ -184,6 +189,10 @@ export async function paneArrow(target: PaneTarget, key: "up" | "down"): Promise
 
 export async function paneX(target: PaneTarget): Promise<void> {
   await runSteps(target, paneXSteps(target), "send-text");
+}
+
+export async function paneShiftTab(target: PaneTarget): Promise<void> {
+  await runSteps(target, paneShiftTabSteps(target), "send-text");
 }
 
 export async function paneEscape(target: PaneTarget): Promise<void> {

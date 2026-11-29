@@ -287,6 +287,12 @@ export const ITERM_ARROW_SCRIPTS = {
   down: ITERM_ESCAPE_SCRIPT.replace("(character id 27)", '((character id 27) & "[B")'),
 };
 
+/** Shift+Tab for iTerm2, which cycles Claude Code's permission mode: ESC [ Z with no Enter after. */
+export const ITERM_SHIFT_TAB_SCRIPT = ITERM_ESCAPE_SCRIPT.replace(
+  "(character id 27)",
+  '((character id 27) & "[Z")',
+);
+
 /** Enter alone, for a typed message that sat unsent: `write text ""` is a bare Return. */
 export const ENTER_SCRIPTS: Record<TypingRoute, string> = {
   iterm: `on run argv
@@ -311,7 +317,7 @@ end run`,
 export async function keyIntoTerminalApp(
   app: TypingRoute,
   tty: string,
-  key: "escape" | "enter" | "stash" | "clear" | "up" | "down",
+  key: "escape" | "enter" | "stash" | "clear" | "up" | "down" | "shiftTab",
 ): Promise<boolean> {
   if (key !== "enter" && app !== "iterm") return false;
   const script =
@@ -323,7 +329,9 @@ export async function keyIntoTerminalApp(
           ? ITERM_CLEAR_SCRIPT
           : key === "up" || key === "down"
             ? ITERM_ARROW_SCRIPTS[key]
-            : ITERM_ESCAPE_SCRIPT;
+            : key === "shiftTab"
+              ? ITERM_SHIFT_TAB_SCRIPT
+              : ITERM_ESCAPE_SCRIPT;
   const res = await run(["osascript", "-e", script, tty], { timeoutMs: 10_000 });
   noteAutomation(app, res.err, res.out === "ok");
   if (res.out !== "ok")
