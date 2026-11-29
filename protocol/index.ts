@@ -399,6 +399,21 @@ export type TurnStats = z.infer<typeof TurnStats>;
 export const TurnCommand = z.object({ name: z.string(), args: z.string().optional() });
 export type TurnCommand = z.infer<typeof TurnCommand>;
 
+/**
+ * What a `!` command (Claude Code's bash mode) printed: redacted, without control codes, each part cut like a step's
+ * output (its last lines). The command is in `Turn.prompt` as `! command`; `Turn.summary` holds both parts as text.
+ */
+export const TurnBash = z.object({
+  stdout: z.string().max(TURN_STEP_OUTPUT_UNITS),
+  stderr: z.string().max(TURN_STEP_OUTPUT_UNITS),
+  /** Lines before what is kept were left out. Sent only when true. */
+  cut: z.boolean().optional(),
+  /** Which part lost its first lines. Sent only when true; `cut` is true when either is. */
+  stdoutCut: z.boolean().optional(),
+  stderrCut: z.boolean().optional(),
+});
+export type TurnBash = z.infer<typeof TurnBash>;
+
 export const Turn = z.object({
   id: z.string(),
   sessionId: z.string(),
@@ -430,6 +445,8 @@ export const Turn = z.object({
   attachments: z.array(AttachmentRef).optional(),
   /** Set on a turn made by a slash command Claude Code ran itself; never pushed as done. Older phones show an ordinary turn. */
   command: TurnCommand.optional(),
+  /** Set on the turn of a `!` command once it ended. While it runs, the live turn's prompt starts with `!`. Older phones show an ordinary turn. */
+  bash: TurnBash.optional(),
 });
 export type Turn = z.infer<typeof Turn>;
 

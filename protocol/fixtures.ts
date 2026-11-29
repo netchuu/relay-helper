@@ -1204,6 +1204,71 @@ const commandTurns = {
   }),
 };
 
+// `!` commands (bash mode): the prompt is `! command`, the summary holds both parts for phones that don't know `bash`.
+const bashTurn = (id: string, command: string, stdout: string, stderr: string, at: number) =>
+  Turn.parse({
+    id,
+    sessionId: session.id,
+    prompt: `! ${command}`,
+    summary: [stdout, stderr].filter(Boolean).join("\n"),
+    fullLength: [stdout, stderr].filter(Boolean).join("\n").length,
+    truncated: false,
+    stats: { durationMs: null, toolCalls: 0, filesEdited: [] },
+    failed: stderr !== "" && stdout === "",
+    startedAt: at,
+    endedAt: at + 2000,
+    bash: { stdout, stderr },
+  });
+const bashTurns = {
+  // No exit code in the transcript: failed when only stderr has text.
+  failed: bashTurn(
+    "t_bash_failed",
+    "cd ~/Projects/my-app && git pu",
+    "",
+    "git: 'pu' is not a git command. See 'git --help'.\n\nThe most similar commands are\n\tpull\n\tpush\n\tp4",
+    now - 5000,
+  ),
+  done: bashTurn(
+    "t_bash_done",
+    "cd ~/Projects/my-app && git push",
+    "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+    "",
+    now - 3000,
+  ),
+  doneStarted: RelayEvent.parse({
+    seq: 80,
+    ts: now,
+    type: "turn.started",
+    turnId: "t_bash_done",
+    sessionId: session.id,
+    prompt: "! cd ~/Projects/my-app && git push",
+    startedAt: now - 3000,
+    sendId,
+  }),
+  doneEnded: RelayEvent.parse({
+    seq: 81,
+    ts: now,
+    type: "turn.done",
+    turn: bashTurn(
+      "t_bash_done",
+      "cd ~/Projects/my-app && git push",
+      "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+      "",
+      now - 3000,
+    ),
+  }),
+  // Only stderr lost its first lines.
+  stderrCut: Turn.parse({
+    ...bashTurn("t_bash_stderr_cut", "make", "built", "warning: last", now - 2000),
+    bash: { stdout: "built", stderr: "warning: last", cut: true, stderrCut: true },
+  }),
+  // A phone that doesn't know `bash` shows an ordinary turn.
+  withoutBash: Turn.parse({
+    ...bashTurn("t_bash_old", "echo hi", "hi", "", now - 1000),
+    bash: undefined,
+  }),
+};
+
 // How a session ended, and which session took over.
 const endedSession = (endReason: string, extra: Record<string, unknown> = {}) =>
   Session.parse({ ...session, status: "ended", canReceive: false, endReason, ...extra });
@@ -1365,6 +1430,7 @@ write("permission-mode.json", permissionMode);
 write("plan-approval.json", planApproval);
 write("commands.json", { ...commandsWithMenus });
 write("command-turns.json", commandTurns);
+write("bash-turns.json", bashTurns);
 write("session-ends.json", sessionEnds);
 write("dialogs.json", dialogs);
 write("start.json", start);

@@ -344,6 +344,29 @@ export function parseCommandPrinted(text: string): string | null {
   return m ? (m[1] ?? "") : null;
 }
 
+/** The command of a `!` message (Claude Code's bash mode) as its input entry writes it, or null for any other text. */
+export function parseBashInput(text: string): string | null {
+  const m = /^<bash-input>([\s\S]*?)<\/bash-input>$/.exec(text.trim());
+  return m ? (m[1] ?? "").trim() : null;
+}
+
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+
+/** Claude Code escapes what a `!` command printed as HTML; `&amp;` goes last so `&amp;lt;` stays `&lt;`. */
+function unescapeEntities(text: string): string {
+  return text
+    .replace(/&(lt|gt|quot|apos|#39);/g, (_, name: string) => ENTITIES[name] ?? "")
+    .replace(/&amp;/g, "&");
+}
+
+/** What a `!` command printed (its stdout and stderr entry), decoded, or null for any other text. */
+export function parseBashPrinted(text: string): { stdout: string; stderr: string } | null {
+  const m = /^<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?$/.exec(
+    text.trim(),
+  );
+  return m ? { stdout: unescapeEntities(m[1] ?? ""), stderr: unescapeEntities(m[2] ?? "") } : null;
+}
+
 /** The text of a command echo or its output: a user entry's message, or a system `local_command` entry's content. */
 export function commandText(entry: TimelineEntry): string {
   if (!entry || entry.isMeta || entry.isSidechain) return "";
@@ -364,7 +387,7 @@ export function markShownAsTurn(...uuids: (string | undefined)[]): void {
 
 /** A slash command's echo or printed output: it belongs to the prompt that follows it, not the turn before. */
 export function isCommandEntry(entry: TimelineEntry): boolean {
-  return /^<(command-name|local-command-)/.test(commandText(entry).trim());
+  return /^<(command-name|local-command-|bash-input|bash-stdout)/.test(commandText(entry).trim());
 }
 
 export class TimelineReader {

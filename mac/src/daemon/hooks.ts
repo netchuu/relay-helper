@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { TURN_MESSAGES_MAX, type Turn, type TurnCommand, type TurnStats } from "../../../protocol/index.ts";
+import {
+  TURN_MESSAGES_MAX,
+  type Turn,
+  type TurnBash,
+  type TurnCommand,
+  type TurnStats,
+} from "../../../protocol/index.ts";
 import type { RelayConfig } from "../config.ts";
 import { log } from "../log.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from "./attachments.ts";
 import { BackgroundTracker } from "./background.ts";
 import type { Broker, HookReply } from "./broker.ts";
-import { type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
+import { type BashEvent, type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
 import type { DB } from "./db.ts";
 import { type ElicitationInput, elicitationQuestion, type PermissionRequestInput } from "./decisions.ts";
 import { type DialogWatcher, HOOK_DIALOGS } from "./dialogWatch.ts";
@@ -279,6 +285,8 @@ export class HookHandler {
   /** Tests shorten it. */
   compactGiveUpMs = COMPACT_GIVE_UP_MS;
   private readonly localCommands = new LocalCommandReader();
+  /** The `!` command each session is running: its turn is open from the input entry to the output entry. */
+  private readonly bashRuns = new Map<string, string>();
   /** The phone's `sendId` of each turn it started, for a block that comes after the turn began. */
   private readonly turnSends = new Map<string, { sessionId: string; sendId: string; at: number }>();
   private readonly reportedHookErrors = new Map<string, Set<string>>();
@@ -670,6 +678,7 @@ export class HookHandler {
       case "SessionEnd":
         if (endedBefore?.status !== "ended") this.settlePhoneSends(sessionId, str("reason"), session.cwd);
         this.d.broker.settleFromSessionEvent(sessionId, { hookEventName: event });
+        this.endBash(sessionId, session.cwd);
         this.background.clear(sessionId);
         this.steps.clear(sessionId);
         this.messages.clear(sessionId);
@@ -865,6 +874,8 @@ export class HookHandler {
     // The helper's own hook drops the phone's entry while another hook may still block the prompt.
     for (const send of this.turnSends.values())
       if (now - send.at < SLASH_WATCH_MS && this.openTurn(send.sessionId)) ids.add(send.sessionId);
+    // A `!` command can run long: its output is looked for until it comes.
+    for (const id of this.bashRuns.keys()) ids.add(id);
     return [...ids];
   }
 
@@ -879,6 +890,55 @@ export class HookHandler {
     for (const command of found) this.commandTurn(sessionId, command, cwd ?? session.cwd);
     for (const trace of this.localCommands.takeTraces(sessionId))
       this.hookTrace(sessionId, trace, session.cwd);
+    for (const event of this.localCommands.takeBash(sessionId))
+      this.bashEvent(sessionId, event, cwd ?? session.cwd);
+  }
+
+  /** A `!` command is a turn of its own: open while it runs, done with what it printed. */
+  private bashEvent(sessionId: string, event: BashEvent, cwd: string | null): void {
+    if (event.kind === "start") {
+      // Another command began: the one before printed nothing we saw.
+      this.endBash(sessionId, cwd);
+      // Inside a model turn (Claude's own shell calls never write these entries) there is nothing to open.
+      if (this.openTurn(sessionId) || this.stopping.has(sessionId)) return;
+      const line = `! ${event.command}`;
+      const typed = (phoneTyped.get(sessionId) ?? []).findLast(
+        (e) => squash(e.text).replace(/^! ?/, "") === squash(event.command),
+      );
+      if (typed) removeTyped(sessionId, typed);
+      else if (!this.d.registry.ownedByHelper(sessionId)) this.d.presence.noteLocalActivity();
+      markShownAsTurn(event.uuid);
+      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);
+      this.bashRuns.set(sessionId, turnId);
+      this.d.registry.setStatus(sessionId, "working", { title: oneLine(redact(line), 120) });
+      return;
+    }
+    markShownAsTurn(event.uuid);
+    this.endBash(sessionId, cwd, event);
+  }
+
+  /** Finishes the session's `!` turn: with what it printed, or empty when the output never came. */
+  private endBash(sessionId: string, cwd: string | null, printed?: { stdout: string; stderr: string }): void {
+    const turnId = this.bashRuns.get(sessionId);
+    if (!turnId) return;
+    this.bashRuns.delete(sessionId);
+    const open = this.openTurn(sessionId);
+    if (!open || open.id !== turnId) return;
+    const out = shownOutput(printed?.stdout ?? "");
+    const err = shownOutput(printed?.stderr ?? "");
+    const stdout = out.output ?? "";
+    const stderr = err.output ?? "";
+    const stdoutCut = out.outputCut === true;
+    const stderrCut = err.outputCut === true;
+    const text = [stdout, stderr].filter(Boolean).join("\n");
+    this.finishTurn(sessionId, open, text, stderr !== "" && stdout === "", null, cwd, undefined, undefined, {
+      stdout,
+      stderr,
+      ...(stdoutCut || stderrCut ? { cut: true } : {}),
+      ...(stdoutCut ? { stdoutCut: true } : {}),
+      ...(stderrCut ? { stderrCut: true } : {}),
+    });
+    this.d.registry.setStatus(sessionId, "idle");
   }
 
   /** A hook stopped a prompt, or failed: the phone's message gets its outcome, a failure an error notice. */
@@ -914,6 +974,7 @@ export class HookHandler {
 
   /** A model turn is about to start: a command echo still held was a local command with no output. */
   private flushCommands(sessionId: string, cwd: string | null): void {
+    this.endBash(sessionId, cwd);
     for (const command of this.localCommands.flush(sessionId)) this.commandTurn(sessionId, command, cwd);
   }
 
@@ -1059,14 +1120,14 @@ export class HookHandler {
     cwd: string | null,
     shown?: string,
     command?: TurnCommand,
+    bash?: TurnBash,
   ): Turn {
     const id = open?.id ?? newId("t");
     this.turnSends.delete(id);
     const full = redact(shown ?? rawText);
     // A command's output is already cut to its last lines: shown whole, not as an answer's preview.
-    const { text: summary, truncated } = command
-      ? { text: full, truncated: false }
-      : compact(full, this.d.config.previewChars);
+    const { text: summary, truncated } =
+      command || bash ? { text: full, truncated: false } : compact(full, this.d.config.previewChars);
     // A newer turn already started (a prompt queued at the computer): only this turn's part of the transcript,
     // from its prompt to the next one. Otherwise everything since the last prompt.
     const next = this.openTurn(sessionId);
@@ -1148,6 +1209,15 @@ export class HookHandler {
       this.d.db
         .query("INSERT OR REPLACE INTO turn_commands (turn_id, name, args) VALUES (?, ?, ?)")
         .run(id, command.name, command.args ?? null);
+    if (bash)
+      this.d.db
+        .query("INSERT OR REPLACE INTO turn_bash (turn_id, stdout, stderr, cut) VALUES (?, ?, ?, ?)")
+        .run(
+          id,
+          bash.stdout,
+          bash.stderr,
+          (bash.cut ? 1 : 0) | (bash.stdoutCut ? 2 : 0) | (bash.stderrCut ? 4 : 0),
+        );
     const turn: Turn = {
       id,
       sessionId,
@@ -1160,6 +1230,7 @@ export class HookHandler {
       startedAt: open?.started_at ?? null,
       endedAt,
       ...(command ? { command } : {}),
+      ...(bash ? { bash } : {}),
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, sessionId, open?.prompt, open?.id),

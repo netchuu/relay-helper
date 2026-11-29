@@ -14,6 +14,7 @@ import {
   type SessionStarted,
   sessionNameLength,
   type Turn,
+  type TurnBash,
   type TurnCommand,
   type TurnFullResult,
   type TurnStats,
@@ -408,6 +409,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           ...toTurn(r),
           ...attachmentFields(d.db, sessionId, r.prompt, r.id),
           ...commandField(d.db, r.id),
+          ...bashField(d.db, r.id),
         }));
         if (recorded.length >= limit) return fitReply(recorded, opts, reserve);
         // Fill older history (before Relay's hooks saw this session) from Claude Code's transcript.
@@ -1087,6 +1089,25 @@ function commandField(db: DB, turnId: string): { command?: TurnCommand } {
     args: string | null;
   } | null;
   return row ? { command: { name: row.name, ...(row.args ? { args: row.args } : {}) } } : {};
+}
+
+function bashField(db: DB, turnId: string): { bash?: TurnBash } {
+  const row = db.query("SELECT stdout, stderr, cut FROM turn_bash WHERE turn_id = ?").get(turnId) as {
+    stdout: string;
+    stderr: string;
+    cut: number;
+  } | null;
+  if (!row) return {};
+  // `cut` holds bits: 1 any part (also how older rows say it), 2 stdout, 4 stderr.
+  return {
+    bash: {
+      stdout: row.stdout,
+      stderr: row.stderr,
+      ...(row.cut ? { cut: true } : {}),
+      ...(row.cut & 2 ? { stdoutCut: true } : {}),
+      ...(row.cut & 4 ? { stderrCut: true } : {}),
+    },
+  };
 }
 
 function toTurn(r: TurnRow): Turn {

@@ -1,0 +1,115 @@
+{
+  "failed": {
+    "id": "t_bash_failed",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "! cd ~/Projects/my-app && git pu",
+    "summary": "git: 'pu' is not a git command. See 'git --help'.\n\nThe most similar commands are\n\tpull\n\tpush\n\tp4",
+    "fullLength": 96,
+    "truncated": false,
+    "stats": {
+      "durationMs": null,
+      "toolCalls": 0,
+      "filesEdited": []
+    },
+    "failed": true,
+    "startedAt": 1793619995000,
+    "endedAt": 1793619997000,
+    "bash": {
+      "stdout": "",
+      "stderr": "git: 'pu' is not a git command. See 'git --help'.\n\nThe most similar commands are\n\tpull\n\tpush\n\tp4"
+    }
+  },
+  "done": {
+    "id": "t_bash_done",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "! cd ~/Projects/my-app && git push",
+    "summary": "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+    "fullLength": 74,
+    "truncated": false,
+    "stats": {
+      "durationMs": null,
+      "toolCalls": 0,
+      "filesEdited": []
+    },
+    "failed": false,
+    "startedAt": 1793619997000,
+    "endedAt": 1793619999000,
+    "bash": {
+      "stdout": "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+      "stderr": ""
+    }
+  },
+  "doneStarted": {
+    "seq": 80,
+    "ts": 1793620000000,
+    "type": "turn.started",
+    "turnId": "t_bash_done",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "! cd ~/Projects/my-app && git push",
+    "startedAt": 1793619997000,
+    "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a"
+  },
+  "doneEnded": {
+    "seq": 81,
+    "ts": 1793620000000,
+    "type": "turn.done",
+    "turn": {
+      "id": "t_bash_done",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "! cd ~/Projects/my-app && git push",
+      "summary": "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+      "fullLength": 74,
+      "truncated": false,
+      "stats": {
+        "durationMs": null,
+        "toolCalls": 0,
+        "filesEdited": []
+      },
+      "failed": false,
+      "startedAt": 1793619997000,
+      "endedAt": 1793619999000,
+      "bash": {
+        "stdout": "To https://github.com/example/my-app.git\n   647d070..744ba8e  main -> main",
+        "stderr": ""
+      }
+    }
+  },
+  "stderrCut": {
+    "id": "t_bash_stderr_cut",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "! make",
+    "summary": "built\nwarning: last",
+    "fullLength": 19,
+    "truncated": false,
+    "stats": {
+      "durationMs": null,
+      "toolCalls": 0,
+      "filesEdited": []
+    },
+    "failed": false,
+    "startedAt": 1793619998000,
+    "endedAt": 1793620000000,
+    "bash": {
+      "stdout": "built",
+      "stderr": "warning: last",
+      "cut": true,
+      "stderrCut": true
+    }
+  },
+  "withoutBash": {
+    "id": "t_bash_old",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "! echo hi",
+    "summary": "hi",
+    "fullLength": 2,
+    "truncated": false,
+    "stats": {
+      "durationMs": null,
+      "toolCalls": 0,
+      "filesEdited": []
+    },
+    "failed": false,
+    "startedAt": 1793619999000,
+    "endedAt": 1793620001000
+  }
+}

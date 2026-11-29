@@ -486,7 +486,7 @@ function readTail(path: string): string {
  */
 export function isSystemMessage(text: string): boolean {
   const body = text.trim().replace(/^Another Claude session sent a message:\s*/, "");
-  return /^<(command-|local-command|system-reminder|task-notification|cross-session-message|agent-message)/.test(
+  return /^<(command-|local-command|bash-input|bash-stdout|system-reminder|task-notification|cross-session-message|agent-message)/.test(
     body,
   );
 }

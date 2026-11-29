@@ -1,6 +1,13 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isRelayCommand } from "../install.ts";
-import { commandText, parseCommandEcho, parseCommandPrinted, type TimelineEntry } from "./timeline.ts";
+import {
+  commandText,
+  parseBashInput,
+  parseBashPrinted,
+  parseCommandEcho,
+  parseCommandPrinted,
+  type TimelineEntry,
+} from "./timeline.ts";
 
 /** A slash command Claude Code ran without the model: its echo in the transcript and what it printed. */
 export interface LocalCommand {
@@ -18,10 +25,16 @@ export type HookTrace =
   | { kind: "blocked"; reason: string; prompt: string }
   | { kind: "error"; event: string; detail: string };
 
+/** A `!` command's start (its input entry) or end (its stdout and stderr entry) in the transcript. */
+export type BashEvent =
+  | { kind: "start"; command: string; uuid?: string; at: number }
+  | { kind: "end"; stdout: string; stderr: string; uuid?: string };
+
 interface Cursor {
   path: string;
   offset: number;
   partial: Buffer;
+  bash: BashEvent[];
   /** An echo still waiting for its output. */
   echo: { command: LocalCommand; since: number; inTurn: boolean } | null;
   traces: HookTrace[];
@@ -97,6 +110,22 @@ export class LocalCommandReader {
         continue;
       }
       const text = commandText(entry);
+      const bashCommand = parseBashInput(text);
+      if (bashCommand !== null) {
+        const at = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
+        cursor.bash.push({
+          kind: "start",
+          command: bashCommand,
+          ...(entry.uuid ? { uuid: entry.uuid } : {}),
+          at: Number.isNaN(at) ? now : at,
+        });
+        continue;
+      }
+      const bashPrinted = parseBashPrinted(text);
+      if (bashPrinted) {
+        cursor.bash.push({ kind: "end", ...bashPrinted, ...(entry.uuid ? { uuid: entry.uuid } : {}) });
+        continue;
+      }
       const echo = parseCommandEcho(text);
       const printed = echo ? null : parseCommandPrinted(text);
       if (printed !== null && cursor.echo && cursor.echo.command.output === undefined) {
@@ -126,6 +155,12 @@ export class LocalCommandReader {
       cursor.echo = null;
     }
     return out.filter((c) => !NOT_LOCAL.has(c.name));
+  }
+
+  /** The `!` commands started and ended since the last call, in order. */
+  takeBash(sessionId: string): BashEvent[] {
+    const cursor = this.cursors.get(sessionId);
+    return cursor ? cursor.bash.splice(0) : [];
   }
 
   /** The hook blocks and failures read since the last call. */
@@ -161,7 +196,7 @@ export class LocalCommandReader {
     } catch {
       // not written yet: everything in it will be new
     }
-    const cursor: Cursor = { path, offset: size, partial: Buffer.alloc(0), echo: null, traces: [] };
+    const cursor: Cursor = { path, offset: size, partial: Buffer.alloc(0), bash: [], echo: null, traces: [] };
     this.cursors.set(sessionId, cursor);
     return cursor;
   }
