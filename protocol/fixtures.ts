@@ -252,7 +252,16 @@ const frames = [
 // turn-steps: in a file of its own, so the counts both apps assert on events.json don't change.
 const thinking = TurnStep.parse({ kind: "thinking", label: "Thinking", at: now - 30_000 });
 const reading = TurnStep.parse({ kind: "read", label: "Reading src/cart.ts", at: now - 20_000 });
+// A live command step: the tool and its description come with it, as the finished action will have them.
+const liveRun = TurnStep.parse({
+  kind: "run",
+  label: "Running cat > /tmp/issue.md",
+  at: now - 10_000,
+  tool: "Bash",
+  title: "File the page swipe speed issue",
+});
 const steps = {
+  liveRun,
   events: z.array(RelayEvent).parse([
     { seq: 11, ts: now - 30_000, type: "turn.step", sessionId: session.id, turnId: "t_live", step: thinking },
     { seq: 12, ts: now - 20_000, type: "turn.step", sessionId: session.id, turnId: "t_live", step: reading },

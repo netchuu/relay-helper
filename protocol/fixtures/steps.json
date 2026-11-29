@@ -1,4 +1,11 @@
 {
+  "liveRun": {
+    "kind": "run",
+    "label": "Running cat > /tmp/issue.md",
+    "at": 1793619990000,
+    "tool": "Bash",
+    "title": "File the page swipe speed issue"
+  },
   "events": [
     {
       "seq": 11,

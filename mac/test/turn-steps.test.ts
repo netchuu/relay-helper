@@ -414,6 +414,24 @@ describe("Thinking and live steps", () => {
     expect(t.labels()).toEqual(["Thinking", "Reading a.ts", "Thinking"]);
   });
 
+  test("a live command step carries its tool and description, never needing the transcript", async () => {
+    const t = setup();
+    await t.hook("UserPromptSubmit", { prompt: "go" });
+    await t.tool("PreToolUse", "b", "Bash", {
+      command: "cat > /tmp/x <<'EOF'\nbody\nEOF",
+      description: "File the issue",
+    });
+    expect(t.stepEvents().at(-1)?.e.step).toMatchObject({
+      kind: "run",
+      tool: "Bash",
+      title: "File the issue",
+    });
+    await t.tool("PreToolUse", "c", "Bash", { command: "bun test" });
+    const plain = t.stepEvents().at(-1)?.e.step;
+    expect(plain).toMatchObject({ kind: "run", tool: "Bash", label: "Running bun test" });
+    expect(plain?.title).toBeUndefined();
+  });
+
   test("the real timings: one second throttle, Thinking 1.5 s after the last tool", async () => {
     const t = setup({ defaults: true });
     await t.hook("UserPromptSubmit", { prompt: "go" });
@@ -994,7 +1012,7 @@ describe("hooks and doctor", () => {
 describe("fixtures: what the apps decode", () => {
   const fixture = JSON.parse(
     readFileSync(resolve(import.meta.dir, "../../protocol/fixtures/steps.json"), "utf8"),
-  ) as { events: unknown[]; turn: unknown; session: unknown; live: { step?: unknown } };
+  ) as { events: unknown[]; turn: unknown; session: unknown; live: { step?: unknown }; liveRun: unknown };
 
   test("steps.json parses with the protocol: two events (thinking, then read), a turn, a session, a live reply", () => {
     const events = fixture.events.map((e) => RelayEventSchema.parse(e));
@@ -1005,6 +1023,7 @@ describe("fixtures: what the apps decode", () => {
     expect(turn.stepsMore).toBe(37);
     expect(SessionSchema.parse(fixture.session).step).toBeTruthy();
     expect(TurnStepSchema.parse(fixture.live.step)).toBeTruthy();
+    expect(TurnStepSchema.parse(fixture.liveRun)).toMatchObject({ tool: "Bash", title: expect.any(String) });
   });
 
   test("an older app's shape: the turn and session without the new fields are still valid", () => {

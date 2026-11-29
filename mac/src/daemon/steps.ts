@@ -420,7 +420,14 @@ export class StepTracker {
       if (state.running.delete(stale)) state.dropped.add(stale);
     }
     state.unresolved.clear();
-    const step = { ...stepFor(call.toolName, call.input, call.cwd, "live"), at: Date.now() };
+    // The tool and its description ride along, so the phone words the row as it will read once the action lands.
+    const { tool, title } = actionFields(call.toolName, call.input, call.cwd);
+    const step = {
+      ...stepFor(call.toolName, call.input, call.cwd, "live"),
+      tool,
+      ...(title && call.toolName === "Bash" ? { title } : {}),
+      at: Date.now(),
+    };
     // A prompt opened before this PreToolUse arrived: tie it to this tool now.
     const pending = [...state.pendingPrompts.values()].find((p) => !p.toolId && p.label === step.label);
     if (pending) {
