@@ -18,6 +18,7 @@
           "kind": "agent",
           "title": "Test the helper side",
           "agentType": "general-purpose",
+          "prompt": "Run the helper tests and report which ones fail.\nDo not change any file.",
           "startedAt": 1793619629000,
           "activity": {
             "kind": "run",
@@ -63,6 +64,7 @@
         "kind": "agent",
         "title": "Test the helper side",
         "agentType": "general-purpose",
+        "prompt": "Run the helper tests and report which ones fail.\nDo not change any file.",
         "startedAt": 1793619629000,
         "activity": {
           "kind": "run",

@@ -74,7 +74,7 @@ import { liveStep, parseStepsJson } from "./steps.ts";
 import { StopError, type TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
 import type { TerminalLauncher } from "./terminalHost.ts";
-import { withoutOutput } from "./timeline.ts";
+import { hasPieces, withoutOutput } from "./timeline.ts";
 import {
   TRANSCRIPT_TURN_PREFIX,
   transcriptPathFor,
@@ -173,7 +173,7 @@ function fitReply<T>(items: T[], opts: RpcOpts, reserve = 0): T[] {
 /** A turn for a phone that doesn't reassemble pieces: its steps without their command output. */
 function withoutStepOutputs<T>(item: T): T {
   const steps = (item as { steps?: TurnStep[] }).steps;
-  return steps?.some((s) => s.output !== undefined) ? { ...item, steps: steps.map(withoutOutput) } : item;
+  return steps?.some(hasPieces) ? { ...item, steps: steps.map(withoutOutput) } : item;
 }
 
 /** A copy of a turn-like item with its `prompt` cut (never splitting a character) until its JSON fits one reply. */

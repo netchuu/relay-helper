@@ -61,15 +61,15 @@ describe("inputs: missing, empty or wrong-typed tool input", () => {
     expect(
       actionFields("Read", { file_path: `${CWD}/a.ts`, description: "Peek" }, CWD).title,
     ).toBeUndefined();
-    expect(actionFields("mcp__github__create_issue", { description: "secret body" }, CWD)).toEqual({
-      tool: "create_issue",
-    });
+    const fields = actionFields("mcp__github__create_issue", { description: "secret body" }, CWD);
+    expect(fields.tool).toBe("create_issue");
+    expect(fields.title).toBeUndefined();
   });
 
-  test("Task (the older name) gets its description as the title and no detail", () => {
+  test("Task (the older name) gets its description as the title and its prompt as detail and input", () => {
     expect(
-      actionFields("Task", { description: "Explore", prompt: "PRIVATE PROMPT", subagent_type: "x" }, CWD),
-    ).toEqual({ tool: "Task", title: "Explore" });
+      actionFields("Task", { description: "Explore", prompt: "A PROMPT", subagent_type: "x" }, CWD),
+    ).toEqual({ tool: "Task", title: "Explore", detail: "A PROMPT", input: "A PROMPT" });
   });
 
   test("a read or edit without a path shows no detail", () => {
@@ -143,8 +143,8 @@ describe("titles: one line, at most 80 characters as people see them", () => {
   });
 });
 
-describe("privacy: never contents, diffs, outputs, queries, prompts; secrets redacted", () => {
-  test("no file contents, edit text or notebook source from any edit tool", () => {
+describe("privacy: contents, diffs, queries and prompts only as redacted input; never in a label", () => {
+  test("an edit tool's text is the step's input and in no label, detail or title", () => {
     const secret = "SUPER_PRIVATE_BODY";
     const calls: [string, Record<string, unknown>][] = [
       ["Write", { file_path: `${CWD}/a.ts`, content: secret }],
@@ -156,19 +156,21 @@ describe("privacy: never contents, diffs, outputs, queries, prompts; secrets red
     for (const [name, input] of calls) {
       const r = new TimelineReader(CWD, 0);
       const [step] = r.add(use(`id-${name}`, name, input, 10));
-      expect(JSON.stringify(step)).not.toContain(secret);
+      expect([step?.label, step?.detail, step?.title].join("\n")).not.toContain(secret);
+      expect(step?.input === undefined || step.input.includes(secret)).toBe(true);
+      expect(step?.input !== undefined).toBe(name !== "Read");
     }
   });
 
-  test("a web search's query, an agent's prompt and a WebFetch prompt appear nowhere", () => {
+  test("a web search's query, an agent's prompt and a WebFetch prompt are in no label", () => {
     const r = new TimelineReader(CWD, 0);
     const steps = [
       ...r.add(use("w", "WebSearch", { query: "how to hide the body", allowed_domains: ["a.com"] }, 10)),
       ...r.add(use("a", "Agent", { description: "Look", prompt: "PRIVATE AGENT PROMPT" }, 20)),
       ...r.add(use("f", "WebFetch", { url: "https://a.com/p", prompt: "PRIVATE FETCH PROMPT" }, 30)),
     ];
-    const json = JSON.stringify(steps);
-    expect(json).not.toMatch(/hide the body|PRIVATE AGENT PROMPT|PRIVATE FETCH PROMPT/);
+    const labels = steps.map((s) => s.label).join("\n");
+    expect(labels).not.toMatch(/hide the body|PRIVATE AGENT PROMPT|PRIVATE FETCH PROMPT/);
   });
 
   test("tool output, error text and thinking text never reach a step", () => {
@@ -233,12 +235,19 @@ describe("privacy: never contents, diffs, outputs, queries, prompts; secrets red
     expect(actionFields("Read", { file_path: `/tmp/${ANT}.txt` }, CWD).detail).not.toContain("sk-ant");
   });
 
-  test("WebFetch shows only the host: no user, password, port path or query", () => {
-    expect(
-      actionFields("WebFetch", { url: "https://bob:hunter2@api.example.com:8443/v1/x?token=abc#frag" }, CWD)
-        .detail,
-    ).toBe("api.example.com");
-    expect(actionFields("WebFetch", { url: "http://WWW.Example.COM/" }, CWD).detail).toBe("example.com");
+  test("WebFetch shows its URL without user, password or fragment", () => {
+    const fields = actionFields(
+      "WebFetch",
+      { url: "https://bob:hunter2@api.example.com:8443/v1/x?page=2#frag", prompt: "What?" },
+      CWD,
+    );
+    expect(fields.detail).toBe("https://api.example.com:8443/v1/x?page=2");
+    expect(fields.input).toBe("https://api.example.com:8443/v1/x?page=2\n\nWhat?");
+  });
+
+  test("WebFetch redacts a token in the query", () => {
+    const fields = actionFields("WebFetch", { url: `https://api.example.com/x?key=${GH}` }, CWD);
+    expect(fields.detail).not.toContain("ghp_A");
   });
 
   test("WebFetch of a URL that isn't one, a file URL or a non-string shows nothing", () => {
@@ -324,7 +333,8 @@ describe("MCP and odd tool names", () => {
     const r = new TimelineReader(CWD, 0);
     const [s] = r.add(use("m", "mcp__claude_ai_Notion__notion-search", { query: "PRIVATE" }, 10));
     expect(s).toMatchObject({ tool: "notion-search", label: "Used notion-search (claude_ai_Notion)" });
-    expect(s?.detail).toBeUndefined();
+    expect(s?.label).not.toContain("PRIVATE");
+    expect(s?.detail).toBe('{"query":"PRIVATE"}');
   });
 
   test("an MCP tool whose name has double underscores keeps the rest as its name", () => {
@@ -1099,7 +1109,8 @@ describe("hook-only steps (no transcript)", () => {
     const done = t.dones()[0] as Turn;
     expect(done.steps?.map((x) => x.id)).toEqual(["h1", "h2", "h4"]);
     expect(done.steps?.[0]).toMatchObject({ failed: true, tool: "Bash" });
-    expect(JSON.stringify(done.steps)).not.toMatch(/ghp_A|sk-ant-api|PRIVATE QUERY/);
+    expect(JSON.stringify(done.steps)).not.toMatch(/ghp_A|sk-ant-api/);
+    expect(done.steps?.map((x) => x.label).join("\n")).not.toContain("PRIVATE QUERY");
     expect(done.steps?.[1]?.detail).toBe("~/notes.txt");
     expect(done.thoughts).toBeUndefined();
     expect(Turn.safeParse(done).success).toBe(true);

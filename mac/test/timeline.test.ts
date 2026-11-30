@@ -48,11 +48,12 @@ describe("what an action shows", () => {
     expect(actionFields("Read", { file_path: `${CWD}/src/cart.ts` }, CWD).detail).toBe("src/cart.ts");
     expect(
       actionFields("Edit", { file_path: `${homedir()}/.zshrc`, old_string: "a", new_string: "b" }, CWD),
-    ).toEqual({ tool: "Edit", detail: "~/.zshrc", added: 1, removed: 1 });
+    ).toEqual({ tool: "Edit", detail: "~/.zshrc", added: 1, removed: 1, input: "- a\n+ b" });
     expect(actionFields("Write", { file_path: "/etc/hosts", content: "SECRET CONTENT" }, CWD)).toEqual({
       tool: "Write",
       detail: "/etc/hosts",
       added: 1,
+      input: "SECRET CONTENT",
     });
     expect(actionFields("NotebookEdit", { notebook_path: `${CWD}/a/../b.ipynb` }, CWD).detail).toBe(
       "b.ipynb",
@@ -64,18 +65,31 @@ describe("what an action shows", () => {
       "liveTurns in app",
     );
     expect(actionFields("Glob", { pattern: "**/*.swift" }, CWD).detail).toBe("**/*.swift");
-    expect(actionFields("WebFetch", { url: "https://www.example.com/a?token=x", prompt: "p" }, CWD)).toEqual({
+    expect(
+      actionFields("WebFetch", { url: "https://www.example.com/a?token=x&page=2", prompt: "p" }, CWD),
+    ).toEqual({
       tool: "WebFetch",
-      detail: "example.com",
+      detail: "https://www.example.com/a?token=[redacted:secret-assignment]",
+      input: "https://www.example.com/a?token=[redacted:secret-assignment]\n\np",
     });
-    expect(actionFields("WebSearch", { query: "secret plans" }, CWD)).toEqual({ tool: "WebSearch" });
+    expect(actionFields("WebSearch", { query: "secret plans" }, CWD)).toEqual({
+      tool: "WebSearch",
+      detail: "secret plans",
+      input: "secret plans",
+    });
     expect(actionFields("Agent", { description: "Explore iOS", prompt: "long private prompt" }, CWD)).toEqual(
       {
         tool: "Agent",
         title: "Explore iOS",
+        detail: "long private prompt",
+        input: "long private prompt",
       },
     );
-    expect(actionFields("mcp__github__search_code", { query: "x" }, CWD)).toEqual({ tool: "search_code" });
+    expect(actionFields("mcp__github__search_code", { query: "x" }, CWD)).toEqual({
+      tool: "search_code",
+      detail: '{"query":"x"}',
+      input: '{\n  "query": "x"\n}',
+    });
   });
 
   test("secrets are redacted in titles and details, also when the cut falls inside one", () => {
@@ -161,7 +175,7 @@ describe("the timeline reader", () => {
     r.add(use("w", "Write", { file_path: `${CWD}/a.ts`, content: "FILE CONTENTS" }, 20));
     r.add(result("w", false, 30));
     expect(r.actions.map((s) => s.id)).toEqual(["w"]);
-    expect(JSON.stringify(r.actions)).not.toMatch(/FILE CONTENTS|OUTPUT TEXT|secret-subagent/);
+    expect(JSON.stringify(r.actions)).not.toMatch(/secret-subagent/);
   });
 });
 

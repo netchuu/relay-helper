@@ -185,7 +185,8 @@ describe("counts stay on edit tools and never carry the text", () => {
       ["NotebookEdit", { notebook_path: "/work/app/a.ipynb", new_source: texts.new_source }],
     ];
     for (const [tool, call] of calls) {
-      const json = JSON.stringify(actionFields(tool, call, "/work/app"));
+      const { input: _input, ...fields } = actionFields(tool, call, "/work/app");
+      const json = JSON.stringify(fields);
       expect([tool, /FRAGMENT/.test(json)]).toEqual([tool, false]);
     }
   });

@@ -127,7 +127,9 @@
             "id": "toolu_01C56DHEGY2caZhKxuSiVjtF",
             "tool": "Agent",
             "title": "Count .txt files in folder",
+            "detail": "Count the number of .txt files in the folder /Users/me/Projects/scratch (the top level of this folder only, not recursive, unless it's clear the user meant otherwise). Use a read-only approach, for example: ls -1 /Users/me/Projects/scratch/*.txt 2>/dev/null | wc -l. Report the number and the list of matching file names.",
             "durationMs": 3666,
+            "input": "Count the number of .txt files in the folder /Users/me/Projects/scratch (the top level of this folder only, not recursive, unless it's clear the user meant otherwise). Use a read-only approach, for example: ls -1 /Users/me/Projects/scratch/*.txt 2>/dev/null | wc -l. Report the number and the list of matching file names.",
             "stepCount": 1,
             "children": [
               {
@@ -222,7 +224,8 @@
             "id": "toolu_01VsP8yLEysmJnsdqhPCNHCW",
             "tool": "Read",
             "detail": "missing-file.txt",
-            "durationMs": 19
+            "durationMs": 19,
+            "result": "File does not exist. Note: your current working directory is /Users/me/Projects/scratch."
           },
           {
             "kind": "run",

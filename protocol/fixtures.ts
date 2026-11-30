@@ -549,6 +549,7 @@ const helperTests = BackgroundTask.parse({
   kind: "agent",
   title: "Test the helper side",
   agentType: "general-purpose",
+  prompt: "Run the helper tests and report which ones fail.\nDo not change any file.",
   startedAt: now - 371_000,
   activity: { kind: "run", label: "Running bun test", at: now - 4_000 },
 });
@@ -1405,6 +1406,69 @@ const commandsWithMenus = {
   }),
 };
 
+// step-details: what every kind of step carries for its detail view. Invented data.
+const detailStep = (fields: Record<string, unknown>) =>
+  TurnStep.parse({ at: now - 60_000, durationMs: 800, ...fields });
+const stepDetails = {
+  mcp: detailStep({
+    kind: "other",
+    label: "Used list_logs (render)",
+    id: "toolu_mcp",
+    tool: "list_logs",
+    detail: '{"resource":["srv-1"],"limit":2}',
+    input: '{\n  "resource": [\n    "srv-1"\n  ],\n  "limit": 2\n}',
+    result: '{"logs":[{"message":"listening on 8080"},{"message":"GET /health 200"}]}',
+  }),
+  read: detailStep({
+    kind: "read",
+    label: "Read src/cart.ts",
+    id: "toolu_read",
+    tool: "Read",
+    detail: "src/cart.ts",
+    result: "1\texport const total = (items: number[]) =>\n2\t  items.reduce((a, b) => a + b, 0);",
+  }),
+  edit: detailStep({
+    kind: "edit",
+    label: "Edited src/cart.ts",
+    id: "toolu_edit",
+    tool: "Edit",
+    detail: "src/cart.ts",
+    added: 1,
+    removed: 1,
+    input: "- return a + b;\n+ return Math.round((a + b) * 100) / 100;",
+    result: "The file src/cart.ts has been updated.",
+  }),
+  grep: detailStep({
+    kind: "search",
+    label: "Searched for “total”",
+    id: "toolu_grep",
+    tool: "Grep",
+    detail: "total in src",
+    result: "src/cart.ts:1\nsrc/money.ts:7",
+  }),
+  webFetch: detailStep({
+    kind: "web",
+    label: "Read example.com",
+    id: "toolu_web",
+    tool: "WebFetch",
+    detail: "https://example.com/docs/rounding",
+    input: "https://example.com/docs/rounding\n\nWhich rounding mode does it use?",
+    result: "It rounds half to even.",
+  }),
+  agent: detailStep({
+    kind: "agent",
+    label: "Ran an agent: Check the rounding",
+    id: "toolu_agent",
+    tool: "Agent",
+    title: "Check the rounding",
+    detail: "Find every place that rounds a price.",
+    input: "Find every place that rounds a price.\nReport the file and line of each.",
+    result: "Two places round: src/cart.ts:12 and src/money.ts:7.",
+    resultCut: true,
+    stepCount: 4,
+  }),
+};
+
 const dir = join(import.meta.dir, "fixtures");
 mkdirSync(dir, { recursive: true });
 const write = (name: string, value: unknown) =>
@@ -1421,6 +1485,7 @@ write("turns-with-live.json", {
 });
 write("turn-full.json", turnFull);
 write("steps.json", steps);
+write("step-details.json", stepDetails);
 // usage-left: a session with every part, one with only the context, and one the helper has nothing for.
 write("usage.json", {
   full: sessionUsage,

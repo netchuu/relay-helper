@@ -552,6 +552,7 @@ export class HookHandler {
         // A denied tool has no end hook, so the next tool starting is the first sign Claude went on.
         if (!call.agentId && session.status === "waiting" && !this.d.broker.hasOpen(sessionId))
           this.d.registry.setStatus(sessionId, "working");
+        if (!call.agentId) this.background.launched(sessionId, call.toolName, call.input ?? {});
         // A background agent's tool call: what that agent is doing now (background-work).
         if (call.agentId)
           this.background.agentTool(sessionId, call.agentId, call.toolName, call.input ?? {}, session.cwd);

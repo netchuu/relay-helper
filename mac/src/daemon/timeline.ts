@@ -4,6 +4,9 @@ import {
   graphemes,
   TURN_STEP_DETAIL_MAX,
   TURN_STEP_DETAIL_UNITS,
+  TURN_STEP_IO_LINES,
+  TURN_STEP_IO_MAX,
+  TURN_STEP_IO_UNITS,
   TURN_STEP_OUTPUT_LINES,
   TURN_STEP_OUTPUT_MAX,
   TURN_STEP_OUTPUT_UNITS,
@@ -17,9 +20,8 @@ import { fitLabel, oneLine, stepFor, withoutBidiControls } from "./steps.ts";
 /**
  * Turn timeline: each action with its tool, title and detail, and each thinking
  * line, built from transcript entries the same way live and in a finished turn. Only short, redacted text leaves
- * the Mac: the command, a path, a pattern, a site, an agent's description, and the end of what a shell command
- * printed (for a very long output, read from the file Claude Code saved it in). Never file contents, edit text,
- * another tool's output, web search queries, agent prompts or thinking text.
+ * the Mac: the command, a path, a pattern, a site, the start of each call's input and result, and the end of what a
+ * shell command printed (for a very long output, read from the file Claude Code saved it in). Never thinking text.
  */
 
 const EDIT_OR_READ = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
@@ -161,6 +163,117 @@ export function shownOutput(raw: string): CommandOutput {
   return kept.length < text.length ? { output: kept, outputCut: true } : { output: kept };
 }
 
+export interface ShownText {
+  text: string;
+  cut: boolean;
+}
+
+/**
+ * A call's input or result as the phone may show it: redacted whole, without control codes, then the first
+ * TURN_STEP_IO_LINES lines and TURN_STEP_IO_MAX characters. Null for a blank text.
+ */
+export function shownText(raw: string): ShownText | null {
+  const redacted = redact(raw);
+  const plain = plainText(redacted);
+  const text = (plain === redacted ? plain : redact(plain)).replace(/\r\n/g, "\n").trimEnd();
+  if (!text.trim()) return null;
+  const lines = text.split("\n");
+  let kept = lines.length > TURN_STEP_IO_LINES ? lines.slice(0, TURN_STEP_IO_LINES).join("\n") : text;
+  const g = graphemes(kept.slice(0, 2 * TURN_STEP_IO_UNITS));
+  const keep: string[] = [];
+  let units = 0;
+  for (const ch of g) {
+    if (keep.length >= TURN_STEP_IO_MAX || units + ch.length > TURN_STEP_IO_UNITS) break;
+    keep.push(ch);
+    units += ch.length;
+  }
+  kept = keep.join("").trimEnd();
+  if (!kept) return null;
+  return { text: kept, cut: kept.length < text.length };
+}
+
+const SECRET_PARAM = /token|key|secret|pass|auth|sig|code|session|cred/i;
+
+/** An http(s) URL without its user, password and fragment, and with the values of secret-looking parameters replaced, or null for anything else. */
+function shownUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url.username = "";
+    url.password = "";
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()])
+      if (SECRET_PARAM.test(key)) url.searchParams.set(key, "redacted");
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** A value with every string in it redacted, so JSON escaping can't hide a secret from a later pass. */
+function redactedDeep(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return redact(value);
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.slice(0, 200).map((v) => redactedDeep(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 200))
+    out[k] = redactedDeep(v, depth + 1);
+  return out;
+}
+
+const lines = (text: string, mark: string) =>
+  text
+    .split("\n")
+    .map((l) => `${mark} ${l}`)
+    .join("\n");
+
+/** What a call was given, as text for a detail view; null when there is nothing to add to the row's detail. */
+export function inputText(toolName: string, input: Record<string, unknown> | undefined): string | null {
+  const i = input ?? {};
+  const s = (v: unknown) => (typeof v === "string" ? v : "");
+  if (toolName === "Bash" || toolName === "Read" || toolName === "Grep" || toolName === "Glob") return null;
+  if (toolName === "Edit") return diffText(s(i.old_string), s(i.new_string));
+  if (toolName === "MultiEdit" && Array.isArray(i.edits))
+    return (i.edits as Record<string, unknown>[])
+      .map((e) => diffText(s(e?.old_string), s(e?.new_string)))
+      .join("\n");
+  if (toolName === "Write") return s(i.content) || null;
+  if (toolName === "NotebookEdit") return s(i.new_source) || null;
+  if (toolName === "WebSearch") return s(i.query) || null;
+  if (toolName === "WebFetch")
+    return [shownUrl(i.url) ?? "", s(i.prompt)].filter(Boolean).join("\n\n") || null;
+  if (toolName === "Task" || toolName === "Agent") return s(i.prompt) || null;
+  if (Object.keys(i).length === 0) return null;
+  return JSON.stringify(redactedDeep(i), null, 2);
+}
+
+function diffText(before: string, after: string): string {
+  return [before ? lines(before, "-") : "", after ? lines(after, "+") : ""].filter(Boolean).join("\n");
+}
+
+/** The step's `input` fields. */
+export function inputFields(
+  toolName: string,
+  input: Record<string, unknown> | undefined,
+): { input?: string; inputCut?: true } {
+  const raw = inputText(toolName, input);
+  const shown = raw ? shownText(raw) : null;
+  const out: { input?: string; inputCut?: true } = {};
+  if (shown) {
+    out.input = shown.text;
+    if (shown.cut) out.inputCut = true;
+  }
+  return out;
+}
+
+/** A result as the step's `result` fields. */
+export function resultFields(raw: string): { result?: string; resultCut?: true } {
+  const shown = shownText(raw);
+  if (!shown) return {};
+  return shown.cut ? { result: shown.text, resultCut: true } : { result: shown.text };
+}
+
 /**
  * A shell command's output as its result's transcript entry has it. A command that ended: the entry's
  * `toolUseResult` (`stdout`, then `stderr`). One that failed: the result's text after its "Exit code N" line.
@@ -247,10 +360,29 @@ function keepSavedOutput(key: string, shown: CommandOutput): void {
 const FOLDER_NOTE = /^Shell cwd was reset to .*$/gm;
 
 /** The step as a phone that doesn't reassemble pieces gets it: a turn's outputs could pass one relay frame. */
-export function withoutOutput<S extends { output?: string; outputCut?: boolean }>(step: S): S {
-  if (step.output === undefined && step.outputCut === undefined) return step;
-  const { output: _o, outputCut: _c, ...rest } = step;
+export function withoutOutput<S extends StepPieces>(step: S): S {
+  if (!hasPieces(step)) return step;
+  const { output: _o, outputCut: _c, input: _i, inputCut: _ic, result: _r, resultCut: _rc, ...rest } = step;
   return rest as S;
+}
+
+interface StepPieces {
+  output?: string;
+  outputCut?: boolean;
+  input?: string;
+  inputCut?: boolean;
+  result?: string;
+  resultCut?: boolean;
+}
+
+/** Whether the step carries text only phones that reassemble pieces get: command output, input or result. */
+export function hasPieces(step: StepPieces): boolean {
+  return (
+    step.output !== undefined ||
+    step.outputCut !== undefined ||
+    step.input !== undefined ||
+    step.result !== undefined
+  );
 }
 
 /** The fields an action adds to its step: the tool, its own title, the detail the phone may show, an edit's counts. */
@@ -258,7 +390,7 @@ export function actionFields(
   toolName: string,
   input: Record<string, unknown> | undefined,
   cwd: string | null,
-): { tool: string; title?: string; detail?: string } & EditCounts {
+): { tool: string; title?: string; detail?: string; input?: string; inputCut?: true } & EditCounts {
   const i = input ?? {};
   const out: { tool: string; title?: string; detail?: string } & EditCounts = {
     tool: toolShown(toolName || "Tool"),
@@ -277,14 +409,16 @@ export function actionFields(
     const path = str(i.path);
     detail = pattern ? (path ? `${pattern} in ${detailPath(path, cwd)}` : pattern) : null;
   } else if (toolName === "WebFetch") {
-    try {
-      detail = typeof i.url === "string" ? new URL(i.url).hostname.replace(/^www\./, "") || null : null;
-    } catch {
-      detail = null;
-    }
+    detail = shownUrl(i.url);
+  } else if (toolName === "WebSearch") {
+    detail = str(i.query);
+  } else if (toolName === "Task" || toolName === "Agent") {
+    detail = str(i.prompt);
+  } else if (input && Object.keys(input).length > 0) {
+    detail = oneLine(JSON.stringify(redactedDeep(input)));
   }
   if (detail) out.detail = cutDetail(detail);
-  return out;
+  return { ...out, ...inputFields(toolName, input) };
 }
 
 /** "4s", "1m 5s": how long a thinking line took. */
@@ -579,6 +713,19 @@ export class TimelineReader {
             const shown =
               saved !== null ? this.savedOutput(step, saved) : recorded ? shownOutput(recorded) : {};
             if (shown.output !== undefined) {
+              Object.assign(step, shown);
+              touched = true;
+            }
+          }
+          if (
+            step.kind !== "run" &&
+            !this.sidechain &&
+            step.result === undefined &&
+            !launchedInBackground(entry, block) &&
+            !textOf(block.content).startsWith("Async agent launched")
+          ) {
+            const shown = resultFields(textOf(block.content));
+            if (shown.result !== undefined) {
               Object.assign(step, shown);
               touched = true;
             }

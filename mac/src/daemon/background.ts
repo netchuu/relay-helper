@@ -2,7 +2,7 @@ import { BackgroundTask } from "../../../protocol/index.ts";
 import type { EventLog } from "./events.ts";
 import { redact } from "./redact.ts";
 import { fitLabel, oneLine, shortCommand, stepFor } from "./steps.ts";
-import { cutDetail } from "./timeline.ts";
+import { cutDetail, inputText, shownText } from "./timeline.ts";
 
 /** Shells and agents Claude left running, per session, from each Stop hook's `background_tasks` (in memory). */
 
@@ -43,10 +43,20 @@ export function notifiedTaskId(prompt: string): string | null {
 /** How many not-yet-listed agents per session keep their latest activity until a Stop lists them. */
 const EARLY_KEPT = 16;
 
+/** How many launched agents per session keep their prompt until a Stop lists them. */
+const LAUNCHED_KEPT = 16;
+
+interface Launched {
+  prompt: string;
+  promptCut: boolean;
+}
+
 export class BackgroundTracker {
   private readonly throttleMs: number;
   /** Activity of agents no Stop has listed yet: their first tool calls can arrive before that Stop. */
   private readonly early = new Map<string, Map<string, BackgroundTask["activity"]>>();
+  /** What each agent or workflow was asked, per description in launch order, from the tool call that started it. */
+  private readonly launches = new Map<string, Map<string, Launched[]>>();
   private readonly lastSent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -96,19 +106,53 @@ export class BackgroundTracker {
         : fromCommand || (shell ? "Shell" : "Agent");
       const old = known.get(id);
       const agentType = shell ? null : str(item.agent_type);
+      const launch = shell || old?.prompt ? undefined : this.takeLaunch(sessionId, title);
       const earlyActivity = shell ? undefined : this.early.get(sessionId)?.get(id);
       next.push({
         id,
-        kind: shell ? "shell" : "agent",
+        kind: shell ? "shell" : item.type === "workflow" ? "workflow" : "agent",
         title,
         ...(command ? { detail: cutDetail(command) } : {}),
         ...(agentType ? { agentType } : {}),
+        ...(old?.prompt ? { prompt: old.prompt, ...(old.promptCut ? { promptCut: true } : {}) } : {}),
+        ...(launch ? { prompt: launch.prompt, ...(launch.promptCut ? { promptCut: true } : {}) } : {}),
         startedAt: old?.startedAt ?? now,
         ...(!shell && (old?.activity ?? earlyActivity) ? { activity: old?.activity ?? earlyActivity } : {}),
       });
     }
     this.early.delete(sessionId);
     this.set(sessionId, next);
+  }
+
+  /** A background Agent or Task call, or a Workflow call: its prompt, kept for the Stop that lists it as a background task. */
+  launched(sessionId: string, toolName: string, input: Record<string, unknown>): void {
+    if (
+      toolName !== "Workflow" &&
+      !((toolName === "Agent" || toolName === "Task") && input.run_in_background === true)
+    )
+      return;
+    const description = str(input.description) ?? str(input.name) ?? str(input.workflow);
+    const raw = inputText(toolName, input);
+    const shown = raw ? shownText(raw) : null;
+    if (!description || !shown) return;
+    const key = fitLabel(oneLine(redact(description)));
+    const kept = this.launches.get(sessionId) ?? new Map<string, Launched[]>();
+    const same = kept.get(key) ?? [];
+    kept.delete(key);
+    same.push({ prompt: shown.text, promptCut: shown.cut });
+    while (same.length > LAUNCHED_KEPT) same.shift();
+    kept.set(key, same);
+    while (kept.size > LAUNCHED_KEPT) kept.delete(kept.keys().next().value as string);
+    this.launches.set(sessionId, kept);
+  }
+
+  /** The oldest unused launch with this description: each new task id gets one. */
+  private takeLaunch(sessionId: string, title: string): Launched | undefined {
+    const kept = this.launches.get(sessionId);
+    const same = kept?.get(title);
+    const launch = same?.shift();
+    if (same && !same.length) kept?.delete(title);
+    return launch;
   }
 
   /** A `<task-notification>` started a turn: that task finished. */
@@ -167,6 +211,7 @@ export class BackgroundTracker {
   /** The session ended: nothing of it runs any more. */
   clear(sessionId: string): void {
     this.early.delete(sessionId);
+    this.launches.delete(sessionId);
     if (lists.has(sessionId)) this.set(sessionId, []);
   }
 

@@ -22,6 +22,9 @@ const FILE = `${CWD}/src/cart.ts`;
 const OLD = "MARKER_OLD_TEXT";
 const NEW = "MARKER_NEW_TEXT";
 
+/** The step's JSON without `input`, which carries the edit's text by design. */
+const bare = (value: unknown) => JSON.stringify(value, (key, v) => (key === "input" ? undefined : v));
+
 describe("counting lines", () => {
   test("an empty text has none, and a line break at the end doesn't start a line", () => {
     const cases: [string, number][] = [
@@ -130,8 +133,8 @@ describe("what each tool counts", () => {
       { file_path: FILE, old_string: `${OLD}\n${OLD}`, new_string: NEW },
       CWD,
     );
-    expect(fields).toEqual({ tool: "Edit", detail: "src/cart.ts", added: 1, removed: 2 });
-    expect(JSON.stringify(fields)).not.toContain("MARKER");
+    expect(fields).toMatchObject({ tool: "Edit", detail: "src/cart.ts", added: 1, removed: 2 });
+    expect(bare(fields)).not.toContain("MARKER");
   });
 });
 
@@ -335,8 +338,8 @@ describe("live and finished", () => {
     expect(shape((await t.storedTurn())?.steps)).toEqual(expected);
 
     for (const step of [...live, ...(turn.steps ?? [])]) expect(TurnStep.safeParse(step).success).toBe(true);
-    expect(JSON.stringify(t.seen)).not.toContain("MARKER");
-    expect(JSON.stringify(await t.storedTurn())).not.toContain("MARKER");
+    expect(bare(t.seen)).not.toContain("MARKER");
+    expect(bare(await t.storedTurn())).not.toContain("MARKER");
   });
 
   test("a failed edit is sent again without its counts, and the finished turn has none", async () => {
@@ -355,7 +358,7 @@ describe("live and finished", () => {
     expect((await t.liveActions()).map((x) => [x.id, counts(x)])).toEqual([["f", {}]]);
     await t.hook("Stop", { last_assistant_message: "Could not." });
     expect(t.done().steps?.map((x) => [x.id, x.failed, counts(x)])).toEqual([["f", true, {}]]);
-    expect(JSON.stringify(t.seen)).not.toContain("MARKER");
+    expect(bare(t.seen)).not.toContain("MARKER");
   });
 
   test("without a transcript, the hooks' steps carry the same counts, and a failed one none", async () => {
@@ -377,6 +380,6 @@ describe("live and finished", () => {
     ]);
     expect(steps.at(-1)?.failed).toBe(true);
     for (const step of steps) expect(TurnStep.safeParse(step).success).toBe(true);
-    expect(JSON.stringify(t.seen)).not.toContain("MARKER");
+    expect(bare(t.seen)).not.toContain("MARKER");
   });
 });

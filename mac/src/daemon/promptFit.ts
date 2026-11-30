@@ -1,5 +1,5 @@
 import { type Prompt, REPLY_DATA_BYTES, type Turn, type TurnStep } from "../../../protocol/index.ts";
-import { withoutOutput } from "./timeline.ts";
+import { hasPieces, withoutOutput } from "./timeline.ts";
 
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
@@ -74,7 +74,7 @@ export function fitEvent<E extends { type: string }>(event: E): E {
   }
   if (event.type === "turn.done") {
     const e = event as unknown as { turn: Turn };
-    if (!e.turn.steps?.some((s) => s.output !== undefined)) return event;
+    if (!e.turn.steps?.some(hasPieces)) return event;
     return { ...event, turn: { ...e.turn, steps: e.turn.steps.map(withoutOutput) } } as E;
   }
   if (event.type !== "prompt.opened") return event;

@@ -2,7 +2,12 @@
 import { afterEach, expect, test } from "bun:test";
 import type { RelayEvent } from "../../protocol/index.ts";
 import type { RelayConfig } from "../src/config.ts";
-import { BackgroundTracker, backgroundOf, resetBackground } from "../src/daemon/background.ts";
+import {
+  BackgroundTracker,
+  backgroundOf,
+  resetBackground,
+  runsInBackground,
+} from "../src/daemon/background.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
@@ -96,4 +101,70 @@ test("an agent's tool call just before the Stop that first lists it is its activ
   });
   await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [AGENT] });
   expect(backgroundOf("s1")[0]?.activity?.label).toBe("Running sleep 15");
+});
+
+test("an agent's prompt, seen when it started, is on its background task", async () => {
+  const t = setup();
+  await t.hook("UserPromptSubmit", { prompt: "Start an agent" });
+  await t.hook("PreToolUse", {
+    tool_use_id: "u9",
+    tool_name: "Agent",
+    tool_input: {
+      description: AGENT.description,
+      prompt: "Count to three.\nSay each number.",
+      run_in_background: true,
+    },
+  });
+  await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [AGENT] });
+  const task = backgroundOf("s1")[0];
+  expect(task?.prompt).toBe("Count to three.\nSay each number.");
+  await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [AGENT] });
+  expect(backgroundOf("s1")[0]?.prompt).toBe("Count to three.\nSay each number.");
+});
+
+test("agents that share a description each get their own prompt", async () => {
+  const t = setup();
+  await t.hook("UserPromptSubmit", { prompt: "Start two agents" });
+  for (const [id, prompt] of [
+    ["u1", "Prompt A"],
+    ["u2", "Prompt B"],
+  ]) {
+    await t.hook("PreToolUse", {
+      tool_use_id: id,
+      tool_name: "Agent",
+      tool_input: { description: "Review", prompt, run_in_background: true },
+    });
+  }
+  const mk = (id: string) => ({ id, type: "agent", status: "running", description: "Review" });
+  await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [mk("a1"), mk("a2")] });
+  expect(backgroundOf("s1").map((x) => [x.id, x.prompt])).toEqual([
+    ["a1", "Prompt A"],
+    ["a2", "Prompt B"],
+  ]);
+});
+
+test("a foreground agent with the same description doesn't lend its prompt", async () => {
+  const t = setup();
+  await t.hook("UserPromptSubmit", { prompt: "Start two agents" });
+  await t.hook("PreToolUse", {
+    tool_use_id: "u1",
+    tool_name: "Agent",
+    tool_input: { description: "Review", prompt: "FOREGROUND" },
+  });
+  await t.hook("PreToolUse", {
+    tool_use_id: "u2",
+    tool_name: "Agent",
+    tool_input: { description: "Review", prompt: "BACKGROUND", run_in_background: true },
+  });
+  const task = { id: "a1", type: "agent", status: "running", description: "Review" };
+  await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [task] });
+  expect(backgroundOf("s1")[0]?.prompt).toBe("BACKGROUND");
+});
+
+test("a workflow is listed with its own kind, and every non-shell task counts as running", async () => {
+  const t = setup();
+  const workflow = { id: "w1", type: "workflow", status: "running", description: "Build issue 12" };
+  await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [SHELL, AGENT, workflow] });
+  expect(backgroundOf("s1").map((x) => x.kind)).toEqual(["shell", "agent", "workflow"]);
+  expect(runsInBackground("s1")).toBe(true);
 });

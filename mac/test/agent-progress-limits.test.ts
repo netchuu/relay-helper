@@ -379,7 +379,8 @@ describe("the same thing twice, and things that end underneath", () => {
     const first = JSON.stringify(stepOf(reader));
     reader.add(note(900, "t1"));
     reader.add(result(1000, "t1", "again"));
-    expect(JSON.stringify(stepOf(reader))).toBe(first);
+    const { result: _again, ...same } = stepOf(reader);
+    expect(JSON.stringify(same)).toBe(first);
     expect(stepOf(reader)).toMatchObject({ label: "Ran an agent: Twice", durationMs: 60_000 });
   });
 

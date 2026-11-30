@@ -27,7 +27,18 @@ export function textOf(content: unknown): string {
 
 /** One step as the agent's list shows it: no detail, no progress of its own. */
 function childOf(step: TurnStep): TurnStep {
-  const { detail: _d, children: _c, childrenMore: _m, stepCount: _n, current: _u, ...rest } = step;
+  const {
+    detail: _d,
+    input: _i,
+    inputCut: _ic,
+    result: _r,
+    resultCut: _rc,
+    children: _c,
+    childrenMore: _m,
+    stepCount: _n,
+    current: _u,
+    ...rest
+  } = step;
   return rest;
 }
 

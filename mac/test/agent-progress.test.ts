@@ -268,6 +268,7 @@ describe("an agent's step from its own transcript file", () => {
       "id",
       "kind",
       "label",
+      "result",
       "tool",
     ]);
   });

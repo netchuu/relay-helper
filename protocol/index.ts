@@ -44,6 +44,11 @@ export const TURN_STEP_OUTPUT_LINES = 20;
 export const TURN_STEP_OUTPUT_MAX = 2000;
 /** Storage guard in UTF-16 units for an output. */
 export const TURN_STEP_OUTPUT_UNITS = 8000;
+/** A step's `input` and `result` keep at most this many characters and lines (the start is kept). */
+export const TURN_STEP_IO_MAX = 2000;
+export const TURN_STEP_IO_LINES = 40;
+/** Storage guard in UTF-16 units for an input or result. */
+export const TURN_STEP_IO_UNITS = 8000;
 /** A finished turn keeps at most this many thinking lines (`Turn.thoughts`). */
 export const TURN_THOUGHTS_MAX = 100;
 /** At most this many `turn.action` items (actions and thinking lines) are sent live per turn. */
@@ -51,6 +56,14 @@ export const TURN_ACTIONS_LIVE_MAX = 200;
 
 /** An agent's step list in `children` keeps at most this many steps (agent-progress); `childrenMore` counts the rest. */
 export const TURN_STEP_CHILDREN_MAX = 50;
+
+const ioText = z
+  .string()
+  .max(TURN_STEP_IO_UNITS)
+  .refine(
+    (t) => graphemes(t).length <= TURN_STEP_IO_MAX && t.split("\n").length <= TURN_STEP_IO_LINES,
+    `at most ${TURN_STEP_IO_MAX} characters in ${TURN_STEP_IO_LINES} lines`,
+  );
 
 const TurnStepBase = z.object({
   kind: TurnStepKind,
@@ -102,6 +115,18 @@ const TurnStepBase = z.object({
   outputCut: z.boolean().optional(),
   /** A shell command's exit status once it has ended: 0 when it went well, the code when it failed. */
   exitCode: z.number().int().nonnegative().optional(),
+  /**
+   * What the call was given, as text for a detail view: an MCP tool's arguments as pretty JSON, an edit's removed and
+   * added lines, a written file's content, an agent's prompt, a search's query. Redacted, the start kept. Not on
+   * `run` steps (their command is `detail`). Only for phones that say `pieces` in `hello`.
+   */
+  input: ioText.optional(),
+  /** `input` goes on beyond what is shown. Sent only when true. */
+  inputCut: z.boolean().optional(),
+  /** What a call returned, once it has ended: redacted, the start kept. Not on `run` steps (they use `output`). Only for phones that say `pieces`. */
+  result: ioText.optional(),
+  /** `result` goes on beyond what is shown. Sent only when true. */
+  resultCut: z.boolean().optional(),
   // agent-progress: an agent's or workflow's step. Older phones ignore these.
   /** The agent is still running: its label is in the live form ("Running an agent: …"), not "Ran …". */
   running: z.boolean().optional(),
@@ -164,6 +189,10 @@ export const BackgroundTask = z.object({
     .optional(),
   /** An agent's type ("general-purpose"). */
   agentType: z.string().optional(),
+  /** What the agent or workflow was asked to do, when the helper saw it start: redacted, the start kept (like a step's `input`). */
+  prompt: ioText.optional(),
+  /** `prompt` goes on beyond what is shown. Sent only when true. */
+  promptCut: z.boolean().optional(),
   /** When the helper first saw it (epoch ms). */
   startedAt: z.number(),
   /** An agent's newest tool call, in the live form ("Running sleep 15"). */

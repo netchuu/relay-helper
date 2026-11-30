@@ -319,7 +319,7 @@ describe("the timeline reader", () => {
     expect(JSON.stringify(r.actions)).not.toContain(MARKER);
   });
 
-  test("output on a tool that isn't a shell command is never sent", () => {
+  test("output on a tool that isn't a shell command is never sent as command output", () => {
     const r = new TimelineReader(CWD, 0);
     const tools: [string, object][] = [
       ["Read", { file_path: `${CWD}/a.ts` }],
@@ -340,10 +340,10 @@ describe("the timeline reader", () => {
     });
     expect(r.actions).toHaveLength(tools.length);
     expect(r.actions.some((s) => s.kind === "run")).toBe(false);
-    expect(JSON.stringify(r.actions)).not.toContain(MARKER);
+    expect(r.actions.every((s) => s.output === undefined && s.outputCut === undefined)).toBe(true);
     r.add(use("bad", "Read", { file_path: `${CWD}/a.ts` }, 500));
     r.add(failed("bad", 501, `Exit code 1\n${MARKER}`));
-    expect(JSON.stringify(r.actions)).not.toContain(MARKER);
+    expect(r.actions.every((s) => s.output === undefined && s.outputCut === undefined)).toBe(true);
   });
 
   test("a result without the command's own record sends nothing", () => {
@@ -543,7 +543,7 @@ describe("live and finished", () => {
       ["r", {}],
     ]);
     await t.hook("Stop", { last_assistant_message: "Done." });
-    expect(JSON.stringify(t.seen)).not.toContain(MARKER);
+    expect(t.actions().every((e) => e.step.output === undefined)).toBe(true);
   });
 
   test("without a transcript, the hooks' steps have no output, whatever the hook carries", async () => {
