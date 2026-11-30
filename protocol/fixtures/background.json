@@ -97,5 +97,32 @@
       "code": "bad_request",
       "message": "unknown method session.stopBackground"
     }
+  },
+  "outputParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "taskId": "bonwwqtte"
+  },
+  "shellOutput": {
+    "output": "VITE ready in 312 ms\nLocal: http://localhost:5173/"
+  },
+  "shellOutputCut": {
+    "output": "GET /cart 200\nGET /pay 200",
+    "outputCut": true
+  },
+  "agentResult": {
+    "result": "Found 2 failing tests in cart.test.ts. Both come from the rounding in totals()."
+  },
+  "agentResultCut": {
+    "result": "Found 2 failing tests in cart.test.ts. …",
+    "resultCut": true
+  },
+  "nothingYet": {},
+  "olderHelperOutput": {
+    "type": "rpc",
+    "id": 86,
+    "error": {
+      "code": "bad_request",
+      "message": "unknown method session.backgroundOutput"
+    }
   }
 }

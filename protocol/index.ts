@@ -716,6 +716,23 @@ export const BackgroundStopResult = z.object({
 });
 export type BackgroundStopResult = z.infer<typeof BackgroundStopResult>;
 
+/**
+ * What `session.backgroundOutput` found: a running shell's latest lines in `output`, or what an agent or workflow
+ * reported when it finished in `result`. Both are redacted and without control codes; both absent when there is
+ * nothing to show yet.
+ */
+export const BackgroundOutput = z.object({
+  /** A shell's last lines (TURN_STEP_OUTPUT_LINES at most, its end kept). */
+  output: z.string().max(TURN_STEP_OUTPUT_UNITS).optional(),
+  /** Lines before `output` were left out. Sent only when true. */
+  outputCut: z.boolean().optional(),
+  /** An agent's or workflow's final report (the start kept, like a step's `result`). */
+  result: ioText.optional(),
+  /** `result` goes on beyond what is shown. Sent only when true. */
+  resultCut: z.boolean().optional(),
+});
+export type BackgroundOutput = z.infer<typeof BackgroundOutput>;
+
 /** What a phone says in `hello`; unknown fields are ignored. */
 export const HelloParams = z.object({
   token: z.string().optional(),
@@ -904,6 +921,8 @@ export const RpcSchemas = {
   "session.interrupt": z.object({ sessionId: z.string() }),
   /** Stops one background shell from `Session.background` through Claude Code's `/tasks` list at the computer. Result: BackgroundStopResult. Errors: not_found (no such session). */
   "session.stopBackground": z.object({ sessionId: z.string(), taskId: z.string() }),
+  /** A background shell's latest output (it keeps changing: ask again) or a finished agent's report, by task id. Result: BackgroundOutput. Errors: not_found (no such session). */
+  "session.backgroundOutput": z.object({ sessionId: z.string(), taskId: z.string() }),
   /** Switches the model or effort (exactly one) by typing `/model` or `/effort` into an idle, empty prompt; while Claude works the pick waits (a later one replaces it) and is typed once idle, before queued messages. Result: ModelResult. */
   "session.model": z
     .object({ sessionId: z.string(), model: ModelAlias.optional(), effort: EffortLevel.optional() })

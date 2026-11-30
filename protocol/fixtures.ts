@@ -11,6 +11,7 @@ import {
   AttachmentDiscarded,
   AttachmentRef,
   AttachmentUpload,
+  BackgroundOutput,
   BackgroundStopResult,
   BackgroundTask,
   DeliveryCheck,
@@ -591,6 +592,23 @@ const background = {
     type: "rpc",
     id: 85,
     error: { code: "bad_request", message: "unknown method session.stopBackground" },
+  },
+  // session.backgroundOutput: the dev server's latest lines, a finished agent's report, and a task with nothing yet.
+  outputParams: RpcSchemas["session.backgroundOutput"].parse({ sessionId: session.id, taskId: devServer.id }),
+  shellOutput: BackgroundOutput.parse({ output: "VITE ready in 312 ms\nLocal: http://localhost:5173/" }),
+  shellOutputCut: BackgroundOutput.parse({ output: "GET /cart 200\nGET /pay 200", outputCut: true }),
+  agentResult: BackgroundOutput.parse({
+    result: "Found 2 failing tests in cart.test.ts. Both come from the rounding in totals().",
+  }),
+  agentResultCut: BackgroundOutput.parse({
+    result: "Found 2 failing tests in cart.test.ts. …",
+    resultCut: true,
+  }),
+  nothingYet: BackgroundOutput.parse({}),
+  olderHelperOutput: {
+    type: "rpc",
+    id: 86,
+    error: { code: "bad_request", message: "unknown method session.backgroundOutput" },
   },
 };
 

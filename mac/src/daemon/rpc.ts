@@ -585,6 +585,11 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       );
     },
 
+    "session.backgroundOutput": ({ sessionId, taskId }) => {
+      if (!d.registry.get(sessionId)) throw new RpcFailure("not_found", "session not found");
+      return d.background?.output(sessionId, taskId) ?? {};
+    },
+
     "session.model": async ({ sessionId, model, effort }, actor) => {
       const queue = () => {
         pendingPicks.set(sessionId, model !== undefined ? "model" : "effort", (model ?? effort) as string);

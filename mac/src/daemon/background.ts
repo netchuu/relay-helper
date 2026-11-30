@@ -1,8 +1,10 @@
-import { BackgroundTask } from "../../../protocol/index.ts";
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { join } from "node:path";
+import { BackgroundOutput, BackgroundTask } from "../../../protocol/index.ts";
 import type { EventLog } from "./events.ts";
 import { redact } from "./redact.ts";
 import { fitLabel, oneLine, shortCommand, stepFor } from "./steps.ts";
-import { cutDetail, inputText, shownText } from "./timeline.ts";
+import { cutDetail, inputText, shownOutput, shownText } from "./timeline.ts";
 
 /** Shells and agents Claude left running, per session, from each Stop hook's `background_tasks` (in memory). */
 
@@ -46,6 +48,64 @@ const EARLY_KEPT = 16;
 /** How many launched agents per session keep their prompt until a Stop lists them. */
 const LAUNCHED_KEPT = 16;
 
+/** How many finished agents per session keep their report. */
+const RESULTS_KEPT = 16;
+
+/** How much of a shell's output file is read: its end, whatever its size. */
+const OUTPUT_TAIL_BYTES = 16_384;
+
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The `<result>` of a `<task-notification>`: up to the last closing tag, since a report may hold tags itself. */
+export function notifiedResult(prompt: string): string | null {
+  const start = prompt.indexOf("<result>");
+  const end = prompt.lastIndexOf("</result>");
+  if (start === -1 || end < start) return null;
+  return prompt.slice(start + "<result>".length, end);
+}
+
+/**
+ * The last bytes of a shell's output file. Claude Code writes it at `<tmp>/claude-<uid>/<project>/<session>/tasks/<task>.output`;
+ * the project folder is found by listing, so a changed naming of it doesn't matter. Null when there is no such regular file.
+ */
+export function readShellTail(root: string, sessionId: string, taskId: string): string | null {
+  if (!SAFE_ID.test(sessionId) || !SAFE_ID.test(taskId)) return null;
+  let top: string[];
+  try {
+    top = readdirSync(root).filter((n) => n.startsWith("claude-"));
+  } catch {
+    return null;
+  }
+  for (const claude of top) {
+    let projects: string[];
+    try {
+      projects = readdirSync(join(root, claude));
+    } catch {
+      continue;
+    }
+    for (const project of projects) {
+      const path = join(root, claude, project, sessionId, "tasks", `${taskId}.output`);
+      try {
+        // A shell's file is a plain file; an agent's is a link to its transcript.
+        const info = lstatSync(path);
+        if (!info.isFile()) continue;
+        const length = Math.min(info.size, OUTPUT_TAIL_BYTES);
+        const buf = Buffer.alloc(length);
+        const fd = openSync(path, "r");
+        try {
+          readSync(fd, buf, 0, length, info.size - length);
+        } finally {
+          closeSync(fd);
+        }
+        const text = buf.toString("utf8");
+        // The read began inside a line: leave that line out.
+        return info.size > length ? text.slice(text.indexOf("\n") + 1) : text;
+      } catch {}
+    }
+  }
+  return null;
+}
+
 interface Launched {
   prompt: string;
   promptCut: boolean;
@@ -57,14 +117,19 @@ export class BackgroundTracker {
   private readonly early = new Map<string, Map<string, BackgroundTask["activity"]>>();
   /** What each agent or workflow was asked, per description in launch order, from the tool call that started it. */
   private readonly launches = new Map<string, Map<string, Launched[]>>();
+  /** What finished agents and workflows reported, per session by task id, newest last. */
+  private readonly results = new Map<string, Map<string, { text: string; cut: boolean }>>();
   private readonly lastSent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
+  private readonly tasksRoot: string;
+
   constructor(
     private readonly events: EventLog,
-    opts: { throttleMs?: number } = {},
+    opts: { throttleMs?: number; tasksRoot?: string } = {},
   ) {
     this.throttleMs = opts.throttleMs ?? 1000;
+    this.tasksRoot = opts.tasksRoot ?? process.env.CLAUDE_CODE_TMPDIR ?? "/tmp";
     events.subscribe((e) => {
       if (e.type === "session.upsert" && e.session.status === "ended") this.clear(e.session.id);
     });
@@ -158,12 +223,42 @@ export class BackgroundTracker {
   /** A `<task-notification>` started a turn: that task finished. */
   notified(sessionId: string, prompt: string): void {
     const id = notifiedTaskId(prompt);
+    if (id) this.keepResult(sessionId, id, notifiedResult(prompt));
     const list = lists.get(sessionId);
     if (!id || !list?.some((t) => t.id === id)) return;
     this.set(
       sessionId,
       list.filter((t) => t.id !== id),
     );
+  }
+
+  private keepResult(sessionId: string, taskId: string, raw: string | null): void {
+    const shown = raw ? shownText(raw) : null;
+    if (!shown) return;
+    const kept = this.results.get(sessionId) ?? new Map();
+    // The same task can report again after it is resumed: the newest report replaces the older.
+    kept.delete(taskId);
+    kept.set(taskId, { text: shown.text, cut: shown.cut });
+    while (kept.size > RESULTS_KEPT) kept.delete(kept.keys().next().value as string);
+    this.results.set(sessionId, kept);
+  }
+
+  /** What `session.backgroundOutput` answers: a listed shell's latest lines, or a finished agent's report. */
+  output(sessionId: string, taskId: string): BackgroundOutput {
+    const task = backgroundOf(sessionId).find((t) => t.id === taskId);
+    if (task?.kind === "shell") {
+      const tail = readShellTail(this.tasksRoot, sessionId, taskId);
+      const shown = tail ? shownOutput(tail) : {};
+      return shown.output === undefined
+        ? {}
+        : shown.outputCut
+          ? { output: shown.output, outputCut: true }
+          : { output: shown.output };
+    }
+    if (task) return {};
+    const report = this.results.get(sessionId)?.get(taskId);
+    if (!report) return {};
+    return report.cut ? { result: report.text, resultCut: true } : { result: report.text };
   }
 
   /** The phone stopped this task (or found it gone): it leaves the list now, ahead of any notification. */
@@ -212,6 +307,7 @@ export class BackgroundTracker {
   clear(sessionId: string): void {
     this.early.delete(sessionId);
     this.launches.delete(sessionId);
+    this.results.delete(sessionId);
     if (lists.has(sessionId)) this.set(sessionId, []);
   }
 
