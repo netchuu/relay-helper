@@ -96,7 +96,7 @@ Usage:
                                      send free text (and files) into a session
   relay tail [--since <seq>]         stream live events
   relay presence [auto|here|away]    show or set presence mode
-  relay push-test                    send a test notification to paired phones
+  relay push-test [text]             send a test notification, or your own text, to paired phones
   relay daemon                       run the daemon in the foreground (launchd or systemd does this)
 
 Answers:
@@ -881,7 +881,10 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "push-test": {
-      const res = await admin<{ sent: number }>("push.test");
+      const res = await admin<{ sent: number }>(
+        "push.test",
+        args.length ? { title: "Relay", body: args.join(" ") } : {},
+      );
       console.log(
         res.sent
           ? `sent to ${res.sent} phone(s)`

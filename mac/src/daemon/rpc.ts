@@ -714,12 +714,12 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       return { key: ensurePushKey(d.db, deviceId) };
     },
 
-    "push.test": async () => {
+    "push.test": async ({ title, body }) => {
       if (!d.notifier)
         throw new RpcFailure("unavailable", "push is not configured: pair this computer with a relay");
       const sent = await d.notifier.pushAll({
-        title: "Relay works",
-        body: "Notifications from your Mac reach this phone.",
+        title: title ?? "Relay works",
+        body: body ?? "Notifications from your Mac reach this phone.",
         category: "NOTICE",
         threadId: "relay",
         data: {},

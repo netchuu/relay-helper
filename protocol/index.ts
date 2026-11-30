@@ -907,7 +907,7 @@ export const RpcSchemas = {
       environment: z.enum(["sandbox", "production"]).default("production"),
     }),
   ]),
-  "push.test": z.object({}),
+  "push.test": z.object({ title: z.string().max(100).optional(), body: z.string().max(500).optional() }),
   /** The calling phone's notification key (phones paired before keys existed fetch it once). */
   "push.key": z.object({}),
   /** The turn a session is working on right now, if any: {turnId, prompt, startedAt, step?} or null. */
