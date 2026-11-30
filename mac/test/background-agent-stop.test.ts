@@ -126,15 +126,56 @@ function setup(
     broker,
     background,
     typeOps: t.ops,
+    config: { previewChars: 600, preferTyping: true } as RelayConfig,
     stopWaitMs: 40,
   } as unknown as RpcDeps);
   return {
     stop: (id: string) => rpc("session.stopBackground", { sessionId: "s1", taskId: id }, "device:a"),
+    send: (text: string) => rpc("session.send", { sessionId: "s1", text }, "device:a"),
+    status: () => registry.get("s1")?.status,
+    openTurns: () =>
+      db.query("SELECT id FROM turns WHERE session_id = 's1' AND ended_at IS NULL").all().length,
     hook,
   };
 }
 
+/** Claude Code's turn for the typed request: it stops the task, the turn ends, the task's notice comes before or after the Stop. */
+const stopsAndEnds =
+  (notice: "during" | "after"): Claude =>
+  (text, hook) => {
+    if (!text.startsWith("Stop the background task")) return;
+    const note = () =>
+      hook("UserPromptSubmit", {
+        prompt: `<task-notification>\n<task-id>${AGENT_ID}</task-id>\n<status>killed</status>\n</task-notification>`,
+      });
+    void (async () => {
+      hook("UserPromptSubmit", { prompt: text });
+      await Bun.sleep(5);
+      stopsAgent(text, hook);
+      await Bun.sleep(5);
+      if (notice === "during") note();
+      await Bun.sleep(5);
+      hook("Stop", { last_assistant_message: "Stopped it.", background_tasks: [] });
+      if (notice === "after") {
+        await Bun.sleep(600);
+        note();
+      }
+    })();
+  };
+
 describe("asking Claude to stop an agent", () => {
+  for (const notice of ["during", "after"] as const)
+    test(`the turn of the typed request ends on the phone and a reply is typed in (notice ${notice} the turn)`, async () => {
+      const t = terminal({ claude: stopsAndEnds(notice) });
+      const { stop, send, status, openTurns } = setup(t);
+      expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "stopped" } });
+      await Bun.sleep(1100);
+      expect(openTurns()).toBe(0);
+      expect(status()).toBe("idle");
+      expect(await send("thanks")).not.toHaveProperty("error");
+      expect(t.typed.at(-1)).toBe("thanks");
+    });
+
   test("an idle session is asked by id, and Claude's TaskStop is the proof", async () => {
     const t = terminal({ claude: stopsAgent });
     const { stop } = setup(t);

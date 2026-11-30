@@ -129,6 +129,8 @@ export class BackgroundTracker {
     string,
     Set<{ taskId: string; settle: (a: TaskStopAnswer) => void }>
   >();
+  /** Tasks Claude's TaskStop ended per session, by when: their notice is part of that turn, not a new one. */
+  private readonly stoppedAt = new Map<string, Map<string, number>>();
   private readonly lastSent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -269,11 +271,23 @@ export class BackgroundTracker {
 
   /** A TaskStop call ended in the session (PostToolUse, or PostToolUseFailure with its error text). */
   taskStopEnded(sessionId: string, taskId: string, failed: boolean, error: string | null): void {
+    if (!failed) {
+      const kept = this.stoppedAt.get(sessionId) ?? new Map();
+      kept.set(taskId, Date.now());
+      while (kept.size > 16) kept.delete(kept.keys().next().value as string);
+      this.stoppedAt.set(sessionId, kept);
+    }
     for (const w of this.stopWaiters.get(sessionId) ?? []) {
       if (w.taskId !== taskId) continue;
       if (!failed) w.settle("stopped");
       else w.settle(error && /no task found/i.test(error) ? "finished" : "failed");
     }
+  }
+
+  /** Whether Claude's TaskStop ended this task in the last minute. */
+  stoppedLately(sessionId: string, taskId: string): boolean {
+    const at = this.stoppedAt.get(sessionId)?.get(taskId);
+    return at !== undefined && Date.now() - at < 60_000;
   }
 
   private keepResult(sessionId: string, taskId: string, raw: string | null): void {
@@ -352,6 +366,7 @@ export class BackgroundTracker {
     this.early.delete(sessionId);
     this.launches.delete(sessionId);
     this.results.delete(sessionId);
+    this.stoppedAt.delete(sessionId);
     for (const w of this.stopWaiters.get(sessionId) ?? []) w.settle("silent");
     if (lists.has(sessionId)) this.set(sessionId, []);
   }

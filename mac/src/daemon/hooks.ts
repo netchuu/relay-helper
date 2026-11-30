@@ -10,7 +10,7 @@ import type { RelayConfig } from "../config.ts";
 import { log } from "../log.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from "./attachments.ts";
-import { BackgroundTracker } from "./background.ts";
+import { BackgroundTracker, notifiedTaskId } from "./background.ts";
 import type { Broker, HookReply } from "./broker.ts";
 import { type BashEvent, type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
 import type { DB } from "./db.ts";
@@ -469,6 +469,9 @@ export class HookHandler {
         this.d.suggestions?.clear(sessionId);
         // A background task finished: Claude Code tells the session with a notification (background-work).
         if (system) this.background.notified(sessionId, raw);
+        // The notice of a task Claude's own TaskStop just ended is no work for Claude: no Stop would end a turn it began.
+        const stoppedId = system ? notifiedTaskId(raw) : null;
+        if (stoppedId && this.background.stoppedLately(sessionId, stoppedId)) return NO_OUTPUT;
         const prompt = system ? "" : raw;
         // A message posted to the inbox arrived: it isn't held at the Mac.
         this.d.held?.seen(sessionId, raw);
