@@ -186,11 +186,13 @@ describe("session.permissionMode for an iTerm chat", () => {
       config: { preferTyping: true },
       typeOps: h.ops,
     } as unknown as RpcDeps);
-    expect(Session.parse(publicSession(h.registry.get("s1") as never)).permissionModes).toEqual([
-      "default",
-      "acceptEdits",
-      "plan",
-    ]);
+    // The menu is offered from the real platform's terminal routes, which only macOS has.
+    if (process.platform === "darwin")
+      expect(Session.parse(publicSession(h.registry.get("s1") as never)).permissionModes).toEqual([
+        "default",
+        "acceptEdits",
+        "plan",
+      ]);
     const res = await rpc("session.permissionMode", { sessionId: "s1", mode: "plan" }, "phone");
     expect(PermissionModeResult.parse((res as { result: unknown }).result).mode).toBe("plan");
   });
