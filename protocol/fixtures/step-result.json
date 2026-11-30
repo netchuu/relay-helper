@@ -1,0 +1,15 @@
+{
+  "params": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "stepId": "toolu_mcp"
+  },
+  "whole": {
+    "text": "line 1\nline 2\nthe last line"
+  },
+  "truncated": {
+    "text": "The start of a very long result.",
+    "truncated": true,
+    "total": 250000,
+    "note": "Only the first 60,000 of 250,000 characters are shown. The rest stays on the computer."
+  }
+}

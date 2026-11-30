@@ -919,6 +919,8 @@ export const RpcSchemas = {
   "prompts.recent": z.object({ limit: z.number().int().min(1).max(200).default(50) }),
   /** A turn's full text. A phone that said `pieces: true` in `hello` gets all of it from `offset` (UTF-16 units, default 0); any other gets pieces under the relay's frame limit, with the result's `more` / `nextOffset`. */
   "turn.full": z.object({ turnId: z.string(), offset: z.number().int().nonnegative().default(0) }),
+  /** A step's whole result, for a result the helper cut (`resultCut`): redacted, at most STEP_RESULT_UNITS characters. Result: StepResult. Errors: not_found (no such session, or no finished step with that id in its conversation). */
+  "step.result": z.object({ sessionId: z.string(), stepId: z.string().min(1).max(200) }),
   /** Liveness check; any reply proves the computer is there, an "unknown method" error from an older helper too. */
   ping: z.object({}),
   "presence.get": z.object({}),
@@ -958,6 +960,18 @@ export const TurnFullResult = z.object({
   nextOffset: z.number().int().optional(),
 });
 export type TurnFullResult = z.infer<typeof TurnFullResult>;
+
+/** The most characters (UTF-16 units) `step.result` sends: a reply must fit one relay frame. */
+export const STEP_RESULT_UNITS = 60_000;
+
+/** `step.result`'s result. `truncated` is set when the result went beyond STEP_RESULT_UNITS; `note` then says so in words, and `total` is its full length. */
+export const StepResult = z.object({
+  text: z.string(),
+  truncated: z.boolean().optional(),
+  total: z.number().int().optional(),
+  note: z.string().optional(),
+});
+export type StepResult = z.infer<typeof StepResult>;
 
 /** `sync`'s result; with `more` true, `latestSeq` is the last event sent and the phone syncs again from there. */
 export const SyncResult = z.object({

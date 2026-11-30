@@ -12,6 +12,8 @@ import {
   type SessionCommands,
   type SessionResumed,
   type SessionStarted,
+  STEP_RESULT_UNITS,
+  type StepResult,
   sessionNameLength,
   type Turn,
   type TurnBash,
@@ -78,6 +80,7 @@ import { hasPieces, withoutOutput } from "./timeline.ts";
 import {
   TRANSCRIPT_TURN_PREFIX,
   transcriptPathFor,
+  transcriptStepResult,
   transcriptTurns,
   transcriptTurnText,
   withoutRecordedCopies,
@@ -200,6 +203,19 @@ function textPiece(text: string, offset: number): TurnFullResult {
     }
     end = offset + Math.floor((end - offset) * 0.7);
   }
+}
+
+/** A step's result as `step.result` sends it: the start up to STEP_RESULT_UNITS, with a note when there is more. */
+function stepResult(text: string): StepResult {
+  if (text.length <= STEP_RESULT_UNITS) return { text };
+  let end = STEP_RESULT_UNITS;
+  if (isHighSurrogate(text.charCodeAt(end - 1))) end--;
+  return {
+    text: text.slice(0, end),
+    truncated: true,
+    total: text.length,
+    note: `Only the first ${end.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters are shown. The rest stays on the computer.`,
+  };
 }
 
 function isHighSurrogate(code: number): boolean {
@@ -679,6 +695,14 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       } | null;
       if (!row) throw new RpcFailure("not_found", "turn not found");
       return piece(row.full_text ?? "");
+    },
+
+    "step.result": ({ sessionId, stepId }) => {
+      const session = d.registry.get(sessionId);
+      const path = session ? transcriptPathFor(session) : null;
+      const text = path ? transcriptStepResult(path, stepId) : null;
+      if (text === null) throw new RpcFailure("not_found", "step not found");
+      return stepResult(text);
     },
 
     ping: () => ({ ok: true }),

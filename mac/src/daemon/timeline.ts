@@ -163,6 +163,14 @@ export function shownOutput(raw: string): CommandOutput {
   return kept.length < text.length ? { output: kept, outputCut: true } : { output: kept };
 }
 
+/** A text redacted whole and without control codes, or null when blank. */
+export function cleanText(raw: string): string | null {
+  const redacted = redact(raw);
+  const plain = plainText(redacted);
+  const text = (plain === redacted ? plain : redact(plain)).replace(/\r\n/g, "\n").trimEnd();
+  return text.trim() ? text : null;
+}
+
 export interface ShownText {
   text: string;
   cut: boolean;
@@ -173,10 +181,8 @@ export interface ShownText {
  * TURN_STEP_IO_LINES lines and TURN_STEP_IO_MAX characters. Null for a blank text.
  */
 export function shownText(raw: string): ShownText | null {
-  const redacted = redact(raw);
-  const plain = plainText(redacted);
-  const text = (plain === redacted ? plain : redact(plain)).replace(/\r\n/g, "\n").trimEnd();
-  if (!text.trim()) return null;
+  const text = cleanText(raw);
+  if (!text) return null;
   const lines = text.split("\n");
   let kept = lines.length > TURN_STEP_IO_LINES ? lines.slice(0, TURN_STEP_IO_LINES).join("\n") : text;
   const g = graphemes(kept.slice(0, 2 * TURN_STEP_IO_UNITS));

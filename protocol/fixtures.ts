@@ -30,6 +30,7 @@ import {
   SessionDirectory,
   SessionResumed,
   SessionStarted,
+  StepResult,
   Turn,
   TurnFullResult,
   TurnMessage,
@@ -179,6 +180,18 @@ const turnFull = {
   params: RpcSchemas["turn.full"].parse({ turnId: turn.id, offset: 1000 }),
   middle: TurnFullResult.parse({ text: "The first part of a long reply, ", more: true, nextOffset: 1000 }),
   last: TurnFullResult.parse({ text: "and its end." }),
+};
+
+// step.result: the whole result of a step whose `result` came cut, and one the helper itself cut.
+const stepResult = {
+  params: RpcSchemas["step.result"].parse({ sessionId: session.id, stepId: "toolu_mcp" }),
+  whole: StepResult.parse({ text: "line 1\nline 2\nthe last line" }),
+  truncated: StepResult.parse({
+    text: "The start of a very long result.",
+    truncated: true,
+    total: 250000,
+    note: "Only the first 60,000 of 250,000 characters are shown. The rest stays on the computer.",
+  }),
 };
 
 const sync = {
@@ -1486,6 +1499,7 @@ write("turns-with-live.json", {
 write("turn-full.json", turnFull);
 write("steps.json", steps);
 write("step-details.json", stepDetails);
+write("step-result.json", stepResult);
 // usage-left: a session with every part, one with only the context, and one the helper has nothing for.
 write("usage.json", {
   full: sessionUsage,

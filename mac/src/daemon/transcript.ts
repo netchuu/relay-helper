@@ -2,12 +2,13 @@ import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Turn, TurnStats, TurnStep } from "../../../protocol/index.ts";
+import { textOf } from "./agents.ts";
 import { PHONE_PREFIX } from "./inject.ts";
 import { finishedMessages, messageFrom, type RawMessage, turnMessageFields } from "./messages.ts";
 import { redact } from "./redact.ts";
 import { compact, withoutIdeContext } from "./render.ts";
 import { TranscriptSteps, timelineFields } from "./steps.ts";
-import { isCommandEntry } from "./timeline.ts";
+import { cleanText, isCommandEntry } from "./timeline.ts";
 import { isContextFullError } from "./usage.ts";
 
 /** Past turns read (redacted, read-only) from Claude Code's transcript, for sessions Relay didn't record. */
@@ -646,4 +647,53 @@ export function transcriptTurnText(path: string, uuid: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The whole (redacted) result of the tool call `toolUseId`, for `step.result`; null when the transcript has none. */
+export function transcriptStepResult(path: string, toolUseId: string): string | null {
+  try {
+    for (const line of readTail(path).split("\n")) {
+      const found = resultInLine(line, toolUseId);
+      if (found !== null) return found;
+    }
+    // An older step: it sits before the tail, so read the whole file a chunk at a time.
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.alloc(4 * 1024 * 1024);
+      let carry = Buffer.alloc(0);
+      for (let pos = 0; ; ) {
+        const n = readSync(fd, buf, 0, buf.length, pos);
+        if (n === 0) break;
+        pos += n;
+        let data = Buffer.concat([carry, buf.subarray(0, n)]);
+        for (let nl = data.indexOf(10); nl >= 0; nl = data.indexOf(10)) {
+          const found = resultInLine(data.subarray(0, nl).toString("utf8"), toolUseId);
+          if (found !== null) return found;
+          data = data.subarray(nl + 1);
+        }
+        carry = Buffer.from(data);
+      }
+      return resultInLine(carry.toString("utf8"), toolUseId);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {}
+  return null;
+}
+
+function resultInLine(line: string, toolUseId: string): string | null {
+  if (!line.includes(toolUseId)) return null;
+  let entry: { type?: string; message?: { content?: unknown } } | null;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  const content = entry?.type === "user" ? entry.message?.content : null;
+  if (!Array.isArray(content)) return null;
+  for (const block of content as { type?: string; tool_use_id?: string; content?: unknown }[]) {
+    if (block?.type === "tool_result" && block.tool_use_id === toolUseId)
+      return cleanText(textOf(block.content));
+  }
+  return null;
 }
