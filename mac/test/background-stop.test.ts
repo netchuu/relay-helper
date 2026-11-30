@@ -336,10 +336,8 @@ describe("session.stopBackground", () => {
     });
   });
 
-  test("an agent, and a session that is working, are left alone", async () => {
+  test("a session that is working is left alone", async () => {
     const t = terminal({ rows: ["npm run dev"] });
-    const idle = setup("idle", t.ops);
-    expect(await idle.stop("a1")).toMatchObject({ result: { outcome: "unreachable" } });
     const busy = setup("working", t.ops);
     expect(await busy.stop("b1")).toMatchObject({ result: { outcome: "unreachable" } });
     expect(t.log).toEqual([]);
@@ -390,6 +388,9 @@ describe("the protocol", () => {
       readFileSync(new URL("../../protocol/fixtures/start.json", import.meta.url), "utf8"),
     );
     expect(HostInfo.parse(start.host).canStopBackground).toBe(true);
+    expect(HostInfo.parse(start.host).canStopBackgroundAgents).toBe(true);
+    expect("canStopBackgroundAgents" in HostInfo.parse(start.hostOlder)).toBe(false);
+    expect(f.agentUnanswered.outcome).toBe("unreachable");
     expect("canStopBackground" in HostInfo.parse(start.hostOlder)).toBe(false);
   });
 });

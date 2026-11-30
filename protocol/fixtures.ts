@@ -587,6 +587,11 @@ const background = {
     outcome: "unreachable",
     message: "Relay can't reach Claude Code's terminal. Stop it at the computer.",
   }),
+  // An agent is stopped by asking Claude to; the answer waits for Claude's own stop call, or says it didn't come.
+  agentUnanswered: BackgroundStopResult.parse({
+    outcome: "unreachable",
+    message: "Claude hasn't stopped it yet. Look in the chat.",
+  }),
   // An older helper doesn't know the method; its host info lacks canStopBackground.
   olderHelper: {
     type: "rpc",
@@ -877,6 +882,7 @@ const start = {
     canStartSessions: true,
     canStartEmpty: true,
     canStopBackground: true,
+    canStopBackgroundAgents: true,
   }),
   hostOlder: HostInfo.parse({ os: "macos", name: "Ana's MacBook Pro" }),
   directoriesParams: RpcSchemas["sessions.directories"].parse({}),

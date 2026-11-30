@@ -1,6 +1,6 @@
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { BackgroundOutput, BackgroundTask } from "../../../protocol/index.ts";
+import { type BackgroundOutput, BackgroundTask } from "../../../protocol/index.ts";
 import type { EventLog } from "./events.ts";
 import { redact } from "./redact.ts";
 import { fitLabel, oneLine, shortCommand, stepFor } from "./steps.ts";
@@ -111,6 +111,12 @@ interface Launched {
   promptCut: boolean;
 }
 
+export type TaskStopAnswer = "stopped" | "finished" | "failed" | "silent";
+export interface TaskStopWait {
+  answer: Promise<TaskStopAnswer>;
+  cancel(): void;
+}
+
 export class BackgroundTracker {
   private readonly throttleMs: number;
   /** Activity of agents no Stop has listed yet: their first tool calls can arrive before that Stop. */
@@ -119,6 +125,10 @@ export class BackgroundTracker {
   private readonly launches = new Map<string, Map<string, Launched[]>>();
   /** What finished agents and workflows reported, per session by task id, newest last. */
   private readonly results = new Map<string, Map<string, { text: string; cut: boolean }>>();
+  private readonly stopWaiters = new Map<
+    string,
+    Set<{ taskId: string; settle: (a: TaskStopAnswer) => void }>
+  >();
   private readonly lastSent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -232,6 +242,40 @@ export class BackgroundTracker {
     );
   }
 
+  /** Waits for Claude's own TaskStop call on `taskId`: "stopped", "finished" (no such task any more) or "silent". */
+  awaitTaskStop(sessionId: string, taskId: string, timeoutMs: number): TaskStopWait {
+    let settle: (answer: TaskStopAnswer) => void = () => {};
+    const answer = new Promise<TaskStopAnswer>((resolve) => {
+      settle = resolve;
+    });
+    const waiter = { taskId, settle };
+    const waiting = this.stopWaiters.get(sessionId) ?? new Set();
+    waiting.add(waiter);
+    this.stopWaiters.set(sessionId, waiting);
+    const timer = setTimeout(() => settle("silent"), timeoutMs);
+    const done = () => {
+      clearTimeout(timer);
+      waiting.delete(waiter);
+      if (!waiting.size) this.stopWaiters.delete(sessionId);
+    };
+    return {
+      answer: answer.finally(done),
+      cancel: () => {
+        settle("silent");
+        done();
+      },
+    };
+  }
+
+  /** A TaskStop call ended in the session (PostToolUse, or PostToolUseFailure with its error text). */
+  taskStopEnded(sessionId: string, taskId: string, failed: boolean, error: string | null): void {
+    for (const w of this.stopWaiters.get(sessionId) ?? []) {
+      if (w.taskId !== taskId) continue;
+      if (!failed) w.settle("stopped");
+      else w.settle(error && /no task found/i.test(error) ? "finished" : "failed");
+    }
+  }
+
   private keepResult(sessionId: string, taskId: string, raw: string | null): void {
     const shown = raw ? shownText(raw) : null;
     if (!shown) return;
@@ -308,6 +352,7 @@ export class BackgroundTracker {
     this.early.delete(sessionId);
     this.launches.delete(sessionId);
     this.results.delete(sessionId);
+    for (const w of this.stopWaiters.get(sessionId) ?? []) w.settle("silent");
     if (lists.has(sessionId)) this.set(sessionId, []);
   }
 

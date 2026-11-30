@@ -48,6 +48,8 @@ export interface HostInfo {
   canStartEmpty?: boolean;
   /** Present (true) when a background task can be stopped from the phone. */
   canStopBackground?: boolean;
+  /** Present (true) when a running agent can be stopped from the phone too. */
+  canStopBackgroundAgents?: boolean;
 }
 
 /** Terminal apps Relay can type into besides tmux. */

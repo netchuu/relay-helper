@@ -1,0 +1,282 @@
+// The phone's Stop for a background agent: a plain request typed into an idle prompt, proved by Claude's own TaskStop hooks.
+import { afterEach, describe, expect, test } from "bun:test";
+import type { RelayConfig } from "../src/config.ts";
+import { BackgroundTracker, backgroundOf, resetBackground } from "../src/daemon/background.ts";
+import { Broker } from "../src/daemon/broker.ts";
+import { openDb } from "../src/daemon/db.ts";
+import { EventLog } from "../src/daemon/events.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
+import { askToStopTask, defaultTypeOps, type TypeOps } from "../src/daemon/inject.ts";
+import type { PresenceMonitor } from "../src/daemon/presence.ts";
+import { Registry, type SessionRecord } from "../src/daemon/registry.ts";
+import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+
+afterEach(() => resetBackground());
+
+const RULE = "─".repeat(80);
+const AGENT_ID = "a009ac2509eecfda6";
+const AGENT = {
+  id: AGENT_ID,
+  type: "subagent",
+  status: "running",
+  description: "Count to three slowly",
+  agent_type: "general-purpose",
+};
+const SHELL = {
+  id: "bonwwqtte",
+  type: "shell",
+  status: "running",
+  description: "Wait",
+  command: "sleep 120",
+};
+const SESSION = {
+  id: "s1",
+  status: "idle",
+  canReceive: true,
+  updatedAt: Date.now(),
+  cwd: "/tmp/x",
+  kind: "interactive",
+  ptySocket: "/tmp/p.sock",
+  ptyToken: "tok",
+  pid: 4243,
+} as unknown as SessionRecord;
+
+type Claude = (text: string, hook: (event: string, fields: Record<string, unknown>) => void) => void;
+
+/** A Claude Code terminal: its screen, the text typed into it, and what Claude does with that text. */
+function terminal(opts: { draft?: string; screen?: string; claude?: Claude }) {
+  const typed: string[] = [];
+  const keys: string[] = [];
+  let hook: (event: string, fields: Record<string, unknown>) => void = () => {};
+  const ops: TypeOps = {
+    ...defaultTypeOps,
+    sleep: async () => {},
+    routes: () => [],
+    ptyScreen: async () =>
+      opts.screen ?? ["⏺ Done.", "", RULE, `❯ ${opts.draft ?? ""}`, RULE, "  ? for shortcuts"].join("\n"),
+    pty: async (_s, _t, _p, text) => {
+      typed.push(text);
+      opts.claude?.(text, hook);
+      return { ok: true };
+    },
+    ptyArrow: async () => (keys.push("arrow"), { ok: true }),
+    ptyX: async () => (keys.push("x"), { ok: true }),
+    ptyEscape: async () => (keys.push("escape"), { ok: true }),
+  };
+  return {
+    ops,
+    typed,
+    keys,
+    connect: (h: typeof hook) => {
+      hook = h;
+    },
+  };
+}
+
+const stopsAgent: Claude = (_text, hook) =>
+  hook("PostToolUse", {
+    tool_name: "TaskStop",
+    tool_use_id: "u1",
+    tool_input: { task_id: AGENT_ID },
+    tool_response: { message: `Successfully stopped task: ${AGENT_ID}`, task_id: AGENT_ID },
+  });
+
+function setup(
+  t: ReturnType<typeof terminal>,
+  status: "idle" | "working" = "idle",
+  tasks: unknown[] = [AGENT],
+) {
+  resetBackground();
+  const db = openDb(":memory:");
+  const events = new EventLog(db);
+  const registry = new Registry(db, events);
+  const broker = new Broker(db, events);
+  const presence = {
+    noteLocalActivity() {},
+    get: () => ({ present: false, mode: "auto" }),
+  } as unknown as PresenceMonitor;
+  const background = new BackgroundTracker(events, { throttleMs: 0 });
+  const hooks = new HookHandler({
+    db,
+    events,
+    registry,
+    broker,
+    presence,
+    config: { previewChars: 600 } as RelayConfig,
+    background,
+  });
+  registry.touch("s1", {
+    cwd: "/tmp/x",
+    name: "x",
+    env: { pty: "/tmp/p.sock", ptyToken: "tok", claudePid: 4243 },
+  });
+  const hook = (event: string, fields: Record<string, unknown>) => {
+    void hooks.handle(
+      { payload: { hook_event_name: event, session_id: "s1", cwd: "/tmp/x", ...fields }, env: {} },
+      new AbortController().signal,
+    );
+  };
+  hook("Stop", { last_assistant_message: "ok", background_tasks: tasks });
+  registry.setStatus("s1", status);
+  t.connect(hook);
+  const rpc = createRpc({
+    db,
+    events,
+    registry,
+    broker,
+    background,
+    typeOps: t.ops,
+    stopWaitMs: 40,
+  } as unknown as RpcDeps);
+  return {
+    stop: (id: string) => rpc("session.stopBackground", { sessionId: "s1", taskId: id }, "device:a"),
+    hook,
+  };
+}
+
+describe("asking Claude to stop an agent", () => {
+  test("an idle session is asked by id, and Claude's TaskStop is the proof", async () => {
+    const t = terminal({ claude: stopsAgent });
+    const { stop } = setup(t);
+    expect(await stop(AGENT_ID)).toEqual({ result: { outcome: "stopped", message: "Stopped." } });
+    expect(t.typed).toEqual([
+      `Stop the background task with id ${AGENT_ID} using your task-stopping tool. Do nothing else.`,
+    ]);
+    expect(backgroundOf("s1")).toEqual([]);
+  });
+
+  test("two Stops at once for one agent type the request once and share the answer", async () => {
+    const t = terminal({ claude: stopsAgent });
+    const { stop } = setup(t);
+    const both = await Promise.all([stop(AGENT_ID), stop(AGENT_ID)]);
+    expect(both[0]).toEqual({ result: { outcome: "stopped", message: "Stopped." } });
+    expect(both[1]).toEqual(both[0]);
+    expect(t.typed.length).toBe(1);
+  });
+
+  test("only text goes in: no arrows, x or Esc, and the title is never typed", async () => {
+    const t = terminal({ claude: stopsAgent });
+    const { stop } = setup(t);
+    await stop(AGENT_ID);
+    expect(t.keys).toEqual([]);
+    expect(t.typed.join("")).not.toContain("Count to three");
+  });
+
+  test("a working session gets nothing typed and keeps the row", async () => {
+    const t = terminal({ claude: stopsAgent });
+    const { stop } = setup(t, "working");
+    const res = await stop(AGENT_ID);
+    expect(res).toEqual({
+      result: { outcome: "unreachable", message: "Claude is working. Try again when it finishes." },
+    });
+    expect(t.typed).toEqual([]);
+    expect(t.keys).toEqual([]);
+    expect(backgroundOf("s1").length).toBe(1);
+  });
+
+  test("an agent the helper no longer lists had finished: nothing typed", async () => {
+    const t = terminal({ claude: stopsAgent });
+    const { stop } = setup(t, "idle", []);
+    expect(await stop(AGENT_ID)).toEqual({
+      result: { outcome: "finished", message: "It had already finished." },
+    });
+    expect(t.typed).toEqual([]);
+  });
+
+  test("an agent that ends while the request is typed: Claude finds no such task", async () => {
+    const t = terminal({
+      claude: (_text, hook) =>
+        hook("PostToolUseFailure", {
+          tool_name: "TaskStop",
+          tool_use_id: "u2",
+          tool_input: { task_id: AGENT_ID },
+          error: `No task found with ID: ${AGENT_ID}`,
+        }),
+    });
+    const { stop } = setup(t);
+    expect(await stop(AGENT_ID)).toEqual({
+      result: { outcome: "finished", message: "It had already finished." },
+    });
+    expect(backgroundOf("s1")).toEqual([]);
+  });
+
+  test("another failure of the stop call keeps the row", async () => {
+    const t = terminal({
+      claude: (_text, hook) =>
+        hook("PostToolUseFailure", {
+          tool_name: "TaskStop",
+          tool_use_id: "u3",
+          tool_input: { task_id: AGENT_ID },
+          error: "Something broke",
+        }),
+    });
+    const { stop } = setup(t);
+    expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(backgroundOf("s1").length).toBe(1);
+  });
+
+  test("no TaskStop within the wait keeps the row and says so", async () => {
+    const t = terminal({});
+    const { stop } = setup(t);
+    expect(await stop(AGENT_ID)).toEqual({
+      result: { outcome: "unreachable", message: "Claude hasn't stopped it yet. Look in the chat." },
+    });
+    expect(t.typed.length).toBe(1);
+    expect(backgroundOf("s1").length).toBe(1);
+  });
+
+  test("a TaskStop for another task is not the proof", async () => {
+    const t = terminal({
+      claude: (_text, hook) =>
+        hook("PostToolUse", {
+          tool_name: "TaskStop",
+          tool_input: { task_id: "someoneelse" },
+          tool_response: {},
+        }),
+    });
+    const { stop } = setup(t);
+    expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(backgroundOf("s1").length).toBe(1);
+  });
+
+  test("a question on the screen or text in the prompt gets nothing typed", async () => {
+    const draft = terminal({ draft: "fix the login bug", claude: stopsAgent });
+    expect(await setup(draft).stop(AGENT_ID)).toMatchObject({
+      result: { outcome: "unreachable", message: expect.stringContaining("text in Claude Code's prompt") },
+    });
+    const question = terminal({
+      screen: ["Do you want to proceed?", "❯ 1. Yes", "  2. No", "Esc to cancel"].join("\n"),
+      claude: stopsAgent,
+    });
+    expect(await setup(question).stop(AGENT_ID)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(draft.typed.concat(question.typed)).toEqual([]);
+  });
+
+  test("a shell still goes through the task list, never a typed request", async () => {
+    const t = terminal({});
+    const { stop } = setup(t, "working", [SHELL]);
+    expect(await stop(SHELL.id)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(t.typed).toEqual([]);
+  });
+
+  test("a workflow is left to the computer", async () => {
+    const t = terminal({});
+    const { stop } = setup(t, "idle", [{ id: "wf1", type: "workflow", status: "running", name: "ship" }]);
+    expect(await stop("wf1")).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(t.typed).toEqual([]);
+  });
+
+  test("an id with odd characters is never typed", async () => {
+    const t = terminal({});
+    expect(await askToStopTask(SESSION, "a1\n/exit", t.ops)).toMatchObject({ sent: false });
+    expect(t.typed).toEqual([]);
+  });
+
+  test("a terminal Relay can't reach says so", async () => {
+    const res = await askToStopTask({ ...SESSION, ptySocket: null, ptyToken: null } as never, "a1", {
+      ...defaultTypeOps,
+      routes: () => [],
+    });
+    expect(res).toMatchObject({ sent: false });
+  });
+});

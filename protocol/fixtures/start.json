@@ -4,7 +4,8 @@
     "name": "Ana's MacBook Pro",
     "canStartSessions": true,
     "canStartEmpty": true,
-    "canStopBackground": true
+    "canStopBackground": true,
+    "canStopBackgroundAgents": true
   },
   "hostOlder": {
     "os": "macos",

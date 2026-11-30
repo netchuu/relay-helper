@@ -581,6 +581,9 @@ export class HookHandler {
             session.cwd,
             true,
           );
+        const stopId = ended.input?.task_id;
+        if (ended.toolName === "TaskStop" && !ended.agentId && typeof stopId === "string")
+          this.background.taskStopEnded(sessionId, stopId, event !== "PostToolUse", str("error") ?? null);
         this.messages.poll(sessionId);
         if (session.status === "waiting" && !this.d.broker.hasOpen(sessionId))
           this.d.registry.setStatus(sessionId, "working");

@@ -651,6 +651,8 @@ export const HostInfo = z.object({
   canStartEmpty: z.boolean().optional(),
   /** True when `session.stopBackground` works here. An older helper lacks it: the phone hides Stop. */
   canStopBackground: z.boolean().optional(),
+  /** True when `session.stopBackground` also stops an agent, by asking Claude to. Older helpers stop shells only. */
+  canStopBackgroundAgents: z.boolean().optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
 

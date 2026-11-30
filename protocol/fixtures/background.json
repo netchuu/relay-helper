@@ -90,6 +90,10 @@
     "outcome": "unreachable",
     "message": "Relay can't reach Claude Code's terminal. Stop it at the computer."
   },
+  "agentUnanswered": {
+    "outcome": "unreachable",
+    "message": "Claude hasn't stopped it yet. Look in the chat."
+  },
   "olderHelper": {
     "type": "rpc",
     "id": 85,

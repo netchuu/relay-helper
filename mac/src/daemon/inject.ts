@@ -1275,6 +1275,38 @@ export async function stopBackgroundShell(
   return answer("unreachable", NO_TERMINAL);
 }
 
+/** The ids Claude Code gives tasks are short letters and digits; anything else is never typed into a prompt. */
+const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+export type AskStopResult = { sent: true } | { sent: false; message: string };
+
+/**
+ * Types one plain request into an idle prompt asking Claude to stop the task with this id by its own tool. Only the
+ * id is typed, never a title. No key but the text and its Enter, so nothing can interrupt a turn; a prompt with a
+ * question or a draft on screen gets nothing.
+ */
+export async function askToStopTask(
+  session: SessionRecord,
+  taskId: string,
+  ops: TypeOps = defaultTypeOps,
+): Promise<AskStopResult> {
+  if (!TASK_ID.test(taskId)) return { sent: false, message: TASK_WORDS.notSure };
+  for (const route of routesFor(session, typeWire(ops))) {
+    const ready = await route.probe().catch(() => null);
+    if (!ready) continue;
+    const screen = (await route.read().catch(() => null))?.screen;
+    if (typeof screen !== "string") continue;
+    if (detectDialog(screen) || readTasksPanel(screen) || promptTextRead(screen) === undefined)
+      return { sent: false, message: TASK_WORDS.covered };
+    if (promptDraft(screen, plainOpts(session.id, route, ops)))
+      return { sent: false, message: TASK_WORDS.draft };
+    const text = `Stop the background task with id ${taskId} using your task-stopping tool. Do nothing else.`;
+    if ((await ready.type(text)) !== "sent") return { sent: false, message: TASK_WORDS.notStopped };
+    return { sent: true };
+  }
+  return { sent: false, message: NO_TERMINAL };
+}
+
 async function stopInPanel(
   opened: TasksPanel,
   command: string,

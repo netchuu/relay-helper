@@ -43,6 +43,7 @@ import { type HeadlessSessions, ResumeError } from "./headless.ts";
 import type { HeldReplies } from "./held.ts";
 import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
 import {
+  askToStopTask,
   confirmModelSwitch,
   DeliveryError,
   DialogOpen,
@@ -121,6 +122,8 @@ export interface RpcDeps {
   dialogs?: DialogWatcher;
   /** The sessions' background tasks; Stop takes a stopped one off its list. */
   background?: BackgroundTracker;
+  /** How long a phone's Stop for an agent waits for Claude's own stop call (default 30 s). */
+  stopWaitMs?: number;
 }
 
 export type RpcOutcome = { result: unknown } | { error: RpcError };
@@ -308,6 +311,38 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       ...(messages.length ? { messages } : {}),
       ...(actions.length ? { actions: actions.map(shown) } : {}),
     };
+  };
+
+  // The phone's Stop for an agent: a plain request typed into the idle prompt; Claude's own TaskStop call is the proof.
+  const stopsPending = new Map<string, Promise<BackgroundStopResult>>();
+  const stopAgent = (session: SessionRecord, taskId: string): Promise<BackgroundStopResult> => {
+    const key = `${session.id}\0${taskId}`;
+    const pending = stopsPending.get(key);
+    if (pending) return pending;
+    const run = stopAgentOnce(session, taskId).finally(() => stopsPending.delete(key));
+    stopsPending.set(key, run);
+    return run;
+  };
+  const stopAgentOnce = async (session: SessionRecord, taskId: string): Promise<BackgroundStopResult> => {
+    const unreachable = (message: string) => ({ outcome: "unreachable" as const, message });
+    if (!d.background) return unreachable("Relay can't stop it from here. Stop it at the computer.");
+    const waiting = d.background.awaitTaskStop(session.id, taskId, d.stopWaitMs ?? 30_000);
+    try {
+      const asked = await inOrder(session.id, () =>
+        askToStopTask(session, taskId, d.typeOps ?? defaultTypeOps),
+      );
+      if (!asked.sent) {
+        waiting.cancel();
+        return unreachable(asked.message);
+      }
+      const answer = await waiting.answer;
+      if (answer === "stopped") return { outcome: "stopped", message: "Stopped." };
+      if (answer === "finished") return { outcome: "finished", message: "It had already finished." };
+      if (answer === "failed") return unreachable("Claude couldn't stop it. Stop it at the computer.");
+      return unreachable("Claude hasn't stopped it yet. Look in the chat.");
+    } finally {
+      waiting.cancel();
+    }
   };
 
   const handlers: { [M in RpcMethod]: Handler<M> } = {
@@ -567,12 +602,18 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         return result;
       };
       if (!task) return done({ outcome: "finished", message: "It had already finished." });
+      const busy = session.status === "working" || session.status === "waiting";
+      if (task.kind === "agent") {
+        if (busy)
+          return done({ outcome: "unreachable", message: "Claude is working. Try again when it finishes." });
+        return done(await stopAgent(session, taskId));
+      }
       if (task.kind !== "shell")
         return done({
           outcome: "unreachable",
-          message: "Relay can only stop shells. Stop this agent at the computer.",
+          message: "Relay can only stop shells and agents. Stop this at the computer.",
         });
-      if (session.status === "working" || session.status === "waiting")
+      if (busy)
         return done({ outcome: "unreachable", message: "Claude is working. Try again when it finishes." });
       const command = task.detail ?? task.title;
       const others = backgroundOf(sessionId)
