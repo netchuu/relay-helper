@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { TurnAgentStop } from "../../../protocol/index.ts";
 
 /** Ordered migrations: never edit a shipped one, append (`PRAGMA user_version` counts those applied). */
 const MIGRATIONS: string[] = [
@@ -206,6 +207,9 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS turn_commands (turn_id TEXT PRIMARY KEY, name TEXT NOT NULL, args TEXT);`,
   // 27: what a `!` command printed. A table of its own, so it also runs on a database moved back to an older version.
   `CREATE TABLE IF NOT EXISTS turn_bash (turn_id TEXT PRIMARY KEY, stdout TEXT NOT NULL, stderr TEXT NOT NULL, cut INTEGER NOT NULL DEFAULT 0);`,
+  // 28: the background agent a turn typed by the helper stops; the phone shows a small line for such a turn.
+  // `stopped` is whether Claude's TaskStop for it went through, NULL while the turn runs.
+  `CREATE TABLE IF NOT EXISTS turn_agent_stops (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL, stopped INTEGER);`,
 ];
 
 /** The schema version a fully migrated database has. Tests compare with this, not a number. */
@@ -258,4 +262,18 @@ export function audit(db: DB, actor: string, action: string, detail?: unknown): 
     action,
     detail === undefined ? null : JSON.stringify(detail),
   );
+}
+
+/** The background agent a turn stops, when the helper typed its prompt for that. */
+export function agentStopField(db: DB, turnId: string): { agentStop?: TurnAgentStop } {
+  const row = db
+    .query("SELECT task_id, name, stopped FROM turn_agent_stops WHERE turn_id = ?")
+    .get(turnId) as {
+    task_id: string;
+    name: string;
+    stopped: number | null;
+  } | null;
+  if (!row) return {};
+  const stopped = row.stopped === null ? {} : { stopped: row.stopped === 1 };
+  return { agentStop: { taskId: row.task_id, name: row.name, ...stopped } };
 }

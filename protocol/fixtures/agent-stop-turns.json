@@ -1,0 +1,83 @@
+{
+  "started": {
+    "seq": 90,
+    "ts": 1793620000000,
+    "type": "turn.started",
+    "turnId": "t_agent_stop",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Stop the background task with id a009ac2509eecfda6 using your task-stopping tool. Do nothing else.",
+    "startedAt": 1793619995000,
+    "agentStop": {
+      "taskId": "a009ac2509eecfda6",
+      "name": "Count to three slowly"
+    }
+  },
+  "done": {
+    "id": "t_agent_stop",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Stop the background task with id a009ac2509eecfda6 using your task-stopping tool. Do nothing else.",
+    "summary": "Stopped it.",
+    "fullLength": 11,
+    "truncated": false,
+    "stats": {
+      "durationMs": 4000,
+      "toolCalls": 1,
+      "filesEdited": []
+    },
+    "failed": false,
+    "startedAt": 1793619995000,
+    "endedAt": 1793619999000,
+    "agentStop": {
+      "taskId": "a009ac2509eecfda6",
+      "name": "Count to three slowly",
+      "stopped": true
+    }
+  },
+  "notStopped": {
+    "id": "t_agent_stop_none",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Stop the background task with id a009ac2509eecfda6 using your task-stopping tool. Do nothing else.",
+    "summary": "I can't find that task.",
+    "fullLength": 11,
+    "truncated": false,
+    "stats": {
+      "durationMs": 4000,
+      "toolCalls": 1,
+      "filesEdited": []
+    },
+    "failed": false,
+    "startedAt": 1793619995000,
+    "endedAt": 1793619999000,
+    "agentStop": {
+      "taskId": "a009ac2509eecfda6",
+      "name": "Count to three slowly",
+      "stopped": false
+    }
+  },
+  "doneEvent": {
+    "seq": 91,
+    "ts": 1793620000000,
+    "type": "turn.done",
+    "turn": {
+      "id": "t_agent_stop",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "Stop the background task with id a009ac2509eecfda6 using your task-stopping tool. Do nothing else.",
+      "summary": "Stopped it.",
+      "fullLength": 11,
+      "truncated": false,
+      "stats": {
+        "durationMs": 4000,
+        "toolCalls": 1,
+        "filesEdited": []
+      },
+      "failed": false,
+      "startedAt": 1793619995000,
+      "endedAt": 1793619999000,
+      "agentStop": {
+        "taskId": "a009ac2509eecfda6",
+        "name": "Count to three slowly",
+        "stopped": true
+      }
+    }
+  }
+}

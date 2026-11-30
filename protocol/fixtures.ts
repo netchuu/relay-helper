@@ -1316,6 +1316,44 @@ const bashTurns = {
   }),
 };
 
+// Stop on a background agent when no key route is open: the helper types a request, and the phone shows a small line.
+const agentStopTurn = Turn.parse({
+  id: "t_agent_stop",
+  sessionId: session.id,
+  prompt:
+    "Stop the background task with id a009ac2509eecfda6 using your task-stopping tool. Do nothing else.",
+  summary: "Stopped it.",
+  fullLength: 11,
+  truncated: false,
+  stats: { durationMs: 4000, toolCalls: 1, filesEdited: [] },
+  failed: false,
+  startedAt: now - 5000,
+  endedAt: now - 1000,
+  agentStop: { taskId: "a009ac2509eecfda6", name: "Count to three slowly", stopped: true },
+});
+// Claude answered the request without stopping the agent.
+const agentStopNotStopped = Turn.parse({
+  ...agentStopTurn,
+  id: "t_agent_stop_none",
+  summary: "I can't find that task.",
+  agentStop: { taskId: "a009ac2509eecfda6", name: "Count to three slowly", stopped: false },
+});
+const agentStopTurns = {
+  started: RelayEvent.parse({
+    seq: 90,
+    ts: now,
+    type: "turn.started",
+    turnId: "t_agent_stop",
+    sessionId: session.id,
+    prompt: agentStopTurn.prompt,
+    startedAt: now - 5000,
+    agentStop: { taskId: "a009ac2509eecfda6", name: "Count to three slowly" },
+  }),
+  done: agentStopTurn,
+  notStopped: agentStopNotStopped,
+  doneEvent: RelayEvent.parse({ seq: 91, ts: now, type: "turn.done", turn: agentStopTurn }),
+};
+
 // How a session ended, and which session took over.
 const endedSession = (endReason: string, extra: Record<string, unknown> = {}) =>
   Session.parse({ ...session, status: "ended", canReceive: false, endReason, ...extra });
@@ -1543,6 +1581,7 @@ write("plan-approval.json", planApproval);
 write("commands.json", { ...commandsWithMenus });
 write("command-turns.json", commandTurns);
 write("bash-turns.json", bashTurns);
+write("agent-stop-turns.json", agentStopTurns);
 write("session-ends.json", sessionEnds);
 write("dialogs.json", dialogs);
 write("start.json", start);

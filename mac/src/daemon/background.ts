@@ -1,6 +1,6 @@
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { type BackgroundOutput, BackgroundTask } from "../../../protocol/index.ts";
+import { type BackgroundOutput, BackgroundTask, type TurnAgentStop } from "../../../protocol/index.ts";
 import type { EventLog } from "./events.ts";
 import { redact } from "./redact.ts";
 import { fitLabel, oneLine, shortCommand, stepFor } from "./steps.ts";
@@ -43,6 +43,8 @@ export function notifiedTaskId(prompt: string): string | null {
 }
 
 /** How many not-yet-listed agents per session keep their latest activity until a Stop lists them. */
+/** How long a typed stop request waits for its prompt hook. */
+const STOP_REQUEST_KEEP_MS = 120_000;
 const EARLY_KEPT = 16;
 
 /** How many launched agents per session keep their prompt until a Stop lists them. */
@@ -131,6 +133,8 @@ export class BackgroundTracker {
   >();
   /** Tasks Claude's TaskStop ended per session, by when: their notice is part of that turn, not a new one. */
   private readonly stoppedAt = new Map<string, Map<string, number>>();
+  /** Stop requests the helper typed and whose prompt hasn't come back as a hook yet, per session. */
+  private readonly stopRequests = new Map<string, { text: string; agent: TurnAgentStop; at: number }[]>();
   private readonly lastSent = new Map<string, number>();
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -230,6 +234,31 @@ export class BackgroundTracker {
     const launch = same?.shift();
     if (same && !same.length) kept?.delete(title);
     return launch;
+  }
+
+  /** The helper is about to type `text` to stop an agent: the turn it starts is that agent's Stop, not a message. */
+  expectStopRequest(sessionId: string, text: string, agent: TurnAgentStop): () => void {
+    const entry = { text, agent, at: Date.now() };
+    const kept = (this.stopRequests.get(sessionId) ?? []).filter(
+      (e) => entry.at - e.at < STOP_REQUEST_KEEP_MS,
+    );
+    kept.push(entry);
+    this.stopRequests.set(sessionId, kept);
+    return () => {
+      const left = (this.stopRequests.get(sessionId) ?? []).filter((e) => e !== entry);
+      if (left.length) this.stopRequests.set(sessionId, left);
+      else this.stopRequests.delete(sessionId);
+    };
+  }
+
+  /** The agent a submitted prompt stops, when it is exactly the text the helper typed for that; used once. */
+  takeStopRequest(sessionId: string, prompt: string): TurnAgentStop | null {
+    const list = this.stopRequests.get(sessionId) ?? [];
+    const at = list.findIndex((e) => e.text === prompt.trim() && Date.now() - e.at < STOP_REQUEST_KEEP_MS);
+    if (at < 0) return null;
+    const [entry] = list.splice(at, 1);
+    if (!list.length) this.stopRequests.delete(sessionId);
+    return (entry as { agent: TurnAgentStop }).agent;
   }
 
   /** A `<task-notification>` started a turn: that task finished. */
@@ -367,6 +396,7 @@ export class BackgroundTracker {
     this.launches.delete(sessionId);
     this.results.delete(sessionId);
     this.stoppedAt.delete(sessionId);
+    this.stopRequests.delete(sessionId);
     for (const w of this.stopWaiters.get(sessionId) ?? []) w.settle("silent");
     if (lists.has(sessionId)) this.set(sessionId, []);
   }

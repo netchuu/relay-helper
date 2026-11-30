@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   TURN_MESSAGES_MAX,
   type Turn,
+  type TurnAgentStop,
   type TurnBash,
   type TurnCommand,
   type TurnStats,
@@ -13,7 +14,7 @@ import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from ".
 import { BackgroundTracker, notifiedTaskId } from "./background.ts";
 import type { Broker, HookReply } from "./broker.ts";
 import { type BashEvent, type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
-import type { DB } from "./db.ts";
+import { agentStopField, type DB } from "./db.ts";
 import { type ElicitationInput, elicitationQuestion, type PermissionRequestInput } from "./decisions.ts";
 import { type DialogWatcher, HOOK_DIALOGS } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
@@ -473,6 +474,8 @@ export class HookHandler {
         const stoppedId = system ? notifiedTaskId(raw) : null;
         if (stoppedId && this.background.stoppedLately(sessionId, stoppedId)) return NO_OUTPUT;
         const prompt = system ? "" : raw;
+        // The request the helper typed to stop an agent: a turn the phone shows as one small line.
+        const agentStop = system ? null : this.background.takeStopRequest(sessionId, raw);
         // A message posted to the inbox arrived: it isn't held at the Mac.
         this.d.held?.seen(sessionId, raw);
         this.d.broker.settleFromSessionEvent(sessionId, { hookEventName: event });
@@ -529,12 +532,13 @@ export class HookHandler {
           session.cwd,
           attachmentIdsAtPaths(this.d.db, sessionId, typedPaths),
           typedSendId,
+          agentStop ?? undefined,
         );
         inboxStop?.finish();
         this.d.registry.setStatus(
           sessionId,
           "working",
-          system ? {} : { title: oneLine(redact(prompt), 120) },
+          system || agentStop ? {} : { title: oneLine(redact(prompt), 120) },
         );
         return NO_OUTPUT;
       }
@@ -639,7 +643,7 @@ export class HookHandler {
           // starts a turn of its own.
           const next = this.openTurn(sessionId);
           this.d.registry.setStatus(sessionId, next && next.id !== turn.id ? "working" : "idle", {
-            lastSummary: turn.summary,
+            ...(turn.agentStop ? {} : { lastSummary: turn.summary }),
           });
           if (!(next && next.id !== turn.id)) this.d.suggestions?.turnEnded(sessionId);
           if (failed && !contextFull)
@@ -1013,8 +1017,9 @@ export class HookHandler {
     cwd: string | null,
     attachmentIds: string[] = [],
     sendId?: string,
+    agentStop?: TurnAgentStop,
   ): string {
-    const { turnId, startedAt } = this.startTurn(sessionId, prompt, attachmentIds, sendId);
+    const { turnId, startedAt } = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop);
     this.steps.turnStarted(sessionId, turnId);
     // The turn's own start time, so live and finished thinking lines are timed from the same moment.
     this.messages.turnStarted(sessionId, turnId, transcript, startedAt, cwd);
@@ -1026,6 +1031,7 @@ export class HookHandler {
     prompt: string,
     attachmentIds: string[],
     sendId?: string,
+    agentStop?: TurnAgentStop,
   ): { turnId: string; startedAt: number } {
     const now = Date.now();
     this.d.db
@@ -1037,6 +1043,10 @@ export class HookHandler {
       .query("INSERT INTO turns (id, session_id, prompt, started_at) VALUES (?, ?, ?, ?)")
       .run(turnId, sessionId, shown, now);
     recordTurnAttachments(this.d.db, turnId, attachmentIds);
+    if (agentStop)
+      this.d.db
+        .query("INSERT OR REPLACE INTO turn_agent_stops (turn_id, task_id, name) VALUES (?, ?, ?)")
+        .run(turnId, agentStop.taskId, agentStop.name);
     for (const [id, send] of this.turnSends) if (send.sessionId === sessionId) this.turnSends.delete(id);
     this.reportedHookErrors.delete(sessionId);
     if (sendId) this.turnSends.set(turnId, { sessionId, sendId, at: now });
@@ -1049,6 +1059,7 @@ export class HookHandler {
       startedAt: now,
       ...attachmentFields(this.d.db, sessionId, shown, turnId),
       ...(sendId ? { sendId } : {}),
+      ...(agentStop ? { agentStop } : {}),
     });
     return { turnId, startedAt: now };
   }
@@ -1225,6 +1236,17 @@ export class HookHandler {
           bash.stderr,
           (bash.cut ? 1 : 0) | (bash.stdoutCut ? 2 : 0) | (bash.stderrCut ? 4 : 0),
         );
+    if (open) {
+      const asked = this.d.db
+        .query("SELECT task_id FROM turn_agent_stops WHERE turn_id = ?")
+        .get(open.id) as {
+        task_id: string;
+      } | null;
+      if (asked)
+        this.d.db
+          .query("UPDATE turn_agent_stops SET stopped = ? WHERE turn_id = ?")
+          .run(this.background.stoppedLately(sessionId, asked.task_id) ? 1 : 0, open.id);
+    }
     const turn: Turn = {
       id,
       sessionId,
@@ -1238,6 +1260,7 @@ export class HookHandler {
       endedAt,
       ...(command ? { command } : {}),
       ...(bash ? { bash } : {}),
+      ...(open ? agentStopField(this.d.db, open.id) : {}),
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, sessionId, open?.prompt, open?.id),

@@ -35,7 +35,7 @@ import {
 import { ensurePushKey, revokeDevice } from "./auth.ts";
 import { type BackgroundTracker, backgroundOf } from "./background.ts";
 import type { Broker } from "./broker.ts";
-import { audit, type DB, getSetting } from "./db.ts";
+import { agentStopField, audit, type DB, getSetting } from "./db.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import type { Handover } from "./handover.ts";
@@ -52,7 +52,9 @@ import {
   deliver,
   modelResultsOnScreen,
   PHONE_PREFIX,
+  stopAgentByKeys,
   stopBackgroundShell,
+  stopRequestText,
   type TypeOps,
 } from "./inject.ts";
 import { liveActions, liveMessages, parseMessagesJson } from "./messages.ts";
@@ -303,6 +305,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     const messages = liveMessages(sessionId, row.id);
     const actions = liveActions(sessionId, row.id);
     return {
+      ...agentStopField(d.db, row.id),
       turnId: row.id,
       prompt: row.prompt ?? "",
       startedAt: row.started_at,
@@ -313,25 +316,42 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     };
   };
 
-  // The phone's Stop for an agent: a plain request typed into the idle prompt; Claude's own TaskStop call is the proof.
+  // The phone's Stop for an agent: the keys of Claude Code's agent list when the screen can be read, else a plain
+  // request typed into the idle prompt; Claude's own TaskStop call is the proof of that one.
   const stopsPending = new Map<string, Promise<BackgroundStopResult>>();
-  const stopAgent = (session: SessionRecord, taskId: string): Promise<BackgroundStopResult> => {
-    const key = `${session.id}\0${taskId}`;
+  const stopAgent = (
+    session: SessionRecord,
+    task: { id: string; title: string },
+  ): Promise<BackgroundStopResult> => {
+    const key = `${session.id}\0${task.id}`;
     const pending = stopsPending.get(key);
     if (pending) return pending;
-    const run = stopAgentOnce(session, taskId).finally(() => stopsPending.delete(key));
+    const run = stopAgentOnce(session, task).finally(() => stopsPending.delete(key));
     stopsPending.set(key, run);
     return run;
   };
-  const stopAgentOnce = async (session: SessionRecord, taskId: string): Promise<BackgroundStopResult> => {
+  const stopAgentOnce = async (
+    session: SessionRecord,
+    task: { id: string; title: string },
+  ): Promise<BackgroundStopResult> => {
     const unreachable = (message: string) => ({ outcome: "unreachable" as const, message });
     if (!d.background) return unreachable("Relay can't stop it from here. Stop it at the computer.");
-    const waiting = d.background.awaitTaskStop(session.id, taskId, d.stopWaitMs ?? 30_000);
+    const ops = d.typeOps ?? defaultTypeOps;
+    const keyed = await inOrder(session.id, () => stopAgentByKeys(session, task.title, ops));
+    if (keyed.done === "stopped") {
+      d.background.taskStopEnded(session.id, task.id, false, null);
+      return { outcome: "stopped", message: "Stopped." };
+    }
+    if (keyed.done === "unreachable") return unreachable(keyed.message);
+    const waiting = d.background.awaitTaskStop(session.id, task.id, d.stopWaitMs ?? 30_000);
+    const forget = d.background.expectStopRequest(session.id, stopRequestText(task.id), {
+      taskId: task.id,
+      name: task.title,
+    });
     try {
-      const asked = await inOrder(session.id, () =>
-        askToStopTask(session, taskId, d.typeOps ?? defaultTypeOps),
-      );
+      const asked = await inOrder(session.id, () => askToStopTask(session, task.id, ops));
       if (!asked.sent) {
+        forget();
         waiting.cancel();
         return unreachable(asked.message);
       }
@@ -461,6 +481,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           ...attachmentFields(d.db, sessionId, r.prompt, r.id),
           ...commandField(d.db, r.id),
           ...bashField(d.db, r.id),
+          ...agentStopField(d.db, r.id),
         }));
         if (recorded.length >= limit) return fitReply(recorded, opts, reserve);
         // Fill older history (before Relay's hooks saw this session) from Claude Code's transcript.
@@ -606,7 +627,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       if (task.kind === "agent") {
         if (busy)
           return done({ outcome: "unreachable", message: "Claude is working. Try again when it finishes." });
-        return done(await stopAgent(session, taskId));
+        return done(await stopAgent(session, { id: taskId, title: task.title }));
       }
       if (task.kind !== "shell")
         return done({

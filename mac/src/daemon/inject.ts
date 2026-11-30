@@ -22,6 +22,7 @@ import { platform } from "../platform/index.ts";
 import type { TabView, TypingRoute } from "../platform/types.ts";
 import type { TypeReply, TypeRequest } from "../shell/ptyShell.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
+import { type AgentManager, readAgentManager, rowsTitled } from "./agentManager.ts";
 import { detectDialog } from "./dialogs.ts";
 import {
   type PaneInfo,
@@ -1220,6 +1221,7 @@ const TASK_WORDS = {
   twins: "Two tasks look the same. Stop this one at the computer.",
   notSure: "Relay can't tell which task that is. Stop it at the computer.",
   notStopped: "Claude Code didn't stop it. Stop it at the computer.",
+  listOpen: "Claude Code's agent list is still open. Close it at the computer.",
 };
 const TASKS_SETTLE_MS = 150;
 const TASKS_POLLS = 20;
@@ -1278,6 +1280,10 @@ export async function stopBackgroundShell(
 /** The ids Claude Code gives tasks are short letters and digits; anything else is never typed into a prompt. */
 const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** The one request the helper types to have Claude stop a task. */
+export const stopRequestText = (taskId: string) =>
+  `Stop the background task with id ${taskId} using your task-stopping tool. Do nothing else.`;
+
 export type AskStopResult = { sent: true } | { sent: false; message: string };
 
 /**
@@ -1300,11 +1306,106 @@ export async function askToStopTask(
       return { sent: false, message: TASK_WORDS.covered };
     if (promptDraft(screen, plainOpts(session.id, route, ops)))
       return { sent: false, message: TASK_WORDS.draft };
-    const text = `Stop the background task with id ${taskId} using your task-stopping tool. Do nothing else.`;
+    const text = stopRequestText(taskId);
     if ((await ready.type(text)) !== "sent") return { sent: false, message: TASK_WORDS.notStopped };
     return { sent: true };
   }
   return { sent: false, message: NO_TERMINAL };
+}
+
+export type AgentKeysResult =
+  | { done: "stopped" }
+  | { done: "fallback" }
+  | { done: "unreachable"; message: string };
+
+/**
+ * Stops one background agent through Claude Code's agent list (Down to enter it, x on the row), reading the screen
+ * before every key. Anything that doesn't match leaves with Up, never Esc (which could reach the main turn), only
+ * while the list is on screen (one Up too many in the prompt recalls history); "fallback" means nothing was changed
+ * and the typed request can go ahead.
+ */
+export async function stopAgentByKeys(
+  session: SessionRecord,
+  title: string,
+  ops: TypeOps = defaultTypeOps,
+): Promise<AgentKeysResult> {
+  const sleep = ops.sleep ?? Bun.sleep;
+  const unreachable = (message: string): AgentKeysResult => ({ done: "unreachable", message });
+  for (const route of routesFor(session, typeWire(ops))) {
+    const ready = await route.probe().catch(() => null);
+    if (!ready) continue;
+    const view = async () => {
+      const screen = (await route.read().catch(() => null))?.screen;
+      return typeof screen === "string" ? screen : null;
+    };
+    const first = await view();
+    if (first === null) continue;
+    if (detectDialog(first) || readTasksPanel(first) || promptTextRead(first) === undefined)
+      return { done: "fallback" };
+    if (promptDraft(first, plainOpts(session.id, route, ops))) return { done: "fallback" };
+    const start = readAgentManager(first);
+    if (!start || start.mode !== "footer" || rowsTitled(start, title).length !== 1)
+      return { done: "fallback" };
+    const manager = async () => {
+      await sleep(TASKS_SETTLE_MS);
+      const screen = await view();
+      return screen === null ? null : readAgentManager(screen);
+    };
+    let result: AgentKeysResult = { done: "fallback" };
+    try {
+      result = await pressStop(start, title, ready, manager);
+    } finally {
+      let closed = false;
+      // Up from the cursor row reaches the pill, then the prompt: cursor + 2 presses, then one more look.
+      let pressed = 0;
+      let limit: number | null = null;
+      for (;;) {
+        const screen = await view();
+        const now = screen === null ? null : readAgentManager(screen);
+        if (screen === null) break;
+        if (!now || now.mode === "footer") {
+          closed = true;
+          break;
+        }
+        limit ??= Math.max(now.cursor, 0) + 2;
+        if (pressed >= limit) break;
+        if (!(await ready.key("up").catch(() => false))) break;
+        pressed++;
+        await sleep(TASKS_SETTLE_MS);
+      }
+      if (!closed && result.done !== "unreachable") result = unreachable(TASK_WORDS.listOpen);
+    }
+    return result;
+  }
+  return { done: "fallback" };
+}
+
+async function pressStop(
+  start: AgentManager,
+  title: string,
+  ready: ReplyReady,
+  manager: () => Promise<AgentManager | null>,
+): Promise<AgentKeysResult> {
+  let at: AgentManager | null = start;
+  for (let step = 0; step < start.rows.length + 3; step++) {
+    if (!(await ready.key("down").catch(() => false))) return { done: "fallback" };
+    at = await manager();
+    if (!at || at.mode === "footer") return { done: "fallback" };
+    if (at.mode === "pill") continue;
+    const found = rowsTitled(at, title);
+    if (found.length !== 1 || at.cursor > (found[0] as number)) return { done: "fallback" };
+    if (at.cursor === found[0]) break;
+  }
+  const found = at ? rowsTitled(at, title) : [];
+  if (!at || at.mode !== "list" || found.length !== 1 || at.cursor !== found[0] || at.action !== "stop")
+    return { done: "fallback" };
+  if (!(await ready.key("x").catch(() => false))) return { done: "fallback" };
+  // From here a key was sent: only the screen decides, never the typed request.
+  for (let i = 0; i < TASKS_POLLS; i++) {
+    const after = await manager();
+    if (after && rowsTitled(after, title).length === 0) return { done: "stopped" };
+  }
+  return { done: "unreachable", message: TASK_WORDS.notStopped };
 }
 
 async function stopInPanel(

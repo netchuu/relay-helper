@@ -443,6 +443,15 @@ export const TurnBash = z.object({
 });
 export type TurnBash = z.infer<typeof TurnBash>;
 
+/** The helper typed this turn's prompt itself to stop a background agent. Apps show a small line instead of the prompt and the answer. */
+export const TurnAgentStop = z.object({
+  taskId: z.string(),
+  name: z.string(),
+  /** Sent once the turn ended: whether Claude's TaskStop call for this task went through. */
+  stopped: z.boolean().optional(),
+});
+export type TurnAgentStop = z.infer<typeof TurnAgentStop>;
+
 export const Turn = z.object({
   id: z.string(),
   sessionId: z.string(),
@@ -476,6 +485,8 @@ export const Turn = z.object({
   command: TurnCommand.optional(),
   /** Set on the turn of a `!` command once it ended. While it runs, the live turn's prompt starts with `!`. Older phones show an ordinary turn. */
   bash: TurnBash.optional(),
+  /** Set when the helper typed the prompt to stop a background agent. Never pushed as done. Older phones show an ordinary turn. */
+  agentStop: TurnAgentStop.optional(),
 });
 export type Turn = z.infer<typeof Turn>;
 
@@ -488,6 +499,8 @@ export const LiveTurn = z.object({
   messages: z.array(TurnMessage).optional(),
   actions: z.array(TurnStep).optional(),
   attachments: z.array(AttachmentRef).optional(),
+  /** As in `Turn.agentStop`. */
+  agentStop: TurnAgentStop.optional(),
 });
 export type LiveTurn = z.infer<typeof LiveTurn>;
 
@@ -775,6 +788,8 @@ export const EventBody = z.discriminatedUnion("type", [
     attachments: z.array(AttachmentRef).optional(),
     /** The `sendId` of the phone message that started it, when it came from the phone and the helper knows; absent otherwise. */
     sendId: z.string().optional(),
+    /** As in `Turn.agentStop`. */
+    agentStop: TurnAgentStop.optional(),
   }),
   /** What Claude is doing now in a running turn (live form). At most one a second per session; never pushed. */
   z.object({ type: z.literal("turn.step"), sessionId: z.string(), turnId: z.string(), step: TurnStep }),
