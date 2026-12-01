@@ -7,7 +7,7 @@ import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { MessageTracker, resetLiveMessages } from "../src/daemon/messages.ts";
 import { turnFromTranscript } from "../src/daemon/render.ts";
-import { answerOwner, interruptedTurn, transcriptTurns } from "../src/daemon/transcript.ts";
+import { answerOwner, readTurn, transcriptTurns } from "../src/daemon/transcript.ts";
 import { recentUserMessages } from "../src/integrations/claudeDesktop.ts";
 import { FIXTURE_CWD, FIXTURE_START, sanitizeEntry, sanitizeTranscript } from "./record/sanitize.ts";
 import { waitFor } from "./support/wait.ts";
@@ -73,14 +73,14 @@ describe("a transcript that is missing, empty or damaged", () => {
         working: false,
       }),
     ).toEqual([]);
-    expect(interruptedTurn(join(scratch(), "missing.jsonl"), 0)).toBeNull();
+    expect(readTurn(join(scratch(), "missing.jsonl"), 0)).toBeNull();
   });
 
   test("an empty file, whitespace only, and lines that are not JSON give no turns", () => {
     expect(turnsOf("")).toEqual([]);
     expect(turnsOf("\n\n   \n")).toEqual([]);
     expect(turnsOf("not json\n{bad\n[1,2\n")).toEqual([]);
-    expect(interruptedTurn(join(scratch(), "x"), 0)).toBeNull();
+    expect(readTurn(join(scratch(), "x"), 0)).toBeNull();
   });
 
   test("garbage lines between real entries are skipped", () => {
@@ -574,12 +574,12 @@ describe("lines that parse but are not entries", () => {
       ).toBe(clean);
   });
 
-  test("interruptedTurn ignores such a line", () => {
+  test("readTurn ignores such a line", () => {
     const since = FIXTURE_START + 2000;
-    const clean = interruptedTurn(file(lines(...real)), since, undefined, null, "two");
+    const clean = readTurn(file(lines(...real)), since, undefined, null, "two");
     for (const j of junk)
       expect(
-        interruptedTurn(file(lines(real[0] as string, j, ...real.slice(1))), since, undefined, null, "two"),
+        readTurn(file(lines(real[0] as string, j, ...real.slice(1))), since, undefined, null, "two"),
       ).toEqual(clean);
   });
 
@@ -644,7 +644,7 @@ describe("a compaction summary", () => {
     expect(turn?.stats.toolCalls).toBe(1);
   });
 
-  test("interruptedTurn anchors on the real prompt, not a summary that quotes it", () => {
+  test("readTurn anchors on the real prompt, not a summary that quotes it", () => {
     const body = lines(
       user(0, "earlier"),
       assistant(1, text("done")),
@@ -653,13 +653,13 @@ describe("a compaction summary", () => {
       user(13, "yes"),
       assistant(14, text("deployed")),
     );
-    const turn = interruptedTurn(write(body), FIXTURE_START + 13000, undefined, null, "yes");
+    const turn = readTurn(write(body), FIXTURE_START + 13000, undefined, null, "yes");
     expect(turn?.text).toBe("deployed");
   });
 
-  test("interruptedTurn: a summary after a finished answer doesn't reopen the turn", () => {
+  test("readTurn: a summary after a finished answer doesn't reopen the turn", () => {
     const body = lines(user(0, "q1"), assistant(1, text("all done")), boundary(2), summary(3));
-    const turn = interruptedTurn(write(body), FIXTURE_START, undefined, null, "q1");
+    const turn = readTurn(write(body), FIXTURE_START, undefined, null, "q1");
     expect(turn?.finished).toBe(true);
     expect(turn?.lastAt).toBe(FIXTURE_START + 1000);
   });

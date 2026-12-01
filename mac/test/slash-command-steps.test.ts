@@ -7,7 +7,7 @@ import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { MessageTracker, resetLiveMessages } from "../src/daemon/messages.ts";
 import { TimelineReader } from "../src/daemon/timeline.ts";
-import { interruptedTurn, transcriptTurns } from "../src/daemon/transcript.ts";
+import { readTurn, transcriptTurns } from "../src/daemon/transcript.ts";
 
 // A slash command run on the Mac or sent from the phone is a step with its name, arguments and output.
 
@@ -151,7 +151,7 @@ describe("a command between two prompts", () => {
   test("a finished turn read by its prompt gives it to the turn after it", () => {
     const path = file(transcript);
     const turn = (text: string, since: number, until: number) =>
-      interruptedTurn(path, since, until, "/Users/me/app", text)?.steps;
+      readTurn(path, since, until, "/Users/me/app", text)?.steps;
     expect(turn("first", 1000, 3500)).toEqual([]);
     expect(turn("second", 4000, 6000)).toMatchObject([{ detail: "/zorp", output: "hello" }]);
   });
@@ -176,9 +176,9 @@ describe("a command between two prompts", () => {
     const path = file(transcript.slice(0, 5));
     const first = transcriptTurns("s", path, opts).find((t) => t.prompt === "first");
     expect(first?.steps).toMatchObject([{ detail: "/zorp", output: "hello" }]);
-    expect(
-      interruptedTurn(path, 1000, Number.POSITIVE_INFINITY, "/Users/me/app", "first")?.steps,
-    ).toMatchObject([{ detail: "/zorp" }]);
+    expect(readTurn(path, 1000, Number.POSITIVE_INFINITY, "/Users/me/app", "first")?.steps).toMatchObject([
+      { detail: "/zorp" },
+    ]);
   });
 
   describe("a command that makes its own answer", () => {
@@ -199,10 +199,8 @@ describe("a command between two prompts", () => {
       expect(byPrompt("first")?.steps).toMatchObject([{ detail: "/rev" }]);
       expect(byPrompt("first")?.summary).toBe("review says fine");
       expect(byPrompt("second")?.steps ?? []).toEqual([]);
-      expect(interruptedTurn(path, 1000, 3900, "/Users/me/app", "first")?.steps).toMatchObject([
-        { detail: "/rev" },
-      ]);
-      expect(interruptedTurn(path, 4000, 6000, "/Users/me/app", "second")?.steps ?? []).toEqual([]);
+      expect(readTurn(path, 1000, 3900, "/Users/me/app", "first")?.steps).toMatchObject([{ detail: "/rev" }]);
+      expect(readTurn(path, 4000, 6000, "/Users/me/app", "second")?.steps ?? []).toEqual([]);
     });
   });
 

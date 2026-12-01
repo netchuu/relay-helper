@@ -7,7 +7,7 @@ import { notifiedTaskId } from "../src/daemon/background.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { MessageTracker, resetLiveMessages } from "../src/daemon/messages.ts";
-import { interruptedTurn, isSystemMessage, transcriptTurns } from "../src/daemon/transcript.ts";
+import { isSystemMessage, readTurn, transcriptTurns } from "../src/daemon/transcript.ts";
 import { FIXTURE_CWD, FIXTURE_START, sanitizeEntry } from "./record/sanitize.ts";
 
 // Real Claude Code transcripts (mac/test/fixtures/transcripts/), read as the helper reads them.
@@ -118,7 +118,7 @@ describe("Stop mid-answer, then a new prompt", () => {
 
   test("reading the first turn live says it was interrupted; the second says it wasn't", () => {
     const [first, second] = turnsOf("stop");
-    const a = interruptedTurn(
+    const a = readTurn(
       path("stop"),
       (first?.startedAt as number) - 1,
       (second?.startedAt as number) - 1,
@@ -127,7 +127,7 @@ describe("Stop mid-answer, then a new prompt", () => {
     );
     expect(a?.interrupted).toBe(true);
     expect(a?.text.length).toBeGreaterThan(20);
-    const b = interruptedTurn(
+    const b = readTurn(
       path("stop"),
       (second?.startedAt as number) - 1,
       undefined,
@@ -198,7 +198,7 @@ describe("a background shell", () => {
   test("the turn Claude Code starts when the shell ends has its own answer", () => {
     const [turn] = turnsOf("background");
     const at = turn?.startedAt as number;
-    const system = interruptedTurn(path("background"), at, undefined, FIXTURE_CWD, "");
+    const system = readTurn(path("background"), at, undefined, FIXTURE_CWD, "");
     expect(system?.interrupted).toBe(false);
     expect(system?.text.length).toBeGreaterThan(0);
     // The notification was written after the first answer, so the answer it caused is not the first one.

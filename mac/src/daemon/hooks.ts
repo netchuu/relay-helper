@@ -41,13 +41,7 @@ import type { SuggestionWatcher } from "./suggestion.ts";
 import { forgetSuggestionKnown } from "./suggestionSeen.ts";
 import { head } from "./text.ts";
 import { markShownAsTurn, shownOutput } from "./timeline.ts";
-import {
-  answerOwner,
-  endedContextFull,
-  interruptedTurn,
-  isSystemMessage,
-  transcriptPathFor,
-} from "./transcript.ts";
+import { answerOwner, endedContextFull, isSystemMessage, readTurn, transcriptPathFor } from "./transcript.ts";
 import { type ReaderTurn, TurnReader } from "./turnReader.ts";
 import type { TurnShadow } from "./turnShadow.ts";
 import {
@@ -1251,10 +1245,10 @@ export class HookHandler {
     if (!before?.started_at) return picked;
     // Only on positive evidence (the earlier turn's own last text, not interrupted); a lagging transcript keeps the open turn.
     const same = (m: { raw: string }) => m.raw.trim() === answer.trim();
-    const earlier = interruptedTurn(transcript, before.started_at, picked.started_at, cwd, before.prompt);
+    const earlier = readTurn(transcript, before.started_at, picked.started_at, cwd, before.prompt);
     const last = earlier?.messages.at(-1);
     if (!earlier || earlier.interrupted || !last || !same(last)) return picked;
-    const own = interruptedTurn(transcript, picked.started_at, Number.POSITIVE_INFINITY, cwd, picked.prompt);
+    const own = readTurn(transcript, picked.started_at, Number.POSITIVE_INFINITY, cwd, picked.prompt);
     if (own?.messages.some(same)) return picked;
     return before;
   }
@@ -1269,13 +1263,7 @@ export class HookHandler {
     if (!transcript || !this.d.stopper) return;
     for (const earlier of this.unansweredUpTo(sessionId, owner)) {
       if (earlier.id === owner.id || earlier.started_at === null) continue;
-      const info = interruptedTurn(
-        transcript,
-        earlier.started_at,
-        Number.POSITIVE_INFINITY,
-        cwd,
-        earlier.prompt,
-      );
+      const info = readTurn(transcript, earlier.started_at, Number.POSITIVE_INFINITY, cwd, earlier.prompt);
       if (info?.interrupted) this.d.stopper.endStopped(earlier.id, info);
     }
   }
@@ -1379,7 +1367,7 @@ export class HookHandler {
       for (const r of earlier) {
         const info =
           transcript && r.started_at !== null
-            ? interruptedTurn(transcript, r.started_at, Number.POSITIVE_INFINITY, cwd, r.prompt)
+            ? readTurn(transcript, r.started_at, Number.POSITIVE_INFINITY, cwd, r.prompt)
             : null;
         if (info?.interrupted && this.d.stopper) this.d.stopper.endStopped(r.id, info);
         else close.run(now, r.id);
@@ -1595,7 +1583,7 @@ function boundedTurn(
   until: number,
   cwd: string | null,
 ): ReturnType<typeof turnFromTranscript> {
-  const info = interruptedTurn(transcript, open.started_at, until, cwd, open.prompt);
+  const info = readTurn(transcript, open.started_at, until, cwd, open.prompt);
   if (!info) return null;
   return {
     stats: {

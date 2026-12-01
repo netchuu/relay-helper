@@ -10,7 +10,7 @@ import { redact } from "./redact.ts";
 import { compact, withoutIdeContext } from "./render.ts";
 import { TranscriptSteps, timelineFields } from "./steps.ts";
 import { cleanText, isCommandEntry } from "./timeline.ts";
-import { type ReaderTurn, TurnReader } from "./turnReader.ts";
+import { type ReaderTurn, type TranscriptLine, TurnReader } from "./turnReader.ts";
 import { isContextFullError } from "./usage.ts";
 
 /** Past turns read (redacted, read-only) from Claude Code's transcript, for sessions Relay didn't record. */
@@ -168,15 +168,6 @@ interface ApiError {
   error?: string;
 }
 
-/** The last entries a turn writes: Claude's messages, the interrupt marker, Claude Code's turn bookkeeping. */
-function endsEarlierTurn(entry: Entry & { subtype?: string }): boolean {
-  if (entry.isSidechain) return false;
-  if (entry.type === "assistant" || isInterruptMarker(entry)) return true;
-  return (
-    entry.type === "system" && (entry.subtype === "turn_duration" || entry.subtype === "stop_hook_summary")
-  );
-}
-
 /** A prompt for comparing with its transcript entry: without the phone's line and peer header, spaces collapsed. */
 function comparable(text: string): string {
   return text
@@ -288,20 +279,8 @@ function sameWords(text: string): string {
   return words || plain;
 }
 
-/**
- * What the turn started at `since` (epoch ms) left in the transcript; null when unreadable.
- * Anchored on its prompt entry, not a time window: turns can start within a second of the previous one's end.
- */
-export function interruptedTurn(
-  path: string,
-  since: number,
-  /** Nothing after this (epoch ms): when the inbox stop message cut the turn off, what follows is the next turn. */
-  until = Number.POSITIVE_INFINITY,
-  /** The session's folder, for the steps' file paths (turn-steps). */
-  cwd: string | null = null,
-  /** The turn's prompt as recorded (redacted); null when unknown, then the nearest typed prompt anchors it. */
-  prompt: string | null = null,
-): {
+/** What one turn left in the transcript. */
+export interface TurnInfo {
   interrupted: boolean;
   text: string;
   toolCalls: number;
@@ -315,73 +294,118 @@ export function interruptedTurn(
   /** The last entry is Claude's finished answer with nothing after it (no interrupt marker); `lastAt` is when it was written. */
   finished: boolean;
   lastAt: number | null;
-  /** The turn's own prompt entry was found, so the window starts at it and not at a guess. */
+  /** The turn's own prompt entry was found, so the turn starts at it and not at a guess. */
   anchored: boolean;
-} | null {
-  let lines: string[];
+}
+
+/** A turn that started before `since` and already wrote its answer or ended by then is an earlier one, even with the same words. */
+function wroteBefore(turn: ReaderTurn, since: number): boolean {
+  if (turn.startedAt >= since) return false;
+  return turn.entries.some((entry) => {
+    const e = entry as Entry & { subtype?: string };
+    if (e.isSidechain) return false;
+    const ts = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : Number.NaN;
+    if (Number.isNaN(ts) || ts >= since) return false;
+    return (
+      e.type === "assistant" ||
+      isInterruptMarker(e) ||
+      (e.type === "system" && (e.subtype === "turn_duration" || e.subtype === "stop_hook_summary"))
+    );
+  });
+}
+
+/** Whether a reader turn is the one the row asked for: by its words, or for `""` a turn Claude Code began itself. */
+function isTurnOf(turn: ReaderTurn, prompt: string | null): boolean {
+  if (prompt !== null && prompt.trim() === "") return isSystemMessage(turn.prompt);
+  if (prompt === null) return !isSystemMessage(turn.prompt);
+  return comparable(redact(turn.prompt)).includes(comparable(prompt));
+}
+
+/**
+ * What the turn that started at `since` (epoch ms) left in the transcript, read from the turn reader; null when
+ * unreadable. The turn is found by its prompt, not by a time window: turns can start within a second of the previous one's end.
+ */
+export function readTurn(
+  path: string,
+  since: number,
+  /** Nothing after this (epoch ms): when the inbox stop message cut the turn off, what follows is the next turn. */
+  until = Number.POSITIVE_INFINITY,
+  /** The session's folder, for the steps' file paths (turn-steps). */
+  cwd: string | null = null,
+  /** The turn's prompt as recorded (redacted); null when unknown, then the nearest typed prompt anchors it. */
+  prompt: string | null = null,
+): TurnInfo | null {
+  let reader: TurnReader;
   try {
-    lines = readTail(path).split("\n");
+    reader = recentReader(path);
   } catch {
     return null;
   }
-  const entries: { entry: Entry; ts: number }[] = [];
-  // Wide enough for clock differences between the hook and Claude Code; the anchor decides, not the window.
+  const turns = reader.turns;
+  // Wide enough for clock differences between the hook and Claude Code; the prompt decides, not the window.
   const from = since - 10_000;
-  for (const line of lines) {
-    if (!line) continue;
-    const entry = parseEntry(line);
-    if (!entry) continue;
-    const ts = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
-    if (!Number.isNaN(ts) && ts >= from) entries.push({ entry, ts });
-  }
-  const empty = {
-    interrupted: false,
-    text: "",
-    toolCalls: 0,
-    files: [],
-    endedAt: null,
-    steps: [],
-    thoughts: [],
-    messages: [],
-    finished: false,
-    lastAt: null,
-    anchored: false,
-  };
-  // Entries up to the previous turn's last belong to it, so its prompt can't anchor this one even with the same text.
-  let boundary = -1;
-  entries.forEach(({ entry, ts }, i) => {
-    if (ts < since && endsEarlierTurn(entry)) boundary = i;
-  });
-  const wanted = prompt === null ? null : comparable(prompt);
-  // A turn Claude Code started itself (background notification) has an empty prompt; a typed prompt would be the next turn's.
-  const systemTurn = prompt !== null && prompt.trim() === "";
-  let anchor = -1;
-  for (let i = boundary + 1; i < entries.length && anchor === -1; i++) {
-    const entry = (entries[i] as { entry: Entry }).entry;
-    if (entry.type !== "user" || entry.isSidechain || entry.isCompactSummary || isInterruptMarker(entry))
-      continue;
-    const own = entryText(entry);
-    if (own === null) continue;
-    if (
-      systemTurn
-        ? isSystemMessage(own)
-        : wanted
-          ? comparable(redact(own)).includes(wanted)
-          : promptText(entry) !== null
-    )
-      anchor = i;
-  }
+  const index = turns.findIndex(
+    (t) =>
+      t.startedAt >= from &&
+      t.startedAt <= until &&
+      (t.endedAt === null || t.endedAt >= since) &&
+      !wroteBefore(t, since) &&
+      isTurnOf(t, prompt),
+  );
+  const found = index >= 0 ? turns[index] : undefined;
   // No prompt entry yet: only what came after the previous turn and this one's start counts.
-  let rest: { entry: Entry; ts: number }[];
-  if (anchor === -1) {
-    rest = entries.slice(boundary + 1).filter(({ ts }) => ts >= since);
-    if (!rest.length) return empty;
-  } else rest = entries.slice(anchor + 1);
-  // Commands run just before the prompt are this turn's steps; the ones after its answer are the next turn's.
-  const before =
-    anchor === -1
-      ? []
-      : entries.slice(boundary + 1, anchor).filter(({ entry }) => isCommandEntry(entry as Entry));
+  const turn = found ?? turns.findLast((t) => t.startedAt <= since);
+  const at = (entry: TranscriptLine) => {
+    const ts = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+    return Number.isNaN(ts) ? null : ts;
+  };
+  // Commands after the answer are the next turn's, unless one makes its own answer or no prompt follows.
+  const trailing: TranscriptLine[] = [];
+  for (let i = index + 1; found && i < turns.length; i++) {
+    const t = turns[i] as ReaderTurn;
+    if (t.kind !== "command" && t.kind !== "bash") break;
+    const answered = t.entries.some((e) => e.type === "assistant" && !e.isSidechain);
+    if (answered || i === turns.length - 1) trailing.push(...t.entries);
+    else break;
+  }
+  const pool = found
+    ? [...found.entries, ...trailing]
+    : (turn?.entries ?? reader.lead).filter((entry) => (at(entry) ?? 0) >= since);
+  // A prompt that starts no turn of the reader's (a message from another session) is found among the entries.
+  const wanted = prompt === null || prompt.trim() === "" ? null : comparable(prompt);
+  const asked = found
+    ? 0
+    : wanted === null
+      ? -1
+      : pool.findIndex((line) => {
+          const e = line as Entry;
+          const own = e.type === "user" && !e.isSidechain ? entryText(e) : null;
+          return own !== null && comparable(redact(own)).includes(wanted);
+        });
+  const anchored = found !== undefined || asked >= 0;
+  const rest = (found ? pool.slice(1) : pool.slice(asked + 1)) as Entry[];
+  // Commands run just before the prompt are this turn's steps, unless they made an answer of their own.
+  const before: Entry[] = [];
+  for (let i = index - 1; found && i >= 0; i--) {
+    const t = turns[i] as ReaderTurn;
+    const unanswered = !t.entries.some((e) => e.type === "assistant" && !e.isSidechain);
+    if ((t.kind !== "command" && t.kind !== "bash") || !unanswered || t.startedAt < from) break;
+    before.unshift(...(t.entries as Entry[]).filter(isCommandEntry));
+  }
+  if (!anchored && rest.length === 0)
+    return {
+      interrupted: false,
+      text: "",
+      toolCalls: 0,
+      files: [],
+      endedAt: null,
+      steps: [],
+      thoughts: [],
+      messages: [],
+      finished: false,
+      lastAt: null,
+      anchored: false,
+    };
 
   let interrupted = false;
   let text = "";
@@ -389,40 +413,22 @@ export function interruptedTurn(
   const files = new Set<string>();
   const steps = new TranscriptSteps(
     cwd,
-    anchor === -1 ? since : ((entries[anchor] as { ts: number }).ts ?? since),
+    anchored ? (at(pool[found ? 0 : asked] ?? {}) ?? since) : since,
     path,
   );
   const messages: RawMessage[] = [];
   let finished = false;
   let lastAt: number | null = null;
-  for (const { entry } of before) steps.add(entry);
-  // Commands after the turn's last answer are the next turn's, unless no prompt follows.
-  const held: Entry[] = [];
-  let cut = false;
-  for (const { entry, ts } of rest) {
-    if (ts > until) {
-      cut = true;
-      break;
-    }
+  for (const entry of before) steps.add(entry);
+  for (const entry of rest) {
+    const ts = at(entry as TranscriptLine) ?? Number.NaN;
+    if (ts > until) break;
     if (entry.isCompactSummary) continue;
     if (isInterruptMarker(entry)) {
       interrupted = true;
       endedAt = ts;
       finished = false;
       continue;
-    }
-    // The next prompt is a new turn (one queued at the computer starts as soon as Esc stops this one).
-    if (promptText(entry) !== null) {
-      cut = true;
-      break;
-    }
-    if (anchor !== -1 && isCommandEntry(entry)) {
-      held.push(entry);
-      continue;
-    }
-    if (entry.type === "assistant" && !entry.isSidechain) {
-      for (const command of held) steps.add(command);
-      held.length = 0;
     }
     if ((entry.type === "assistant" || entry.type === "user") && !entry.isSidechain) {
       finished = isFinishedAnswer(entry);
@@ -446,7 +452,6 @@ export function interruptedTurn(
       if (block.name && EDIT_TOOLS.has(block.name) && typeof file === "string") files.add(file);
     }
   }
-  if (!cut) for (const command of held) steps.add(command);
   return {
     interrupted,
     text,
@@ -458,7 +463,7 @@ export function interruptedTurn(
     messages,
     finished,
     lastAt,
-    anchored: anchor !== -1,
+    anchored,
   };
 }
 
@@ -525,16 +530,18 @@ function isUnansweredPhotoPath(current: Draft, prompt: string, phoneMessages: re
   });
 }
 
-/** The turns of the transcript's tail, read by structure, each with its own entries. */
-export function recentTurns(path: string): ReaderTurn[] {
+/** The transcript's tail read by structure: each turn with its own entries. */
+function recentReader(path: string): TurnReader {
   const tail = new TurnReader(true);
   for (const line of readTail(path).split("\n")) tail.feed(line);
-  if (tail.turns.length > 0 || statSync(path).size <= TAIL_BYTES) return tail.turns;
+  if (tail.turns.length > 0 || statSync(path).size <= TAIL_BYTES) return tail;
   // The tail begins inside one very long turn: its prompt is further back.
   const whole = new TurnReader(true);
   whole.read(path);
-  return whole.turns;
+  return whole;
 }
+
+export const recentTurns = (path: string): ReaderTurn[] => recentReader(path).turns;
 
 function draftsFrom(
   turns: readonly ReaderTurn[],

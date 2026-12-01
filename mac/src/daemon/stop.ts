@@ -29,11 +29,11 @@ import { redact } from "./redact.ts";
 import type { Registry } from "./registry.ts";
 import { compact } from "./render.ts";
 import { type StepTracker, stepsJsonOf, timelineFields } from "./steps.ts";
-import { endedContextFull, interruptedTurn, transcriptPathFor } from "./transcript.ts";
+import { endedContextFull, readTurn, type TurnInfo, transcriptPathFor } from "./transcript.ts";
 import { CONTEXT_FULL, noteContextFull } from "./usage.ts";
 
 /** A turn the transcript says nothing about. */
-const NO_TURN_INFO: NonNullable<ReturnType<typeof interruptedTurn>> = {
+const NO_TURN_INFO: TurnInfo = {
   interrupted: false,
   text: "",
   toolCalls: 0,
@@ -128,7 +128,7 @@ const withDiedNote = (text: string) => (text.trim() ? `${text.trimEnd()}\n\n${DI
 const PUT_BACK_MIN_MS = 1_000;
 
 /** The transcript holds the prompt and nothing Claude did after it. */
-const unanswered = (info: NonNullable<ReturnType<typeof interruptedTurn>>) =>
+const unanswered = (info: TurnInfo) =>
   !info.finished &&
   !info.text &&
   info.toolCalls === 0 &&
@@ -454,7 +454,7 @@ export class TurnStopper {
   /** Ends a turn as stopped and announces it once; the session goes idle unless a newer turn already started. */
   endStopped(
     turnId: string,
-    known?: ReturnType<typeof interruptedTurn>,
+    known?: TurnInfo | null,
     stopped = true,
     failed = false,
     putBack = false,
@@ -601,10 +601,10 @@ export class TurnStopper {
     since: number,
     until?: number,
     prompt: string | null = null,
-  ): ReturnType<typeof interruptedTurn> {
+  ): TurnInfo | null {
     const session = this.d.registry.get(sessionId);
     const path = session ? (this.d.transcriptPath ?? transcriptPathFor)(session) : null;
-    return path ? interruptedTurn(path, since, until, session?.cwd ?? null, prompt) : null;
+    return path ? readTurn(path, since, until, session?.cwd ?? null, prompt) : null;
   }
 
   private openTurn(sessionId: string): OpenTurn | null {

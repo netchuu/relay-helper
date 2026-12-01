@@ -82,6 +82,8 @@ function kindOf(text: string): TurnKind {
  */
 export class TurnReader {
   readonly turns: ReaderTurn[] = [];
+  /** Lines before the first prompt the reader saw (a transcript read from the middle), when it keeps lines. */
+  readonly lead: TranscriptLine[] = [];
   private offset = 0;
   private pending: Buffer = Buffer.alloc(0);
   private path = "";
@@ -135,6 +137,7 @@ export class TurnReader {
 
   private reset(path: string): void {
     this.turns.length = 0;
+    this.lead.length = 0;
     this.byId.clear();
     this.byIndex.clear();
     this.owner.clear();
@@ -189,7 +192,7 @@ export class TurnReader {
   }
 
   private claim(entry: Entry, turn: ReaderTurn | null): void {
-    if (this.keep) turn?.entries.push(entry as TranscriptLine);
+    if (this.keep) (turn?.entries ?? this.lead).push(entry as TranscriptLine);
     if (!entry.uuid || !turn) return;
     this.owner.set(entry.uuid, turn);
     if (this.owner.size > OWNERS_KEPT) {
