@@ -5,8 +5,13 @@ import { isContextFullError } from "./usage.ts";
 export type TurnEnd = "finished" | "stopped" | "failed";
 export type TurnKind = "prompt" | "command" | "bash" | "compact";
 
+/** One transcript line as parsed; the fields a reader doesn't use are left to whoever projects the turn. */
+export type TranscriptLine = Record<string, unknown>;
+
 export interface ReaderTurn {
   promptId: string;
+  /** The uuid of the entry that started the turn. */
+  uuid: string;
   kind: TurnKind;
   prompt: string;
   /** Prompts typed during a tool call: Claude Code merges them into this turn (one answer, one Stop). */
@@ -22,6 +27,8 @@ export interface ReaderTurn {
   answer: string;
   /** Failed API calls Claude Code retried in this turn. */
   apiErrors: number;
+  /** Every line that belongs to the turn, in file order, when the reader was made to keep them. */
+  entries: TranscriptLine[];
 }
 
 /** `unsupported`: the prompts carry no promptId (Claude Code before the field); `unknown`: no prompt seen yet. */
@@ -84,6 +91,8 @@ export class TurnReader {
   private last: ReaderTurn | null = null;
   private withId = false;
   private withoutId = false;
+
+  constructor(private readonly keep = false) {}
 
   get support(): Support {
     if (this.withId) return "ok";
@@ -148,7 +157,10 @@ export class TurnReader {
     } catch {
       return;
     }
-    if (entry.isSidechain) return;
+    if (entry.isSidechain) {
+      if (this.keep) this.last?.entries.push(entry as TranscriptLine);
+      return;
+    }
     const at = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
     const time = Number.isNaN(at) ? (this.last?.endedAt ?? this.last?.startedAt ?? 0) : at;
     switch (entry.type) {
@@ -177,6 +189,7 @@ export class TurnReader {
   }
 
   private claim(entry: Entry, turn: ReaderTurn | null): void {
+    if (this.keep) turn?.entries.push(entry as TranscriptLine);
     if (!entry.uuid || !turn) return;
     this.owner.set(entry.uuid, turn);
     if (this.owner.size > OWNERS_KEPT) {
@@ -197,6 +210,7 @@ export class TurnReader {
     const promptId = entry.promptId ?? `u:${entry.uuid ?? this.turns.length}`;
     const turn: ReaderTurn = {
       promptId,
+      uuid: entry.uuid ?? String(this.turns.length),
       kind,
       prompt: text,
       merged: [],
@@ -208,6 +222,7 @@ export class TurnReader {
       failure: null,
       answer: "",
       apiErrors: 0,
+      entries: [],
     };
     this.turns.push(turn);
     this.byId.set(promptId, turn);
@@ -247,7 +262,11 @@ export class TurnReader {
       this.claim(entry, this.byId.get(entry.promptId) ?? null);
       return;
     }
-    if (!entry.promptId && kind === "prompt") return;
+    // Claude Code writes a promptId on every turn; a transcript from before that field starts a turn at each prompt.
+    if (!entry.promptId && kind === "prompt" && this.withId) {
+      this.claim(entry, this.turnOf(entry));
+      return;
+    }
     const index = entry.turnPosition?.turnIndex;
     const same = index === undefined ? undefined : this.byIndex.get(index);
     if (same && same === this.last && !same.end && kind === "prompt" && entry.promptSource === "queued") {

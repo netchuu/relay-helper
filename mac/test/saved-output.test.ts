@@ -417,8 +417,14 @@ function setup() {
   const rpc = createRpc({ db, events, registry, broker, presence, config } as unknown as RpcDeps);
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
-  const hook = (event: string, fields: Record<string, unknown> = {}) =>
-    hooks.handle(
+  const hook = (event: string, fields: Record<string, unknown> = {}) => {
+    // Claude Code writes the prompt into the transcript as its hook runs.
+    if (event === "UserPromptSubmit")
+      appendFileSync(
+        s.transcript,
+        `${JSON.stringify({ type: "user", uuid: `u${Date.now()}`, timestamp: new Date().toISOString(), message: { content: fields.prompt } })}\n`,
+      );
+    return hooks.handle(
       {
         payload: {
           hook_event_name: event,
@@ -431,6 +437,7 @@ function setup() {
       },
       new AbortController().signal,
     );
+  };
   const append = (...lines: object[]) =>
     appendFileSync(s.transcript, lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
   const actions = () => seen.flatMap((e) => (e.type === "turn.action" ? [e] : []));

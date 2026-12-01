@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
 import type { TurnStats, TurnStep } from "../../../protocol/index.ts";
 import { messageFrom, type RawMessage } from "./messages.ts";
 import { TranscriptSteps } from "./steps.ts";
 import { head } from "./text.ts";
-import { isSystemMessage } from "./transcript.ts";
+import { isSystemMessage, recentTurns } from "./transcript.ts";
+import type { ReaderTurn, TranscriptLine } from "./turnReader.ts";
 
 export interface Compact {
   text: string;
@@ -132,64 +132,16 @@ export function turnFromTranscript(
     toolCalls: 0,
     filesEdited: [],
   };
-  let lines: string[];
+  let entries: TranscriptLine[];
   try {
-    lines = readFileSync(transcriptPath, "utf8").split("\n");
+    entries = turnEntries(recentTurns(transcriptPath), startedAt, noticeStarted || startedAt === null);
   } catch {
     return null;
   }
-  // Walk backwards to the last genuine user prompt. A turn that began on a notice starts later than that: your
-  // last prompt's steps belong to the turn that already ended (every short answer to a notice repeated them).
-  // It starts after the earlier turn's closing entries, or at the notice written when it began; later notices,
-  // taken in while it ran, are part of it. With neither to go by, at the nearest notice.
-  const onNotice = noticeStarted || startedAt === null;
-  const entries: unknown[] = [];
-  let nearestNotice = -1;
-  let startNotice = -1;
-  let bounded = false;
-  let sawWork = false;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (!line) continue;
-    let entry: Record<string, unknown>;
-    try {
-      const value: unknown = JSON.parse(line);
-      // A line like `null`, `42` or `[]` parses but isn't an entry.
-      if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-      entry = value as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    if (isUserPrompt(entry)) break;
-    if (onNotice) {
-      // This turn's own closing entries are the file's last lines by now; the earlier turn's come after some work.
-      if (closesTurn(entry)) {
-        if (sawWork) {
-          bounded = true;
-          break;
-        }
-      } else if (isNotice(entry)) {
-        const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
-        // Older than the turn: the earlier turn's. Written as the turn began: where it starts (the earliest
-        // such one, when another came right after it). Later: taken in while it ran.
-        if (startedAt !== null && at < startedAt - NOTICE_SLACK_MS) {
-          bounded = true;
-          break;
-        }
-        if (startedAt !== null && (Number.isNaN(at) || at <= startedAt + NOTICE_SLACK_MS))
-          startNotice = entries.length;
-        if (nearestNotice < 0) nearestNotice = entries.length;
-      }
-    }
-    if (entry.type === "assistant" || entry.type === "user") sawWork = true;
-    entries.push(entry);
-  }
-  if (onNotice && startNotice >= 0) entries.length = startNotice;
-  else if (onNotice && !bounded && nearestNotice >= 0) entries.length = nearestNotice;
   const files = new Set<string>();
   const steps = new TranscriptSteps(cwd, startedAt, transcriptPath);
   const messages: RawMessage[] = [];
-  for (const entry of [...entries].reverse()) {
+  for (const entry of entries) {
     steps.add(entry as Parameters<TranscriptSteps["add"]>[0]);
     // Not before the turn started: the previous turn's last text can be flushed after this prompt.
     const m = messageFrom(entry, startedAt ?? undefined);
@@ -217,30 +169,31 @@ export function turnFromTranscript(
   return { stats, steps: steps.steps, thoughts: steps.thoughts, messages };
 }
 
-function isUserPrompt(entry: Record<string, unknown>): boolean {
-  if (entry.type !== "user" || entry.isMeta || entry.isCompactSummary || entry.isSidechain) return false;
-  const content = (entry.message as { content?: unknown } | undefined)?.content;
-  // A notice Claude Code adds itself (a background task finishing) isn't a prompt: taken in mid-turn, it doesn't
-  // end the turn being read.
-  if (typeof content === "string") return !isSystemMessage(content);
-  return Array.isArray(content) && content.some((b) => (b as { type?: string }).type === "text");
-}
-
 /** A notice's entry is written within this long of its hook (the turn's start); two clocks, so some slack. */
 const NOTICE_SLACK_MS = 5000;
 
-/** Claude Code's bookkeeping at the end of a turn. */
-function closesTurn(entry: Record<string, unknown>): boolean {
-  return (
-    entry.type === "system" && (entry.subtype === "turn_duration" || entry.subtype === "stop_hook_summary")
-  );
-}
-
-/** A notice Claude Code wrote into the session itself, as a user entry of plain text (not a tool's result). */
-function isNotice(entry: Record<string, unknown>): boolean {
-  if (entry.type !== "user" || entry.isMeta || entry.isSidechain) return false;
-  const content = (entry.message as { content?: unknown } | undefined)?.content;
-  return typeof content === "string" && isSystemMessage(content);
+/**
+ * The lines of the turn that runs now: from the last prompt you typed to the end, with the notices and commands
+ * that came in meanwhile. A turn Claude Code began on a notice starts at that notice instead, not at your last
+ * prompt (whose steps belong to the turn that already ended).
+ */
+function turnEntries(turns: ReaderTurn[], startedAt: number | null, onNotice: boolean): TranscriptLine[] {
+  const lastPrompt = turns.findLastIndex((t) => !isSystemMessage(t.prompt));
+  const after = turns.slice(lastPrompt + 1);
+  let from: ReaderTurn[];
+  if (!onNotice) from = turns.slice(Math.max(lastPrompt, 0));
+  else if (startedAt === null) {
+    // No start to go by: what came after the last turn that ended before the newest, else the newest notice.
+    const ended = turns.slice(0, -1).findLastIndex((t) => t.end !== null);
+    const open = turns.slice(Math.max(ended, lastPrompt) + 1);
+    from = open.length > 0 ? open : after.length > 0 ? after.slice(-1) : turns.slice(Math.max(lastPrompt, 0));
+  } else {
+    const near = after.findIndex((t) => Math.abs(t.startedAt - startedAt) <= NOTICE_SLACK_MS);
+    const last = after.at(-1);
+    from =
+      near >= 0 ? after.slice(near) : last && last.startedAt >= startedAt - NOTICE_SLACK_MS ? [last] : [];
+  }
+  return from.flatMap((t) => t.entries);
 }
 
 /**

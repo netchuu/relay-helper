@@ -10,6 +10,7 @@ import { redact } from "./redact.ts";
 import { compact, withoutIdeContext } from "./render.ts";
 import { TranscriptSteps, timelineFields } from "./steps.ts";
 import { cleanText, isCommandEntry } from "./timeline.ts";
+import { type ReaderTurn, TurnReader } from "./turnReader.ts";
 import { isContextFullError } from "./usage.ts";
 
 /** Past turns read (redacted, read-only) from Claude Code's transcript, for sessions Relay didn't record. */
@@ -89,6 +90,7 @@ export interface Entry {
 
 interface Draft {
   uuid: string;
+  promptId: string;
   prompt: string;
   startedAt: number;
   endedAt: number;
@@ -523,20 +525,30 @@ function isUnansweredPhotoPath(current: Draft, prompt: string, phoneMessages: re
   });
 }
 
-function draftsFrom(path: string, cwd: string | null = null, phoneMessages: readonly string[] = []): Draft[] {
+/** The turns of the transcript's tail, read by structure, each with its own entries. */
+export function recentTurns(path: string): ReaderTurn[] {
+  const tail = new TurnReader(true);
+  for (const line of readTail(path).split("\n")) tail.feed(line);
+  if (tail.turns.length > 0 || statSync(path).size <= TAIL_BYTES) return tail.turns;
+  // The tail begins inside one very long turn: its prompt is further back.
+  const whole = new TurnReader(true);
+  whole.read(path);
+  return whole.turns;
+}
+
+function draftsFrom(
+  turns: readonly ReaderTurn[],
+  path: string,
+  cwd: string | null = null,
+  phoneMessages: readonly string[] = [],
+): Draft[] {
   const drafts: Draft[] = [];
   let current: Draft | null = null;
   let waiting: Entry[] = [];
-  for (const line of readTail(path).split("\n")) {
-    if (!line) continue;
-    let entry: Entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    // A line like `null` parses but isn't an entry.
-    if (!entry) continue;
+  const entries = turns.flatMap((t) =>
+    t.entries.map((line, i) => ({ entry: line as Entry, first: i === 0, promptId: t.promptId })),
+  );
+  for (const { entry, first, promptId } of entries) {
     const ts = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
     if (current && isInterruptMarker(entry)) {
       current.stopped = true;
@@ -549,9 +561,11 @@ function draftsFrom(path: string, cwd: string | null = null, phoneMessages: read
       current.prompt = `${current.prompt}\n${prompt}`;
       continue;
     }
-    if (prompt !== null) {
+    // Only the entry that starts a turn is a prompt: the rest of the turn is its work.
+    if (prompt !== null && first) {
       current = {
         uuid: entry.uuid ?? String(drafts.length),
+        promptId,
         prompt,
         startedAt: Number.isNaN(ts) ? 0 : ts,
         endedAt: Number.isNaN(ts) ? 0 : ts,
@@ -630,19 +644,6 @@ function toTurn(sessionId: string, d: Draft, previewChars: number): Turn {
   };
 }
 
-/** Transcript turns minus those already recorded without a start (`startless`), matched by the same answer ending within ten seconds before. */
-export function withoutRecordedCopies(
-  turns: Turn[],
-  startless: { summary: string | null; ended_at: number }[],
-): Turn[] {
-  return turns.filter(
-    (t) =>
-      !startless.some(
-        (r) => r.summary === t.summary && r.ended_at >= t.endedAt && r.ended_at - t.endedAt < 10_000,
-      ),
-  );
-}
-
 /** Finished turns (answered with text), newest first; the newest is left out while the session works. */
 export function transcriptTurns(
   sessionId: string,
@@ -655,17 +656,24 @@ export function transcriptTurns(
     cwd?: string | null;
     /** Messages sent from the phone with photos (text and paths), which say which text a path-only entry belongs to. */
     phoneMessages?: readonly string[];
+    /** Prompt ids of turns Relay recorded: the transcript's copy of them is left out. */
+    recorded?: ReadonlySet<string>;
   },
 ): Turn[] {
   let drafts: Draft[];
   try {
-    drafts = draftsFrom(path, opts.cwd ?? null, opts.phoneMessages ?? []);
+    drafts = draftsFrom(recentTurns(path), path, opts.cwd ?? null, opts.phoneMessages ?? []);
   } catch {
     return [];
   }
   if (opts.working) drafts = drafts.slice(0, -1);
   return drafts
-    .filter((d) => (d.text || d.stopped) && (opts.before === undefined || d.endedAt < opts.before))
+    .filter(
+      (d) =>
+        (d.text || d.stopped) &&
+        (opts.before === undefined || d.endedAt < opts.before) &&
+        !opts.recorded?.has(d.promptId),
+    )
     .slice(-opts.limit)
     .reverse()
     .map((d) => toTurn(sessionId, d, opts.previewChars));
@@ -674,7 +682,7 @@ export function transcriptTurns(
 /** The full (redacted) answer of a transcript turn, for `turn.full`. */
 export function transcriptTurnText(path: string, uuid: string): string | null {
   try {
-    const draft = draftsFrom(path).find((d) => d.uuid === uuid);
+    const draft = draftsFrom(recentTurns(path), path).find((d) => d.uuid === uuid);
     return draft ? redact(draft.text) : null;
   } catch {
     return null;
@@ -728,6 +736,36 @@ function resultInLine(line: string, toolUseId: string): string | null {
       return cleanText(textOf(block.content));
   }
   return null;
+}
+
+/** Transcript turns minus those recorded without a start (`startless`), matched by the same answer ending within ten seconds before. */
+export function withoutRecordedCopies(
+  turns: Turn[],
+  startless: { summary: string | null; ended_at: number }[],
+): Turn[] {
+  return turns.filter(
+    (t) =>
+      !startless.some(
+        (r) => r.summary === t.summary && r.ended_at >= t.endedAt && r.ended_at - t.endedAt < 10_000,
+      ),
+  );
+}
+
+/** Finished turns recorded with no start and no prompt id (before ids were kept), which only their answer can match. */
+export function startlessRows(db: DB, sessionId: string): { summary: string | null; ended_at: number }[] {
+  return db
+    .query(
+      "SELECT summary, ended_at FROM turns WHERE session_id = ? AND started_at IS NULL AND ended_at IS NOT NULL AND id NOT IN (SELECT turn_id FROM turn_prompt_ids)",
+    )
+    .all(sessionId) as { summary: string | null; ended_at: number }[];
+}
+
+/** The prompt ids of the session's recorded turns, so history from the transcript leaves them out. */
+export function recordedPromptIds(db: DB, sessionId: string): Set<string> {
+  const rows = db.query("SELECT prompt_id FROM turn_prompt_ids WHERE session_id = ?").all(sessionId) as {
+    prompt_id: string;
+  }[];
+  return new Set(rows.map((r) => r.prompt_id));
 }
 
 /** What the phone sent as one message each: a turn's text with the paths of the photos it was typed with. */

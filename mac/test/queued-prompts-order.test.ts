@@ -413,6 +413,8 @@ describe("a photo's path reported as its own prompt", () => {
       )
       .run(photo, Date.now(), Date.now());
     notePhoneTyped("s1", `look at this\n${photo}`, false, "send-1");
+    for (const [i, content] of ["look at this", photo].entries())
+      append(path, { type: "user", uuid: `u${i}`, timestamp: iso(Date.now()), message: { content } });
     await t.hook("UserPromptSubmit", { prompt: "look at this", transcript_path: path });
     await t.hook("UserPromptSubmit", { prompt: photo, transcript_path: path });
   };

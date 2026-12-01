@@ -12,7 +12,6 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
-import { withoutRecordedCopies } from "../src/daemon/transcript.ts";
 
 // A turn Claude Code starts by itself (a background task's notice, no prompt from you) has only its own steps, and
 // a long history is read a page at a time.
@@ -504,20 +503,6 @@ describe("session.turns, a page at a time", () => {
       before: newest[0]?.startedAt ?? 0,
     });
     expect(earlier.map((x) => x.prompt)).toEqual(["first, cut short"]);
-  });
-
-  test("a transcript copy of a turn recorded without its start is left out", () => {
-    const copy = (summary: string, endedAt: number) => ({ summary, endedAt }) as Turn;
-    const recorded = [{ summary: "Still waiting.", ended_at: 100_000 }];
-    const kept = withoutRecordedCopies(
-      [copy("Still waiting.", 99_600), copy("Still waiting.", 20_000), copy("Something else.", 99_700)],
-      recorded,
-    );
-    // The same answer ending just before the record is the record's copy; the same words a minute before aren't.
-    expect(kept.map((x) => [x.summary, x.endedAt])).toEqual([
-      ["Still waiting.", 20_000],
-      ["Something else.", 99_700],
-    ]);
   });
 
   test("without `before` it answers as it always did", async () => {

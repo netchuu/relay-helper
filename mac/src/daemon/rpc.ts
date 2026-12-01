@@ -86,6 +86,8 @@ import type { TerminalLauncher } from "./terminalHost.ts";
 import { hasPieces, withoutOutput } from "./timeline.ts";
 import {
   phoneMessagesWithPhotos,
+  recordedPromptIds,
+  startlessRows,
   TRANSCRIPT_TURN_PREFIX,
   transcriptPathFor,
   transcriptStepResult,
@@ -543,17 +545,12 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           before: oldest,
           cwd: session.cwd,
           phoneMessages: phoneMessagesWithPhotos(d.db, sessionId),
+          recorded: recordedPromptIds(d.db, sessionId),
         });
-        // A turn with no known start can't be matched to its transcript copy by time; match by answer.
-        const startless = d.db
-          .query(
-            "SELECT summary, ended_at FROM turns WHERE session_id = ? AND started_at IS NULL AND ended_at IS NOT NULL",
-          )
-          .all(sessionId) as { summary: string | null; ended_at: number }[];
         return fitReply(
           [
             ...recorded,
-            ...withoutRecordedCopies(older, startless).map((t) => ({
+            ...withoutRecordedCopies(older, startlessRows(d.db, sessionId)).map((t) => ({
               ...t,
               ...attachmentFields(d.db, sessionId, t.prompt),
             })),

@@ -149,10 +149,11 @@ test("API retries are counted and do not end the turn", () => {
   expect(r.turns[0]?.end).toBeNull();
 });
 
-test("a transcript without promptId reports unsupported and builds no prompt turns", () => {
+test("a transcript without promptId reports unsupported and starts a turn at each prompt", () => {
   const r = read(join(import.meta.dir, "fixtures", "transcripts", "queued-pair.jsonl"));
   expect(r.support).toBe("unsupported");
-  expect(r.turns).toEqual([]);
+  expect(r.turns.map((t) => t.prompt.slice(0, 8))).toEqual(["Write a ", "Say A.", "Say B."]);
+  expect(r.turns.map((t) => t.end)).toEqual(["finished", null, "finished"]);
 });
 
 test("a growing file is read incrementally and a half-written line waits", () => {
