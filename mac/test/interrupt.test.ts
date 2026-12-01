@@ -9,7 +9,7 @@ import { Broker } from "../src/daemon/broker.ts";
 import { openDb, SCHEMA_VERSION } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
-import { type KeyOps, postToInbox, STOP_MESSAGE, STOP_TEXT, tmuxEscapeArgs } from "../src/daemon/inject.ts";
+import { type KeyOps, postToInbox, STOP_MESSAGE, STOP_TEXT, tmuxKeyArgs } from "../src/daemon/inject.ts";
 import { alertFor, turnAlert } from "../src/daemon/notifier.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { type HookEnv, Registry } from "../src/daemon/registry.ts";
@@ -691,14 +691,15 @@ describe("the key transports", () => {
   });
 
   test("tmux: Escape and no Enter", () => {
-    expect(tmuxEscapeArgs("/tmp/s", "%1")).toEqual([
+    expect(tmuxKeyArgs("/tmp/s", "%1", "escape")).toEqual([
       "tmux",
       "-S",
       "/tmp/s",
       "send-keys",
       "-t",
       "%1",
-      "Escape",
+      "-H",
+      "1b",
     ]);
   });
 

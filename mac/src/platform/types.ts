@@ -1,5 +1,7 @@
 /** Everything that differs between macOS and Linux; platform modules import nothing from the helper. */
 
+import type { KeyName } from "../shell/ptyKeys.ts";
+
 /** What the background service needs to know to start the daemon. */
 export interface ServiceContext {
   /** The installed `relay` binary, started as `relay daemon`. */
@@ -87,11 +89,7 @@ export interface Platform {
     /** Types `text`, then Enter, into the tab on `tty`, whoever is in front. False when it couldn't. */
     type(route: TypingRoute, tty: string, text: string): Promise<boolean>;
     /** Presses one key (Esc to stop a turn, Enter to submit) in the tab on `tty`. False when it couldn't. */
-    key(
-      route: TypingRoute,
-      tty: string,
-      key: "escape" | "enter" | "stash" | "clear" | "up" | "down" | "shiftTab",
-    ): Promise<boolean>;
+    key(route: TypingRoute, tty: string, key: KeyName): Promise<boolean>;
     /** Seconds since a key was last pressed on this computer's keyboard (not the mouse); null when unknown. */
     keyIdleSeconds?(): number | null;
   };

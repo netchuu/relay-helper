@@ -122,13 +122,9 @@ function tab(initial: string) {
     inFront: async () => true,
     noKeySincePrompt: () => true,
     sleep: async () => {},
-    stash: async () => {
-      log.push("stash");
-      prompt = "";
-      return true;
-    },
-    clear: async () => {
-      log.push("clear");
+    tabKey: async (_route, _tty, key) => {
+      if (key !== "stash" && key !== "clear") return false;
+      log.push(key);
       prompt = "";
       return true;
     },

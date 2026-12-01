@@ -92,12 +92,9 @@ test("after Stop in tmux, the put-back prompt is cleared with Ctrl+C, not stashe
     tmuxScreen: async () => screenOf(prompt),
     tmux: async (_s, _p, text) => void log.push(`type:${prompt}${text}`),
     tmuxPaneTty: async () => "/dev/ttys010",
-    tmuxStash: async () => {
-      log.push("stash");
-      prompt = "";
-    },
-    tmuxClear: async () => {
-      log.push("clear");
+    tmuxKey: async (_s, _p, key) => {
+      if (key !== "stash" && key !== "clear") return;
+      log.push(key);
       prompt = "";
     },
     routes: () => [],

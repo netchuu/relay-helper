@@ -100,7 +100,7 @@ describe("processes started for one reply", () => {
       routes: () => ["iterm"],
       peek: async () => ({ screen: EMPTY, front: false }),
       type: async () => true,
-      stash: async () => true,
+      tabKey: async () => true,
     };
     const res = await deliver(session({ termProgram: "iTerm.app", claudePid: 4242 }), "go", opts(), tab);
     expect(res).toEqual({ via: "iterm" });

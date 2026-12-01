@@ -54,7 +54,7 @@ function terminal(prompt: string) {
     pty: async () => ({ ok: true }),
     tmuxScreen: async () => screen(state.prompt),
     tmux: async (_s, _p, text) => type(text),
-    tmuxStash: async () => stash(),
+    tmuxKey: async (_s, _p, key) => void (key === "stash" && stash()),
     routes: (t) => (t === "iTerm.app" ? (["iterm"] as TypingRoute[]) : []),
     ttyOf: async () => "/dev/ttys004",
     peek: async () => ({ front: true, screen: screen(state.prompt) }),
@@ -62,7 +62,8 @@ function terminal(prompt: string) {
       type(text);
       return true;
     },
-    stash: async () => {
+    tabKey: async (_route, _tty, key) => {
+      if (key !== "stash") return false;
       stash();
       return true;
     },
@@ -91,7 +92,7 @@ describe("what the phone's message does with the prompt", () => {
 
   test("a stash that leaves the draft in the prompt: the message goes after a clean break, never into it", async () => {
     const t = terminal("my draft");
-    t.ops.tmuxStash = async () => void t.state.log.push("stash");
+    t.ops.tmuxKey = async (_s, _p, key) => void (key === "stash" && t.state.log.push("stash"));
     await deliver(rig(TMUX).session, "deploy it", opts, t.ops);
     expect(t.state.log).toEqual(["stash", "type:\n\ndeploy it"]);
   });
@@ -159,7 +160,7 @@ describe("a late prompt hook and the person's own draft", () => {
 
   test("after a break, the message on its own line below the draft gets Enter; a draft ending in it does not", async () => {
     const t = terminal("my draft");
-    t.ops.tmuxStash = async () => void t.state.log.push("stash");
+    t.ops.tmuxKey = async (_s, _p, key) => void (key === "stash" && t.state.log.push("stash"));
     t.ops.tmuxEnter = async () => void t.state.log.push("enter");
     t.ops.tmux = async (_s, _p, text) => {
       t.state.log.push(`type:${text}`);
@@ -169,7 +170,7 @@ describe("a late prompt hook and the person's own draft", () => {
     expect(t.state.log).toEqual(["stash", "type:\n\nok", "enter"]);
 
     const u = terminal("say ok");
-    u.ops.tmuxStash = async () => void u.state.log.push("stash");
+    u.ops.tmuxKey = async (_s, _p, key) => void (key === "stash" && u.state.log.push("stash"));
     u.ops.tmuxEnter = async () => void u.state.log.push("enter");
     u.ops.tmux = async (_s, _p, text) => void u.state.log.push(`type:${text}`);
     await deliver(rig(TMUX).session, "ok", late, u.ops);

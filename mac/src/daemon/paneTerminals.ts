@@ -1,5 +1,6 @@
 import { delimiter } from "node:path";
 import { CHILD_PATH } from "../config.ts";
+import { KEY_BYTES, type KeyName } from "../shell/ptyKeys.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 
 /**
@@ -73,34 +74,9 @@ export function paneEnterSteps(target: PaneTarget): PaneStep[] {
   return [sendText(target, "\r", false)];
 }
 
-/** Ctrl+S alone: Claude Code's stash key. */
-export function paneStashSteps(target: PaneTarget): PaneStep[] {
-  return [sendText(target, "\u0013", false)];
-}
-
-/** Ctrl+C alone: clears the prompt's text. */
-export function paneClearSteps(target: PaneTarget): PaneStep[] {
-  return [sendText(target, "\u0003", false)];
-}
-
-/** Esc alone. */
-export function paneEscapeSteps(target: PaneTarget): PaneStep[] {
-  return [sendText(target, "\u001b", false)];
-}
-
-/** Shift+Tab alone: Claude Code cycles its permission mode with it. */
-export function paneShiftTabSteps(target: PaneTarget): PaneStep[] {
-  return [sendText(target, "\u001b[Z", false)];
-}
-
-/** The letter x alone: Claude Code's `/tasks` list stops the task under the cursor with it. */
-export function paneXSteps(target: PaneTarget): PaneStep[] {
-  return [sendText(target, "x", false)];
-}
-
-/** An arrow key alone. */
-export function paneArrowSteps(target: PaneTarget, key: "up" | "down"): PaneStep[] {
-  return [sendText(target, key === "up" ? "\u001b[A" : "\u001b[B", false)];
+/** Any key of KEY_BYTES alone: Esc, stash, clear, arrows, x, Shift+Tab. */
+export function paneKeySteps(target: PaneTarget, key: KeyName): PaneStep[] {
+  return [sendText(target, KEY_BYTES[key], false)];
 }
 
 /**
@@ -175,28 +151,8 @@ export async function paneEnter(target: PaneTarget): Promise<void> {
   await runSteps(target, paneEnterSteps(target), "send-text");
 }
 
-export async function paneStash(target: PaneTarget): Promise<void> {
-  await runSteps(target, paneStashSteps(target), "send-text");
-}
-
-export async function paneClear(target: PaneTarget): Promise<void> {
-  await runSteps(target, paneClearSteps(target), "send-text");
-}
-
-export async function paneArrow(target: PaneTarget, key: "up" | "down"): Promise<void> {
-  await runSteps(target, paneArrowSteps(target, key), "send-text");
-}
-
-export async function paneX(target: PaneTarget): Promise<void> {
-  await runSteps(target, paneXSteps(target), "send-text");
-}
-
-export async function paneShiftTab(target: PaneTarget): Promise<void> {
-  await runSteps(target, paneShiftTabSteps(target), "send-text");
-}
-
-export async function paneEscape(target: PaneTarget): Promise<void> {
-  await runSteps(target, paneEscapeSteps(target), "send-text");
+export async function paneKey(target: PaneTarget, key: KeyName): Promise<void> {
+  await runSteps(target, paneKeySteps(target, key), "send-text");
 }
 
 /** The pane's visible text with its escape codes (the dim attribute marks a suggestion), or null when it can't be read. */

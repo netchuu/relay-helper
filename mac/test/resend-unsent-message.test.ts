@@ -112,11 +112,13 @@ for (const [name, env, route] of [
     test("a different draft is stashed, and the message typed after it", async () => {
       const t = terminal();
       t.state.prompt = "fix the login bug";
-      t.ops.stash = async () => {
+      t.ops.tabKey = async (_route, _tty, key) => {
+        if (key !== "stash") return false;
         t.state.prompt = "";
         return true;
       };
-      t.ops.tmuxStash = async () => {
+      t.ops.tmuxKey = async (_s, _p, key) => {
+        if (key !== "stash") return;
         t.state.prompt = "";
       };
       expect(await deliver(session(env), MSG, opts(), t.ops)).toMatchObject({ via: route });
@@ -126,11 +128,13 @@ for (const [name, env, route] of [
     test("a draft that only starts like the message is a different draft: stashed, not sent with Enter", async () => {
       const t = terminal();
       t.state.prompt = `${MSG} and then roll back`;
-      t.ops.stash = async () => {
+      t.ops.tabKey = async (_route, _tty, key) => {
+        if (key !== "stash") return false;
         t.state.prompt = "";
         return true;
       };
-      t.ops.tmuxStash = async () => {
+      t.ops.tmuxKey = async (_s, _p, key) => {
+        if (key !== "stash") return;
         t.state.prompt = "";
       };
       await deliver(session(env), MSG, opts({ submitted: () => true }), t.ops);

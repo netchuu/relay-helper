@@ -7,7 +7,7 @@ import { openDb } from "../src/daemon/db.ts";
 import { detectDialog } from "../src/daemon/dialogs.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { defaultTypeOps, stopBackgroundShell, type TypeOps } from "../src/daemon/inject.ts";
-import { paneXSteps } from "../src/daemon/paneTerminals.ts";
+import { paneKeySteps } from "../src/daemon/paneTerminals.ts";
 import { Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { readTasksPanel, sameCommand } from "../src/daemon/tasksPanel.ts";
@@ -381,7 +381,7 @@ describe("session.stopBackground", () => {
 describe("the x key", () => {
   test("relay shell writes the letter alone, and a pane gets it as text", () => {
     expect(KEY_BYTES.x).toBe("x");
-    const steps = paneXSteps({ kind: "wezterm", id: "3", socket: null } as never);
+    const steps = paneKeySteps({ kind: "wezterm", pane: "3", socket: null }, "x");
     expect(JSON.stringify(steps)).toContain('"x"');
   });
 });

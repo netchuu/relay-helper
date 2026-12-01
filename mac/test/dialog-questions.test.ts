@@ -6,7 +6,7 @@ import { DialogWatcher } from "../src/daemon/dialogWatch.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { answerScreenDialog, defaultTypeOps, type TypeOps } from "../src/daemon/inject.ts";
 import { Category, promptAlert } from "../src/daemon/notifier.ts";
-import { paneArrowSteps } from "../src/daemon/paneTerminals.ts";
+import { paneKeySteps } from "../src/daemon/paneTerminals.ts";
 import { promptStatusSync } from "../src/daemon/promptStatus.ts";
 import type { SessionRecord } from "../src/daemon/registry.ts";
 import { publicSession, Registry } from "../src/daemon/registry.ts";
@@ -262,7 +262,7 @@ test("arrow keys reach relay shell, tmux and the pane terminals as the bytes a t
     ok: true,
   });
   expect(written).toEqual(["\x1b[B"]);
-  const step = paneArrowSteps({ kind: "wezterm", pane: "3" } as never, "up")[0];
+  const step = paneKeySteps({ kind: "wezterm", pane: "3", socket: null }, "up")[0];
   expect(step?.stdin).toBe("\x1b[A");
 });
 

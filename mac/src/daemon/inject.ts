@@ -20,6 +20,7 @@ import {
 } from "../platform/foreground.ts";
 import { platform } from "../platform/index.ts";
 import type { TabView, TypingRoute } from "../platform/types.ts";
+import { KEY_BYTES, type KeyName } from "../shell/ptyKeys.ts";
 import type { TypeReply, TypeRequest } from "../shell/ptyShell.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { type AgentManager, readAgentManager, rowsTitled } from "./agentManager.ts";
@@ -28,17 +29,12 @@ import {
   type PaneInfo,
   type PaneTarget,
   PartlyTyped,
-  paneArrow,
-  paneClear,
   paneEnter,
-  paneEscape,
   paneInfo,
+  paneKey,
   paneScreen,
-  paneShiftTab,
-  paneStash,
   paneTargetOf,
   paneType,
-  paneX,
 } from "./paneTerminals.ts";
 import {
   afterBreak,
@@ -149,18 +145,10 @@ export interface TypeOps {
   paneScreen?(target: PaneTarget): Promise<string | null>;
   paneType?(target: PaneTarget, text: string): Promise<void>;
   paneEnter?(target: PaneTarget): Promise<void>;
-  paneStash?(target: PaneTarget): Promise<void>;
-  /** Ctrl+C, for a prompt Claude Code put back after a Stop. */
-  paneClear?(target: PaneTarget): Promise<void>;
   /** Arrow keys, to move a dialog's cursor. Absent: the route can't answer a dialog. */
   ptyArrow?(socketPath: string, token: string, pid: number, key: "up" | "down"): Promise<TypeReply>;
-  tmuxArrow?(socket: string, pane: string, key: "up" | "down"): Promise<void>;
   /** The letter x alone, which stops a task in Claude Code's `/tasks` list. Absent: that route can't stop one. */
   ptyX?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
-  tmuxX?(socket: string, pane: string): Promise<void>;
-  paneX?(target: PaneTarget): Promise<void>;
-  paneArrow?(target: PaneTarget, key: "up" | "down"): Promise<void>;
-  arrow?(route: TypingRoute, tty: string, key: "up" | "down"): Promise<boolean>;
   /** Shift+Tab, which cycles Claude Code's permission mode. Absent: the mode can't be switched. */
   ptyShiftTab?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   /** Ctrl+C, for a prompt Claude Code put back after a Stop. */
@@ -169,13 +157,13 @@ export interface TypeOps {
   ptyStash?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   /** Esc, to close a dialog. Absent: the route can't close one. */
   ptyEscape?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
-  tmuxEscape?(socket: string, pane: string): Promise<void>;
-  paneEscape?(target: PaneTarget): Promise<void>;
-  /** Shift+Tab in a tab, tmux pane or WezTerm/kitty pane, to switch the permission mode. Absent: that route can't. */
-  tmuxShiftTab?(socket: string, pane: string): Promise<void>;
-  paneShiftTab?(target: PaneTarget): Promise<void>;
-  shiftTab?(route: TypingRoute, tty: string): Promise<boolean>;
-  escape?(route: TypingRoute, tty: string): Promise<boolean>;
+  /**
+   * The one key action of the residual terminals (tmux, WezTerm, kitty, iTerm): presses `key` as its bytes in
+   * KEY_BYTES. Esc, stash, clear, arrows, x and Shift+Tab all go through it.
+   */
+  tmuxKey?(socket: string, pane: string, key: KeyName): Promise<void>;
+  paneKey?(target: PaneTarget, key: KeyName): Promise<void>;
+  tabKey?(route: TypingRoute, tty: string, key: KeyName): Promise<boolean>;
   paneInfo?(target: PaneTarget): Promise<PaneInfo | null>;
   routes(termProgram: string | null): TypingRoute[];
   ttyOf(pid: number | null, procs?: Procs): Promise<string | null>;
@@ -189,12 +177,6 @@ export interface TypeOps {
   enterPty?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   tmuxEnter?(socket: string, pane: string): Promise<void>;
   enter?(route: TypingRoute, tty: string): Promise<boolean>;
-  /** Claude Code's stash key (Ctrl+S): puts the prompt's draft aside and brings it back when a message is sent. */
-  tmuxStash?(socket: string, pane: string): Promise<void>;
-  tmuxClear?(socket: string, pane: string): Promise<void>;
-  stash?(route: TypingRoute, tty: string): Promise<boolean>;
-  /** Clears the prompt's text (Ctrl+C), for a prompt Claude Code put back after a Stop. */
-  clear?(route: TypingRoute, tty: string): Promise<boolean>;
   sleep?(ms: number): Promise<void>;
   /** Whether no key was pressed at this Mac since the session's prompt was last submitted. Absent: false. */
   noKeySincePrompt?(sessionId: string): boolean;
@@ -235,9 +217,7 @@ export const defaultTypeOps: TypeOps = {
   paneScreen,
   paneType: (target, text) => paneType(target, text, splitAttachmentPaths),
   paneEnter,
-  paneStash,
-  paneClear,
-  paneArrow,
+  paneKey,
   paneInfo,
   routes: (t) => platform.typing.routes(t),
   ttyOf,
@@ -247,27 +227,15 @@ export const defaultTypeOps: TypeOps = {
   inFront: claudeInFront,
   enterPty: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "enter" }),
   tmuxEnter,
-  tmuxStash,
-  tmuxClear,
+  tmuxKey,
   ptyArrow: (socketPath, token, pid, key) => requestPty(socketPath, { token, pid, key }),
-  tmuxArrow,
   ptyX: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "x" }),
-  tmuxX,
-  paneX,
   ptyEscape: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "escape" }),
   ptyClear: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "clear" }),
   ptyStash: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "stash" }),
   ptyShiftTab: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "shiftTab" }),
-  tmuxEscape,
-  paneEscape,
-  tmuxShiftTab,
-  paneShiftTab,
-  shiftTab: (route, tty) => platform.typing.key(route, tty, "shiftTab"),
-  escape: (route, tty) => platform.typing.key(route, tty, "escape"),
-  arrow: (route, tty, key) => platform.typing.key(route, tty, key),
+  tabKey: (route, tty, key) => platform.typing.key(route, tty, key),
   enter: (route, tty) => platform.typing.key(route, tty, "enter"),
-  stash: (route, tty) => platform.typing.key(route, tty, "stash"),
-  clear: (route, tty) => platform.typing.key(route, tty, "clear"),
   sleep: (ms) => Bun.sleep(ms),
   noKeySincePrompt: (sessionId) => noKeySincePrompt(sessionId, platform.typing.keyIdleSeconds?.() ?? null),
 };
@@ -696,8 +664,6 @@ export function draftSubmitted(sessionId: string, prompt: string): void {
   }
 }
 
-type KeyName = "enter" | "escape" | "stash" | "clear" | "up" | "down" | "x" | "shiftTab";
-
 /** What a route does with a message: typed whole, typed in part (text went in, then a step failed), or not at all. */
 type TypeOutcome = "sent" | "partial" | "failed";
 
@@ -768,79 +734,23 @@ function typeWire(ops: TypeOps): Wire {
     tmuxScreen: (socket, pane) => ops.tmuxScreen(socket, pane, seen),
     tmuxType: ops.tmux,
     tmuxKey: async (socket, pane, key) => {
-      if (key === "escape") {
-        if (!ops.tmuxEscape) throw new DeliveryError("no such key");
-        await ops.tmuxEscape(socket, pane);
-        return;
-      }
-      if (key === "up" || key === "down") {
-        if (!ops.tmuxArrow) throw new DeliveryError("no such key");
-        await ops.tmuxArrow(socket, pane, key);
-        return;
-      }
-      const press =
-        key === "enter"
-          ? ops.tmuxEnter
-          : key === "shiftTab"
-            ? ops.tmuxShiftTab
-            : key === "stash"
-              ? ops.tmuxStash
-              : key === "clear"
-                ? ops.tmuxClear
-                : key === "x"
-                  ? ops.tmuxX
-                  : undefined;
-      if (!press) throw new DeliveryError("no such key");
-      await press(socket, pane);
+      if (key === "enter" ? !ops.tmuxEnter : !ops.tmuxKey) throw new DeliveryError("no such key");
+      await (key === "enter" ? ops.tmuxEnter?.(socket, pane) : ops.tmuxKey?.(socket, pane, key));
     },
     tmuxPaneTty:
       ops.tmuxPaneTty && ((socket, pane) => ops.tmuxPaneTty?.(socket, pane, seen) ?? Promise.resolve(null)),
     paneScreen: ops.paneScreen,
     paneType: ops.paneType,
     paneKey: async (target, key) => {
-      if (key === "escape") {
-        if (!ops.paneEscape) throw new DeliveryError("no such key");
-        await ops.paneEscape(target);
-        return;
-      }
-      if (key === "up" || key === "down") {
-        if (!ops.paneArrow) throw new DeliveryError("no such key");
-        await ops.paneArrow(target, key);
-        return;
-      }
-      const press =
-        key === "enter"
-          ? ops.paneEnter
-          : key === "shiftTab"
-            ? ops.paneShiftTab
-            : key === "stash"
-              ? ops.paneStash
-              : key === "clear"
-                ? ops.paneClear
-                : key === "x"
-                  ? ops.paneX
-                  : undefined;
-      if (!press) throw new DeliveryError("no such key");
-      await press(target);
+      if (key === "enter" ? !ops.paneEnter : !ops.paneKey) throw new DeliveryError("no such key");
+      await (key === "enter" ? ops.paneEnter?.(target) : ops.paneKey?.(target, key));
     },
     paneInfo: ops.paneInfo,
     tabRoutes: ops.routes,
     tabPeek: ops.peek,
     tabType: ops.type,
     tabKey: async (route, tty, key) =>
-      key === "enter" && ops.enter
-        ? ops.enter(route, tty)
-        : key === "stash" && ops.stash
-          ? ops.stash(route, tty)
-          : key === "clear" && ops.clear
-            ? ops.clear(route, tty)
-            : key === "escape" && ops.escape
-              ? ops.escape(route, tty)
-              : key === "shiftTab" && ops.shiftTab
-                ? ops.shiftTab(route, tty)
-                : (key === "up" || key === "down") && ops.arrow
-                  ? ops.arrow(route, tty, key)
-                  : false,
+      key === "enter" && ops.enter ? ops.enter(route, tty) : ops.tabKey ? ops.tabKey(route, tty, key) : false,
     ttyOf: (pid) => ops.ttyOf(pid, procs),
     wrapperTtysOf: ops.wrapperTtysOf && ((pid) => ops.wrapperTtysOf?.(pid, procs) ?? Promise.resolve([])),
     inFront: (pid, tty) => ops.inFront(pid, tty, procs),
@@ -1644,11 +1554,11 @@ export interface KeyOps {
 
 export const defaultKeyOps: KeyOps = {
   pty: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "escape" }),
-  tmux: tmuxEscape,
+  tmux: (socket, pane) => tmuxKey(socket, pane, "escape"),
   tmuxScreen: (socket, pane) => tmuxScreen(socket, pane),
   ptyScreen: (socketPath, token) => ptyScreenOf(socketPath, token),
   paneScreen,
-  pane: paneEscape,
+  pane: (target) => paneKey(target, "escape"),
   paneInfo,
   tmuxPaneTty,
   inFront: claudeInFront,
@@ -1985,74 +1895,15 @@ async function tmuxEnter(socket: string, pane: string): Promise<void> {
   if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
 }
 
-async function tmuxX(socket: string, pane: string): Promise<void> {
-  await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, "-l", "x"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const code = await proc.exited;
-  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
+/** Any key of KEY_BYTES in a pane, as its bytes (hex keys, so no key name differs by tmux version or config). */
+export function tmuxKeyArgs(socket: string, pane: string, key: KeyName): string[] {
+  const hex = [...Buffer.from(KEY_BYTES[key])].map((b) => b.toString(16).padStart(2, "0"));
+  return ["tmux", "-S", socket, "send-keys", "-t", pane, "-H", ...hex];
 }
 
-async function tmuxArrow(socket: string, pane: string, key: "up" | "down"): Promise<void> {
+export async function tmuxKey(socket: string, pane: string, key: KeyName): Promise<void> {
   await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, key === "up" ? "Up" : "Down"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const code = await proc.exited;
-  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
-}
-
-async function tmuxClear(socket: string, pane: string): Promise<void> {
-  await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, "C-c"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const code = await proc.exited;
-  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
-}
-
-async function tmuxStash(socket: string, pane: string): Promise<void> {
-  await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, "C-s"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const code = await proc.exited;
-  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
-}
-
-/** Esc in a tmux pane: the key alone, no Enter. */
-export function tmuxEscapeArgs(socket: string, pane: string): string[] {
-  return ["tmux", "-S", socket, "send-keys", "-t", pane, "Escape"];
-}
-
-async function tmuxShiftTab(socket: string, pane: string): Promise<void> {
-  await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(["tmux", "-S", socket, "send-keys", "-t", pane, "BTab"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const code = await proc.exited;
-  if (code !== 0) throw new DeliveryError(`tmux send-keys failed (${code})`);
-}
-
-async function tmuxEscape(socket: string, pane: string): Promise<void> {
-  await tmuxLeaveMode(socket, pane);
-  const proc = Bun.spawn(tmuxEscapeArgs(socket, pane), {
+  const proc = Bun.spawn(tmuxKeyArgs(socket, pane, key), {
     stdin: "ignore",
     stdout: "ignore",
     stderr: "ignore",

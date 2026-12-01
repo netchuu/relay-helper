@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { log } from "../log.ts";
+import { KEY_BYTES, type KeyName } from "../shell/ptyKeys.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { type Runner, run } from "./exec.ts";
 import { readInputIdleSeconds, readKeyIdleSeconds } from "./keyIdle.ts";
@@ -256,8 +257,10 @@ export async function typeIntoTerminalApp(app: TypingRoute, tty: string, text: s
   return res.out === "ok";
 }
 
-/** Esc for iTerm2: the ESC byte through `write text … newline no`, with no Enter after. */
-export const ITERM_ESCAPE_SCRIPT = `on run argv
+/** Any key of KEY_BYTES for iTerm2: the bytes through `write text … newline no`, with no Enter after. */
+export function itermKeyScript(key: KeyName): string {
+  const bytes = [...KEY_BYTES[key]].map((c) => `(character id ${c.charCodeAt(0)})`).join(" & ");
+  return `on run argv
   set targetTty to item 1 of argv
   if application id "com.googlecode.iterm2" is not running then return "no-app"
   tell application id "com.googlecode.iterm2"
@@ -265,7 +268,7 @@ export const ITERM_ESCAPE_SCRIPT = `on run argv
       repeat with t in tabs of w
         repeat with s in sessions of t
           if tty of s is targetTty then
-            tell s to write text (character id 27) newline no
+            tell s to write text (${bytes}) newline no
             return "ok"
           end if
         end repeat
@@ -274,24 +277,7 @@ export const ITERM_ESCAPE_SCRIPT = `on run argv
   end tell
   return "not-found"
 end run`;
-
-/** Ctrl+S (Claude Code's stash key) for iTerm2: the byte through `write text … newline no`. */
-export const ITERM_STASH_SCRIPT = ITERM_ESCAPE_SCRIPT.replace("character id 27", "character id 19");
-
-/** Ctrl+C for iTerm2: Claude Code clears a prompt that has text in it. */
-export const ITERM_CLEAR_SCRIPT = ITERM_ESCAPE_SCRIPT.replace("character id 27", "character id 3");
-
-/** An arrow key for iTerm2: ESC and the rest of its sequence, with no Enter after. */
-export const ITERM_ARROW_SCRIPTS = {
-  up: ITERM_ESCAPE_SCRIPT.replace("(character id 27)", '((character id 27) & "[A")'),
-  down: ITERM_ESCAPE_SCRIPT.replace("(character id 27)", '((character id 27) & "[B")'),
-};
-
-/** Shift+Tab for iTerm2, which cycles Claude Code's permission mode: ESC [ Z with no Enter after. */
-export const ITERM_SHIFT_TAB_SCRIPT = ITERM_ESCAPE_SCRIPT.replace(
-  "(character id 27)",
-  '((character id 27) & "[Z")',
-);
+}
 
 /** Enter alone, for a typed message that sat unsent: `write text ""` is a bare Return. */
 export const ENTER_SCRIPTS: Record<TypingRoute, string> = {
@@ -314,24 +300,9 @@ export const ENTER_SCRIPTS: Record<TypingRoute, string> = {
 end run`,
 };
 
-export async function keyIntoTerminalApp(
-  app: TypingRoute,
-  tty: string,
-  key: "escape" | "enter" | "stash" | "clear" | "up" | "down" | "shiftTab",
-): Promise<boolean> {
+export async function keyIntoTerminalApp(app: TypingRoute, tty: string, key: KeyName): Promise<boolean> {
   if (key !== "enter" && app !== "iterm") return false;
-  const script =
-    key === "enter"
-      ? ENTER_SCRIPTS[app]
-      : key === "stash"
-        ? ITERM_STASH_SCRIPT
-        : key === "clear"
-          ? ITERM_CLEAR_SCRIPT
-          : key === "up" || key === "down"
-            ? ITERM_ARROW_SCRIPTS[key]
-            : key === "shiftTab"
-              ? ITERM_SHIFT_TAB_SCRIPT
-              : ITERM_ESCAPE_SCRIPT;
+  const script = key === "enter" ? ENTER_SCRIPTS[app] : itermKeyScript(key);
   const res = await run(["osascript", "-e", script, tty], { timeoutMs: 10_000 });
   noteAutomation(app, res.err, res.out === "ok");
   if (res.out !== "ok")

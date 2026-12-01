@@ -4,11 +4,11 @@ import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { forgetHeld } from "../src/daemon/held.ts";
 import { defaultTypeOps, type TypeOps } from "../src/daemon/inject.ts";
-import { paneShiftTabSteps } from "../src/daemon/paneTerminals.ts";
+import { paneKeySteps } from "../src/daemon/paneTerminals.ts";
 import { offeredModes, switchPermissionMode } from "../src/daemon/permissionMode.ts";
 import { publicSession, Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
-import { ITERM_SHIFT_TAB_SCRIPT } from "../src/platform/darwin.ts";
+import { itermKeyScript } from "../src/platform/darwin.ts";
 
 // Switching the mode in a chat that runs in iTerm: Shift+Tab typed through the tab, the footer read from its contents.
 
@@ -30,7 +30,7 @@ function tab(cycle: string[], start: string, opts: { front?: boolean; unreadable
     ttyOf: async () => "/dev/ttys004",
     inFront: async () => opts.front !== false,
     peek: async () => ({ front: true, screen: opts.unreadable ? null : screenOf(cycle[at] as string) }),
-    shiftTab: async (_route, tty) => {
+    tabKey: async (_route, tty) => {
       keys.push(tty);
       at = (at + 1) % cycle.length;
       return true;
@@ -92,7 +92,7 @@ describe("switchPermissionMode (iTerm)", () => {
 
   test("Claude Code in front but the key fails: not the in-front sentence", async () => {
     const h = setup(["default", "plan"], "default");
-    h.ops.shiftTab = async () => false;
+    h.ops.tabKey = async () => false;
     await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow(
       "This session's mode can't be changed from the phone.",
     );
@@ -126,10 +126,10 @@ function paneSetup(cycle: string[], start: string, env: Record<string, unknown>)
     inFront: async () => true,
     tmuxScreen: async () => screenOf(cycle[at] as string),
     tmuxPaneTty: async () => "/dev/ttys004",
-    tmuxShiftTab: press,
+    tmuxKey: press,
     paneScreen: async () => screenOf(cycle[at] as string),
     paneInfo: async () => ({ tty: "/dev/ttys004" }),
-    paneShiftTab: press,
+    paneKey: press,
     sleep: async () => {},
   };
   return { db, registry, record, ops, keys };
@@ -166,7 +166,7 @@ describe("switchPermissionMode (tmux and WezTerm panes)", () => {
       tmux: "/tmp/tmux-1/default,123,0",
       tmuxPane: "%3",
     });
-    h.ops.tmuxShiftTab = async () => {
+    h.ops.tmuxKey = async () => {
       throw new Error("no server");
     };
     await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow(
@@ -200,10 +200,12 @@ describe("session.permissionMode for an iTerm chat", () => {
 
 describe("the key itself", () => {
   test("iTerm gets ESC [ Z with no Enter after", () => {
-    expect(ITERM_SHIFT_TAB_SCRIPT).toContain('((character id 27) & "[Z") newline no');
+    expect(itermKeyScript("shiftTab")).toContain(
+      "(character id 27) & (character id 91) & (character id 90)) newline no",
+    );
   });
   test("a WezTerm or kitty pane gets the same bytes", () => {
-    const step = paneShiftTabSteps({ kind: "wezterm", pane: "3" } as never)[0];
+    const step = paneKeySteps({ kind: "wezterm", pane: "3", socket: null }, "shiftTab")[0];
     expect(JSON.stringify(step)).toContain("\\u001b[Z");
   });
 });

@@ -167,7 +167,8 @@ function fakeTerminals(init: {
     },
     tmuxScreen: async () => state.tmuxScreen,
     tmux: async (_s, _p, text) => void typed.push(`tmux:${text}`),
-    tmuxStash: async () => {
+    tmuxKey: async (_s, _p, key) => {
+      if (key !== "stash") return;
       typed.push("tmux:<stash>");
       if (init.stash !== false) state.tmuxScreen = EMPTY;
     },
@@ -179,7 +180,8 @@ function fakeTerminals(init: {
       typed.push(`${route}:${text}`);
       return true;
     },
-    stash: async (route) => {
+    tabKey: async (route, _tty, key) => {
+      if (key !== "stash") return false;
       if (init.stash === false) return false;
       typed.push(`${route}:<stash>`);
       if (state.tab) state.tab = { ...state.tab, screen: EMPTY };
@@ -266,7 +268,8 @@ describe("deliver: the phone's message goes in at once", () => {
   test("iTerm2: a suggestion Ctrl+S leaves is typed over after the stash key, with no break", async () => {
     const s = setup(ITERM);
     const t = fakeTerminals({ tab: { front: true, screen: claudeScreen("❯ commit this") } });
-    t.ops.stash = async (route) => {
+    t.ops.tabKey = async (route, _tty, key) => {
+      if (key !== "stash") return false;
       t.typed.push(`${route}:<stash>`);
       return true;
     };
@@ -326,7 +329,8 @@ describe("deliver: the phone's message goes in at once", () => {
     });
     const screen = DRAFT.replace("⏺ Done. The tests pass.", "⏺ the draft stashed earlier is back");
     const t = fakeTerminals({ tmuxScreen: screen });
-    t.ops.stash = async (route) => {
+    t.ops.tabKey = async (route, _tty, key) => {
+      if (key !== "stash") return false;
       t.typed.push(`${route}:<stash>`);
       return true;
     };
