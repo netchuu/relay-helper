@@ -453,7 +453,7 @@ describe("a photo's path reported as its own prompt", () => {
     const turn = (await t.turns()).find((x) => x.prompt === photo);
     expect(turn?.summary).toBe("a red square");
     expect(turn?.steps?.map((x) => x.kind)).toEqual(["read"]);
-    expect(turn?.stats?.durationMs).toBeGreaterThanOrEqual(400);
+    expect(turn?.stats?.durationMs).toBeGreaterThanOrEqual(20);
   });
 
   test("one Stop answers text and path together: a later tool hook starts no turn for the photo", async () => {

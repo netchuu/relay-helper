@@ -723,8 +723,6 @@ export class HookHandler {
           }
           // Text typed since the last tool hook is a draft; the suggestion is drawn only once the turn is over.
           await this.d.suggestions?.beforeStop(sessionId);
-          // The transcript is flushed asynchronously; give it a moment before reading stats.
-          await Bun.sleep(400);
           await this.messages.outputsRead(sessionId);
           // This Stop already answers the path when the transcript has it before the answer: no second Stop comes for it.
           if (answersPath && skipped && transcript) {

@@ -20,8 +20,13 @@ const dim = (s: string) => `\u001b[2m${s}\u001b[22m`;
 const screen = (...prompt: string[]) =>
   ["⏺ Done. The tests pass.", "", RULE, ...prompt, RULE, "  ⏵⏵ bypass permissions on"].join("\n");
 
+const watchers: SuggestionWatcher[] = [];
 afterEach(() => {
-  for (const id of ["s1", "s2"]) new SuggestionWatcher({ registry: nobody }).clear(id);
+  for (const id of ["s1", "s2"]) {
+    new SuggestionWatcher({ registry: nobody }).clear(id);
+    for (const w of watchers) w.clear(id);
+  }
+  watchers.length = 0;
 });
 const nobody = { get: () => null, list: () => [], publish() {} };
 
@@ -136,6 +141,7 @@ function setup(screens: (string | null)[]) {
       return text === null ? undefined : promptSuggestionRead(text);
     },
   });
+  watchers.push(suggestions);
   const hooks = new HookHandler({
     db,
     events,
@@ -249,8 +255,8 @@ test("one empty look in the middle of a redraw doesn't clear the suggestion, two
   await t.hook("UserPromptSubmit");
   await t.hook("Stop");
   await waitFor(() => t.reads.length >= 12);
+  await waitFor(() => t.last()?.suggestion === "run the tests");
   expect(suggestionOf("s1")).toBe("run the tests");
-  expect(t.last()?.suggestion).toBe("run the tests");
 });
 
 test("after ten minutes the watch slows down but keeps the suggestion while the Mac shows it", async () => {
@@ -261,6 +267,6 @@ test("after ten minutes the watch slows down but keeps the suggestion while the 
   expect(t.waits.slice(0, 5)).toEqual([600, 900, 1500, 2500, 4000]);
   expect(t.waits).toContain(3_000);
   expect(t.waits.at(-1)).toBe(30_000);
-  expect(t.last()?.suggestion).toBe("run the tests");
+  await waitFor(() => t.last()?.suggestion === "run the tests");
   expect(suggestionOf("s1")).toBe("run the tests");
 });

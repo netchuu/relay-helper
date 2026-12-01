@@ -88,7 +88,7 @@ function daemon(db = openDb(":memory:")) {
 
 test("after a restart, the open turn's messages and actions show, an earlier turn's do not", async () => {
   const before = daemon();
-  await before.hook("UserPromptSubmit", { prompt: "go" });
+  await before.hook("UserPromptSubmit", { prompt: "go", transcript_path: transcript });
   const start = Date.now();
   appendFileSync(transcript, text("old", "From an earlier turn.", start - 60_000));
   appendFileSync(transcript, text("m1", "Before the restart.", start + 10));

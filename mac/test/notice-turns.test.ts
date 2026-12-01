@@ -472,6 +472,7 @@ describe("session.turns, a page at a time", () => {
     await t.hook("SessionStart");
     for (let i = 1; i <= 5; i++) {
       await t.hook("UserPromptSubmit", { prompt: `step ${i}`, transcript_path: "/nonexistent.jsonl" });
+      await Bun.sleep(3);
       await t.hook("Stop", { last_assistant_message: `answer ${i}`, transcript_path: "/nonexistent.jsonl" });
       await Bun.sleep(3);
     }
@@ -493,6 +494,7 @@ describe("session.turns, a page at a time", () => {
     await t.hook("UserPromptSubmit", { prompt: "first, cut short", transcript_path: "/nonexistent.jsonl" });
     await Bun.sleep(3);
     await t.hook("UserPromptSubmit", { prompt: "second", transcript_path: "/nonexistent.jsonl" });
+    await Bun.sleep(3);
     await t.hook("Stop", { last_assistant_message: "answer", transcript_path: "/nonexistent.jsonl" });
     const newest = await t.call<Turn[]>("session.turns", { sessionId: "s1", limit: 1 });
     expect(newest.map((x) => x.prompt)).toEqual(["second"]);

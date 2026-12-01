@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Turn, TurnStats, TurnStep } from "../../../protocol/index.ts";
 import { textOf } from "./agents.ts";
 import type { DB } from "./db.ts";
@@ -15,11 +15,11 @@ import { isContextFullError } from "./usage.ts";
 /** Past turns read (redacted, read-only) from Claude Code's transcript, for sessions Relay didn't record. */
 
 // Read per call: Bun's homedir() ignores a HOME set after start, which tests rely on.
-const projectsDir = () => join(process.env.HOME || homedir(), ".claude", "projects");
+const projectsDir = () =>
+  join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME || homedir(), ".claude"), "projects");
 /** Large transcripts are read from the end: the recent turns are what the phone shows. */
 const TAIL_BYTES = 6 * 1024 * 1024;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const TRANSCRIPT_TURN_PREFIX = "tx:";
 
@@ -34,29 +34,17 @@ export function chatFolders(cwd: string): string[] {
   return [...names].map((n) => join(projectsDir(), n));
 }
 
-/** Where Claude Code keeps this session's transcript; null unless it is a file under ~/.claude/projects. */
-export function transcriptPathFor(session: {
-  id: string;
-  cwd: string;
-  transcript: string | null;
-}): string | null {
-  const candidates = [session.transcript];
-  if (SESSION_ID.test(session.id)) {
-    candidates.push(join(projectsDir(), session.cwd.replace(/[^A-Za-z0-9-]/g, "-"), `${session.id}.jsonl`));
-  }
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    try {
-      const real = realpathSync(candidate);
-      if (
-        real.startsWith(`${realpathSync(projectsDir())}/`) &&
-        real.endsWith(".jsonl") &&
-        statSync(real).isFile()
-      )
-        return real;
-    } catch {
-      // Missing: try the next one.
-    }
+/** The session's transcript as the hook gave it: a .jsonl file in a `projects/<folder>/` directory, wherever the config directory is. */
+export function transcriptPathFor(session: { transcript: string | null }): string | null {
+  if (!session.transcript) return null;
+  try {
+    const projects = dirname(dirname(session.transcript));
+    if (basename(projects) !== "projects") return null;
+    const real = realpathSync(session.transcript);
+    if (real.startsWith(`${realpathSync(projects)}/`) && real.endsWith(".jsonl") && statSync(real).isFile())
+      return real;
+  } catch {
+    // Missing: no transcript.
   }
   return null;
 }
