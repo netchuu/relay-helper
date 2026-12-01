@@ -199,7 +199,7 @@ describe("session.send while locked", () => {
     lockedReading(true);
     const s = setup();
     const box = await inbox();
-    s.db.query("UPDATE sessions SET socket_path = ? WHERE id = 's1'").run(box.path);
+    s.registry.touch("s1", { env: { socket: box.path } });
     const res = await rpcFor(s)("session.send", { sessionId: "s1", text: "hi from the phone" }, "phone");
     expect(res).toEqual({ result: { via: "socket" } });
     expect(s.queue.list()).toEqual([]);
@@ -212,7 +212,7 @@ describe("session.send while locked", () => {
     lockedReading(false);
     const s = setup();
     const box = await inbox();
-    s.db.query("UPDATE sessions SET socket_path = ? WHERE id = 's1'").run(box.path);
+    s.registry.touch("s1", { env: { socket: box.path } });
     s.queue.add("s2", "for the other session", 1);
     const res = await rpcFor(s)("session.send", { sessionId: "s1", text: "now" }, "phone");
     expect(res).toEqual({ result: { via: "socket" } });
@@ -224,7 +224,7 @@ describe("session.send while locked", () => {
     lockedReading(null);
     const s = setup();
     const box = await inbox();
-    s.db.query("UPDATE sessions SET socket_path = ? WHERE id = 's1'").run(box.path);
+    s.registry.touch("s1", { env: { socket: box.path } });
     const res = await rpcFor(s)("session.send", { sessionId: "s1", text: "x" }, "phone");
     expect(res).toEqual({ result: { via: "socket" } });
     box.server.close();

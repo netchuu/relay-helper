@@ -23,7 +23,12 @@ import { PROMPT } from "./support/terminals.ts";
 
 const CLI = join(import.meta.dir, "../src/cli.ts");
 const STUB = join(import.meta.dir, "support/stub-claude.ts");
-const HOST: HookEnv = { pty: "/tmp/relay-x/pty/h-abc12345.sock", ptyToken: "tok", claudePid: 4242 };
+const HOST: HookEnv = {
+  pty: "/tmp/relay-x/pty/h-abc12345.sock",
+  ptyToken: "tok",
+  hostId: "abc12345",
+  claudePid: 4242,
+};
 const ITERM: HookEnv = { termProgram: "iTerm.app", claudePid: 5151 };
 const dirs: string[] = [];
 const pids: number[] = [];

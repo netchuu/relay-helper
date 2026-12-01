@@ -211,7 +211,7 @@ async function startInTerminal(
   const { created } = opts.registry.touch(sessionId, {
     cwd,
     kind: "interactive",
-    env: { pty: pane.socket, ptyToken: pane.token, claudePid: pane.pid },
+    env: { pty: pane.socket, ptyToken: pane.token, hostId: pane.id, claudePid: pane.pid },
   });
   if (parked) {
     opts.registry.park(sessionId);

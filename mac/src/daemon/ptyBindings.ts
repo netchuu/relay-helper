@@ -58,7 +58,7 @@ export class PtyBindings {
     private readonly now: () => number = Date.now,
   ) {}
 
-  register(input: { socket: string; token: string; pid: number; argv?: string[] }): void {
+  register(input: { socket: string; token: string; pid: number; argv?: string[]; target?: string }): void {
     const old = this.bindings.get(input.socket);
     if (old && old.pid === input.pid && old.token === input.token) {
       this.lookup(old);
@@ -71,7 +71,7 @@ export class PtyBindings {
       pid: input.pid,
       start: old?.pid === input.pid ? old.start : startTimeOf(input.pid),
       argv: input.argv ?? [],
-      target: null,
+      target: input.target ?? null,
       lastLookup: 0,
     };
     this.bindings.set(input.socket, b);
@@ -153,7 +153,7 @@ export class PtyBindings {
 
   private bindAll(b: PtyBinding): void {
     const arg = attachTarget(b.argv);
-    const ids = new Set<string>(arg ? [arg] : []);
+    const ids = new Set<string>(b.target ? [b.target] : arg ? [arg] : []);
     for (const s of this.registry.list()) if (s.pid === b.pid) ids.add(s.id);
     for (const id of ids) this.rebind(id);
   }

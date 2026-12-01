@@ -96,7 +96,9 @@ export class PresenceMonitor {
 export function liveTmuxSockets(db: DB): string[] {
   return db
     .query<{ tmux_socket: string }, []>(
-      "SELECT DISTINCT tmux_socket FROM sessions WHERE status != 'ended' AND tmux_socket IS NOT NULL",
+      `SELECT DISTINCT json_extract(c.address, '$.tmuxSocket') AS tmux_socket FROM sessions s
+       JOIN session_channels c ON c.session_id = s.id
+       WHERE s.status != 'ended' AND json_extract(c.address, '$.tmuxSocket') IS NOT NULL`,
     )
     .all()
     .map((r) => r.tmux_socket);

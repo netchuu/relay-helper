@@ -19,11 +19,14 @@ for (const [k, v] of Object.entries(process.env)) {
 const SOCK = join(HOME, "hook.sock");
 let daemon: ReturnType<typeof Bun.spawn> | null = null;
 
+/** What Claude Code's process has in its environment: every hook it runs sees it again. */
+const claudeEnv: Record<string, string> = {};
+
 async function runHook(payload: object, extraEnv: Record<string, string> = {}) {
   const proc = Bun.spawn(["bun", join(REPO, "mac/src/hook/client.ts")], {
     stdin: new Blob([JSON.stringify(payload)]),
     stdout: "pipe",
-    env: { ...env, ...extraEnv },
+    env: { ...env, ...claudeEnv, ...extraEnv },
   });
   const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   return { stdout, code };
@@ -93,11 +96,12 @@ describe("relay end to end", () => {
   test("SessionStart registers the session with its inbox socket", async () => {
     inbox = createServer((c) => c.on("data", (d) => received.push(d.toString())));
     await new Promise<void>((r) => inbox.listen(inboxPath, r));
-    await runHook(base("SessionStart"), {
+    Object.assign(claudeEnv, {
       CLAUDE_CODE_MESSAGING_SOCKET: inboxPath,
       CLAUDE_CODE_MESSAGING_TOKEN: "tok-123",
       TERM_PROGRAM: "iTerm.app",
     });
+    await runHook(base("SessionStart"));
     const sessions = await admin<Session[]>("sessions.list");
     const s = sessions.find((x) => x.id === "sess-1");
     expect(s?.canReceive).toBe(true);

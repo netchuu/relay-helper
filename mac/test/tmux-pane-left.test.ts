@@ -39,10 +39,18 @@ function fakeOps(init: { tmuxScreen: string; paneTty: string; ttys: Record<numbe
   return { ops: ops as unknown as TypeOps, typed };
 }
 
+/** A record from before routes were recomputed: it still names the pane while the process runs in an iTerm tab. */
+function staleTmuxRecord(registry: Registry) {
+  registry.touch("s", { cwd: "/p", env: { claudePid: 5151 } });
+  (registry as unknown as { db: ReturnType<typeof openDb> }).db.run(
+    "UPDATE session_channels SET address = json_set(address, '$.terminal', 'iTerm.app') WHERE session_id = 's'",
+  );
+}
+
 const opts = { idleSeconds: 600, userTypingNow: false, preferTyping: true };
 
 describe("a session that left its tmux pane", () => {
-  test("touch outside tmux forgets the pane; touch without env keeps it", () => {
+  test("touch outside tmux forgets the pane; a touch that reports no terminal keeps it", () => {
     const registry = registryWith();
     registry.touch("s", { cwd: "/p", env: TMUX_ENV });
     expect(registry.get("s")).toMatchObject({ pid: 4242, tmuxPane: "%3" });
@@ -67,7 +75,7 @@ describe("a session that left its tmux pane", () => {
     const registry = registryWith();
     registry.touch("s", { cwd: "/p", env: TMUX_ENV });
     // the record still names the pane (e.g. from before this fix), but the process is elsewhere
-    registry.touch("s", { cwd: "/p", env: { claudePid: 5151, termProgram: "iTerm.app" } });
+    staleTmuxRecord(registry);
     expect(registry.get("s")?.tmuxPane).toBe("%3");
     const t = fakeOps({ tmuxScreen: SHELL_SCREEN, paneTty: "/dev/ttys003", ttys: { 5151: "/dev/ttys009" } });
     const res = await deliver(registry.get("s") as SessionRecord, "hi", opts, t.ops);
@@ -90,7 +98,7 @@ describe("a session that left its tmux pane", () => {
   test("Esc goes to a pane only when Claude Code is in front in that pane", async () => {
     const registry = registryWith();
     registry.touch("s", { cwd: "/p", env: TMUX_ENV });
-    registry.touch("s", { cwd: "/p", env: { claudePid: 5151, termProgram: "iTerm.app" } });
+    staleTmuxRecord(registry);
     const sent: string[] = [];
     const keys = (paneTty: string): KeyOps => ({
       pty: async () => ({ ok: false, reason: "not_foreground" }),

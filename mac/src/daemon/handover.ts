@@ -1,5 +1,4 @@
 import { log } from "../log.ts";
-import { hostIdOf } from "../shell/ptyHost.ts";
 import type { HookEnv, Registry } from "./registry.ts";
 import type { TerminalLauncher } from "./terminalHost.ts";
 
@@ -49,15 +48,14 @@ export class Handover {
     if (session && ownPid !== null) {
       // Without a pid on the hook there is no telling the helper's copy from another one: leave it running.
       if (typeof env.claudePid !== "number" || env.claudePid === ownPid) return;
-      return this.track(sessionId, this.moveHeadless(sessionId, session.status, ownPid));
+      return this.track(sessionId, this.moveHeadless(sessionId, session.status, ownPid, env));
     }
-    const socket = session?.ptySocket;
-    if (!session || !socket || !session.ptyToken || (env.pty ?? null) === socket) return;
-    const id = hostIdOf(socket);
-    if (id === null) return;
+    const address = session?.channel?.address;
+    const socket = address?.ptySocket;
+    if (!session || !address?.hostId || !socket || !address.ptyToken || (env.pty ?? null) === socket) return;
     await this.track(
       sessionId,
-      this.move(sessionId, session.status, id, socket, session.ptyToken, session.pid ?? 0),
+      this.move(sessionId, session.status, env, address.hostId, socket, address.ptyToken, session.pid ?? 0),
     );
   }
 
@@ -70,7 +68,7 @@ export class Handover {
     }
   }
 
-  private async moveHeadless(sessionId: string, status: string, pid: number): Promise<void> {
+  private async moveHeadless(sessionId: string, status: string, pid: number, env: HookEnv): Promise<void> {
     log.info("chat continued in the person's terminal", { sessionId });
     this.left.set(sessionId, { pid });
     this.d.headless?.holdStatus(sessionId);
@@ -82,7 +80,7 @@ export class Handover {
         log.warn("handover: stop", { err: String(err) });
       }
     }
-    this.d.registry.markMoved(sessionId);
+    this.d.registry.resolveChannel(sessionId, env, true);
     this.d.headless?.release(sessionId);
     this.settleStatus(sessionId, turnBefore);
   }
@@ -90,6 +88,7 @@ export class Handover {
   private async move(
     sessionId: string,
     status: string,
+    env: HookEnv,
     id: string,
     socket: string,
     token: string,
@@ -106,7 +105,7 @@ export class Handover {
         log.warn("handover: stop", { err: String(err) });
       }
     }
-    this.d.registry.markMoved(sessionId);
+    this.d.registry.resolveChannel(sessionId, env);
     await this.d.terminal
       .close({ id, socket, token, pid })
       .catch((err) => log.warn("handover: close", { err: String(err) }));

@@ -15,6 +15,7 @@ import { textOf } from "./agents.ts";
 import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from "./attachments.ts";
 import { BackgroundTracker, notifiedTaskId } from "./background.ts";
 import type { Broker, HookReply } from "./broker.ts";
+import { terminalKey } from "./channel.ts";
 import { type BashEvent, type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
 import { agentStopField, type DB } from "./db.ts";
 import { type ElicitationInput, elicitationQuestion, type PermissionRequestInput } from "./decisions.ts";
@@ -312,14 +313,7 @@ const LINK_WINDOW_MS = 10_000;
 interface EndedForLink {
   at: number;
   pid: number;
-  pty: string | null;
-  tmux: string | null;
 }
-
-const terminalOf = (env: HookEnv) => ({
-  pty: env.pty ?? null,
-  tmux: env.tmux && env.tmuxPane ? `${env.tmux.split(",")[0]}|${env.tmuxPane}` : null,
-});
 
 export class HookHandler {
   private readonly steps: StepTracker;
@@ -877,20 +871,20 @@ export class HookHandler {
     if (!env.claudePid) return;
     const now = Date.now();
     for (const [k, v] of this.endedForLink) if (now - v.at > LINK_WINDOW_MS) this.endedForLink.delete(k);
-    this.endedForLink.set(id, { at: now, pid: env.claudePid, ...terminalOf(env) });
+    this.endedForLink.set(id, { at: now, pid: env.claudePid });
   }
 
   /** The new chat of a /clear or /resume joins the one that just ended in the same process and terminal. */
   private linkSuccessor(id: string, source: string | undefined, env: HookEnv): void {
     if ((source !== "clear" && source !== "resume") || !env.claudePid) return;
     const now = Date.now();
-    const here = terminalOf(env);
+    const here = terminalKey(this.d.registry.channel(id)?.address);
     const match = [...this.endedForLink].filter(
       ([oldId, v]) =>
         oldId !== id &&
         now - v.at <= LINK_WINDOW_MS &&
         v.pid === env.claudePid &&
-        (v.pty || here.pty ? v.pty === here.pty : v.tmux === here.tmux),
+        terminalKey(this.d.registry.channel(oldId)?.address) === here,
     );
     const only = match.length === 1 ? match[0] : undefined;
     if (!only) return;

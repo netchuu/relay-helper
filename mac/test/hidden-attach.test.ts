@@ -129,7 +129,7 @@ describe("a hidden attach for a daemon session with no viewer", () => {
     expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
     await until(() => read().includes("key o"));
     const log = read();
-    expect(log).toContain("attach 7c5dcf5d");
+    expect(log).toContain(`attach ${ROW.id}`);
     expect(log).toContain("key h");
     expect(session().ptySocket).not.toBeNull();
   });

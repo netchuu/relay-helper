@@ -112,10 +112,16 @@ test("local typing after the window doesn't count", async () => {
 test("poll passes the tmux sockets of live sessions only", async () => {
   const { db, monitor } = make("auto");
   const insert = (id: string, status: string, sock: string | null) =>
-    db.run(
-      "INSERT INTO sessions (id, project, cwd, status, tmux_socket, started_at, updated_at) VALUES (?, 'p', '/p', ?, ?, 0, 0)",
-      [id, status, sock],
-    );
+    db.transaction(() => {
+      db.run(
+        "INSERT INTO sessions (id, project, cwd, status, started_at, updated_at) VALUES (?, 'p', '/p', ?, 0, 0)",
+        [id, status],
+      );
+      db.run(
+        "INSERT INTO session_channels (session_id, kind, address, resolved_at) VALUES (?, 'tmux', ?, 0)",
+        [id, JSON.stringify({ tmuxPane: "%1", tmuxSocket: sock })],
+      );
+    })();
   try {
     insert("a", "idle", "/tmp/s1");
     insert("b", "idle", "/tmp/s1");

@@ -47,11 +47,14 @@ async function admin<T>(method: string, params: object = {}): Promise<T> {
   return body.result as T;
 }
 
+/** What Claude Code's process has in its environment: every hook it runs sees it again. */
+const claudeEnv: Record<string, string> = {};
+
 async function runHook(payload: object, extraEnv: Record<string, string> = {}) {
   const proc = Bun.spawn(["bun", join(REPO, "mac/src/hook/client.ts")], {
     stdin: new Blob([JSON.stringify(payload)]),
     stdout: "pipe",
-    env: { ...env, ...extraEnv },
+    env: { ...env, ...claudeEnv, ...extraEnv },
   });
   await proc.exited;
 }
@@ -115,10 +118,11 @@ beforeAll(async () => {
     stderr: "inherit",
   });
   await waitFor(() => fetch("http://relay/health", { unix: SOCK }).then((r) => r.ok));
-  await runHook(base("SessionStart"), {
+  Object.assign(claudeEnv, {
     CLAUDE_CODE_MESSAGING_SOCKET: INBOX,
     CLAUDE_CODE_MESSAGING_TOKEN: "tok-att",
   });
+  await runHook(base("SessionStart"));
 }, 30_000);
 
 afterAll(() => {

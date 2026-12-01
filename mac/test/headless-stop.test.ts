@@ -122,8 +122,9 @@ beforeEach(() => {
 
 function ended(socketPath: string | null) {
   db.query(
-    "INSERT INTO sessions (id, cwd, project, status, pid, socket_path, started_at, updated_at, ended_at) VALUES (?, ?, 'proj', 'ended', NULL, ?, 1000, 2000, 2000)",
-  ).run(ID, work, socketPath);
+    "INSERT INTO sessions (id, cwd, project, status, pid, started_at, updated_at, ended_at) VALUES (?, ?, 'proj', 'ended', NULL, 1000, 2000, 2000)",
+  ).run(ID, work);
+  if (socketPath) registry.resolveChannel(ID, { socket: socketPath, token: "tok" });
 }
 
 async function resumed(socketPath: string | null) {
@@ -146,6 +147,7 @@ test("Stop tells the owned process to interrupt, and the session is no longer wo
 
 test("Stop never posts to the closed terminal's inbox socket", async () => {
   await resumed(join(root, "closed-terminal.sock"));
+  expect(registry.get(ID)?.socketPath).toBe(join(root, "closed-terminal.sock"));
   const res = (await call("session.interrupt", { sessionId: ID })) as { error?: unknown };
   expect(res.error).toBeUndefined();
   expect(inboxCalls).toEqual([]);

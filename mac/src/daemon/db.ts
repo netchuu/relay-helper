@@ -1,8 +1,54 @@
 import { Database } from "bun:sqlite";
 import type { TurnAgentStop } from "../../../protocol/index.ts";
+import { hostIdOf } from "../shell/ptyHost.ts";
+import { type ChannelAddress, kindOf } from "./channel.ts";
+
+/** Turns the old route columns into channel records; a terminal in Relay's own host shape keeps its host id. */
+function migrateChannels(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS session_channels (
+    session_id  TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    address     TEXT NOT NULL,
+    resolved_at INTEGER NOT NULL,
+    moved_at    INTEGER
+  );`);
+  const rows = db
+    .query(
+      `SELECT s.id, s.terminal, s.tmux_pane, s.tmux_socket, s.socket_path, s.socket_token, s.pty_socket, s.pty_token,
+              s.updated_at, p.wezterm_pane, p.wezterm_socket, p.kitty_listen_on, p.kitty_window_id, m.moved_at
+       FROM sessions s LEFT JOIN session_panes p ON p.session_id = s.id LEFT JOIN moved_sessions m ON m.session_id = s.id`,
+    )
+    .all() as Record<string, string | number | null>[];
+  const put = db.query(
+    "INSERT OR IGNORE INTO session_channels (session_id, kind, address, resolved_at, moved_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  for (const r of rows) {
+    const address: ChannelAddress = {
+      terminal: (r.terminal as string) ?? null,
+      socket: (r.socket_path as string) ?? null,
+      token: (r.socket_token as string) ?? null,
+      tmuxPane: (r.tmux_pane as string) ?? null,
+      tmuxSocket: (r.tmux_socket as string) ?? null,
+      ptySocket: (r.pty_socket as string) ?? null,
+      ptyToken: (r.pty_token as string) ?? null,
+      hostId: r.pty_socket ? hostIdOf(r.pty_socket as string) : null,
+      weztermPane: (r.wezterm_pane as string) ?? null,
+      weztermSocket: (r.wezterm_socket as string) ?? null,
+      kittyListenOn: (r.kitty_listen_on as string) ?? null,
+      kittyWindowId: (r.kitty_window_id as string) ?? null,
+    };
+    put.run(
+      r.id as string,
+      kindOf(address),
+      JSON.stringify(address),
+      r.updated_at as number,
+      (r.moved_at as number) ?? null,
+    );
+  }
+}
 
 /** Ordered migrations: never edit a shipped one, append (`PRAGMA user_version` counts those applied). */
-const MIGRATIONS: string[] = [
+const MIGRATIONS: (string | ((db: Database) => void))[] = [
   `
   CREATE TABLE sessions (
     id            TEXT PRIMARY KEY,
@@ -216,6 +262,9 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS turn_prompt_ids (turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt_id TEXT NOT NULL, UNIQUE (session_id, prompt_id));`,
   // 31: each session's change counter (`rev`), kept so it keeps rising across restarts. A table of its own, so it also runs on a database moved back to an older version.
   `CREATE TABLE IF NOT EXISTS session_revs (session_id TEXT PRIMARY KEY, rev INTEGER NOT NULL);`,
+  // 32: one channel record per session (channel.ts) in place of the route columns of `sessions`, `session_panes` and
+  // `moved_sessions`, which stay for a database moved back to an older version.
+  migrateChannels,
 ];
 
 /** The schema version a fully migrated database has. Tests compare with this, not a number. */
@@ -236,10 +285,11 @@ export function openDb(path: string): DB {
 function migrate(db: DB): void {
   const row = db.query("PRAGMA user_version").get() as { user_version: number };
   for (let v = row.user_version; v < MIGRATIONS.length; v++) {
-    const sql = MIGRATIONS[v];
-    if (sql === undefined) break;
+    const step = MIGRATIONS[v];
+    if (step === undefined) break;
     db.transaction(() => {
-      db.exec(sql);
+      if (typeof step === "string") db.exec(step);
+      else step(db);
       db.exec(`PRAGMA user_version = ${v + 1}`);
     })();
   }

@@ -304,7 +304,13 @@ export class HiddenAttach {
       }
       term.close();
     });
-    this.o.ptys.register({ socket, token, pid: proc.pid, argv: [claude, "attach", sessionId] });
+    this.o.ptys.register({
+      socket,
+      token,
+      pid: proc.pid,
+      argv: [claude, "attach", target],
+      target: sessionId,
+    });
     // Start-up hooks keep drawing before the prompt: a message typed earlier finds a screen with no prompt.
     for (
       const began = Date.now();

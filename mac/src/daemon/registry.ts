@@ -15,6 +15,15 @@ import { isIdeSessionSync } from "../integrations/ideExtension.ts";
 import { errMessage, log } from "../log.ts";
 import { processState, type SavedProcess, startTimeOf } from "../platform/processIdentity.ts";
 import { backgroundOf } from "./background.ts";
+import {
+  addressOf,
+  type ChannelAddress,
+  type ChannelKind,
+  type ChannelRecord,
+  EMPTY_ADDRESS,
+  kindOf,
+  reportsRoute,
+} from "./channel.ts";
 import type { DB } from "./db.ts";
 import { atMacOfSession } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
@@ -48,22 +57,14 @@ interface SessionRow {
   title: string | null;
   pid: number | null;
   pid_start: number | null;
-  terminal: string | null;
-  tmux_pane: string | null;
-  tmux_socket: string | null;
-  socket_path: string | null;
-  socket_token: string | null;
-  pty_socket: string | null;
-  pty_token: string | null;
+  ch_kind: string | null;
+  ch_address: string | null;
+  ch_resolved_at: number | null;
   moved_at: number | null;
   idle_stopped_at: number | null;
   end_reason: string | null;
   replaced_by: string | null;
   replaces: string | null;
-  wezterm_pane: string | null;
-  wezterm_socket: string | null;
-  kitty_listen_on: string | null;
-  kitty_window_id: string | null;
   transcript: string | null;
   started_at: number;
   updated_at: number;
@@ -87,6 +88,20 @@ export function endReasonOf(reason: string | undefined): EndReason {
   }
 }
 
+function channelOfRow(r: SessionRow): ChannelRecord | null {
+  if (!r.ch_kind || !r.ch_address) return null;
+  try {
+    return {
+      kind: r.ch_kind as ChannelKind,
+      address: { ...EMPTY_ADDRESS, ...JSON.parse(r.ch_address) },
+      resolvedAt: r.ch_resolved_at ?? 0,
+      movedAt: r.moved_at ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface SessionRecord extends Session {
   pid: number | null;
   /** When `pid` started (ms); null for a session saved before that was recorded. */
@@ -106,6 +121,8 @@ export interface SessionRecord extends Session {
   kittyListenOn: string | null;
   kittyWindowId: string | null;
   transcript: string | null;
+  /** The route the helper last resolved; absent for a session nothing has reported a terminal for. */
+  channel?: ChannelRecord;
 }
 
 /** What the hook client reports about the Claude Code process it runs under. */
@@ -123,6 +140,8 @@ export interface HookEnv {
   weztermSocket?: string | null;
   kittyListenOn?: string | null;
   kittyWindowId?: string | null;
+  /** The id of the host terminal Relay started, when `pty` is that terminal's. */
+  hostId?: string | null;
 }
 
 /**
@@ -149,14 +168,16 @@ export function defaultSocketPath(pid: number | null): string | null {
   return null;
 }
 
-/** A session with the pane its terminal reported (the columns are NULL for a session without one). */
-const SELECT_SESSIONS = `SELECT s.*, ps.pid_start, p.wezterm_pane, p.wezterm_socket, p.kitty_listen_on, p.kitty_window_id, m.moved_at, i.stopped_at AS idle_stopped_at, er.reason AS end_reason, sl.replaced_by, sl.replaces
-  FROM sessions s LEFT JOIN session_panes p ON p.session_id = s.id LEFT JOIN session_pid_starts ps ON ps.session_id = s.id LEFT JOIN moved_sessions m ON m.session_id = s.id LEFT JOIN idle_stopped_sessions i ON i.session_id = s.id LEFT JOIN session_end_reasons er ON er.session_id = s.id LEFT JOIN session_links sl ON sl.session_id = s.id`;
+/** A session with its channel record (the columns are NULL for a session that has none). */
+const SELECT_SESSIONS = `SELECT s.*, ps.pid_start, c.kind AS ch_kind, c.address AS ch_address, c.resolved_at AS ch_resolved_at, c.moved_at, i.stopped_at AS idle_stopped_at, er.reason AS end_reason, sl.replaced_by, sl.replaces
+  FROM sessions s LEFT JOIN session_channels c ON c.session_id = s.id LEFT JOIN session_pid_starts ps ON ps.session_id = s.id LEFT JOIN idle_stopped_sessions i ON i.session_id = s.id LEFT JOIN session_end_reasons er ON er.session_id = s.id LEFT JOIN session_links sl ON sl.session_id = s.id`;
 
 const cleanNullable = <T extends string | null>(s: T): T => (s == null ? s : (cleanName(s) as T));
 
 function toRecord(r: SessionRow): SessionRecord {
-  const socketPath = r.socket_path ?? defaultSocketPath(r.pid);
+  const channel = channelOfRow(r);
+  const a = channel?.address ?? EMPTY_ADDRESS;
+  const socketPath = a.socket ?? defaultSocketPath(r.pid);
   return {
     id: r.id,
     // A phone's name wins everywhere; Claude Code's stays as originalName.
@@ -169,20 +190,20 @@ function toRecord(r: SessionRow): SessionRecord {
     kind: (["interactive", "background"].includes(r.kind) ? r.kind : "unknown") as SessionKind,
     status: r.status as SessionStatus,
     title: cleanNullable(r.title),
-    terminal: r.terminal,
+    terminal: a.terminal,
     ...(r.idle_stopped_at != null && r.status !== "ended" ? { idleStopped: true as const } : {}),
     canReceive:
       r.status !== "ended" &&
       (r.idle_stopped_at != null ||
         Boolean(
           socketPath ||
-            r.pty_socket ||
-            (r.tmux_pane && r.tmux_socket) ||
+            a.ptySocket ||
+            (a.tmuxPane && a.tmuxSocket) ||
             paneTargetOf({
-              weztermPane: r.wezterm_pane,
-              weztermSocket: r.wezterm_socket,
-              kittyListenOn: r.kitty_listen_on,
-              kittyWindowId: r.kitty_window_id,
+              weztermPane: a.weztermPane,
+              weztermSocket: a.weztermSocket,
+              kittyListenOn: a.kittyListenOn,
+              kittyWindowId: a.kittyWindowId,
             }),
         )),
     startedAt: r.started_at,
@@ -190,17 +211,18 @@ function toRecord(r: SessionRow): SessionRecord {
     lastSummary: r.last_summary,
     pid: r.pid,
     pidStart: r.pid_start ?? null,
-    tmuxPane: r.tmux_pane,
-    tmuxSocket: r.tmux_socket,
+    tmuxPane: a.tmuxPane,
+    tmuxSocket: a.tmuxSocket,
     socketPath,
-    socketToken: r.socket_token,
-    ptySocket: r.pty_socket ?? null,
-    ptyToken: r.pty_token ?? null,
+    socketToken: a.token,
+    ptySocket: a.ptySocket,
+    ptyToken: a.ptyToken,
     movedAt: r.moved_at ?? null,
-    weztermPane: r.wezterm_pane ?? null,
-    weztermSocket: r.wezterm_socket ?? null,
-    kittyListenOn: r.kitty_listen_on ?? null,
-    kittyWindowId: r.kitty_window_id ?? null,
+    weztermPane: a.weztermPane,
+    weztermSocket: a.weztermSocket,
+    kittyListenOn: a.kittyListenOn,
+    kittyWindowId: a.kittyWindowId,
+    ...(channel ? { channel } : {}),
     transcript: r.transcript,
     ...(r.status === "ended" ? { endReason: r.end_reason ?? "other" } : {}),
     ...(r.status === "ended" && r.replaced_by ? { replacedBy: r.replaced_by } : {}),
@@ -236,6 +258,9 @@ export function publicSession(s: SessionRecord): Session {
     // An ended session runs nothing (its list is cleared right after this upsert goes out).
     ...(s.status === "ended" ? {} : backgroundField(s.id)),
     ...replyRouteOf(s),
+    ...(s.channel && s.channel.kind !== "none" && s.status !== "ended"
+      ? { channel: { kind: s.channel.kind } }
+      : {}),
     ...commandsRunField(s),
     ...(s.status === "ended" ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
     ...(s.runsInHelper && s.status !== "ended" ? { runsInHelper: true as const } : {}),
@@ -429,14 +454,12 @@ export class Registry {
     let env = fields.env ?? {};
     // A list of Claude Code's processes taken before the stop still names the stopped one: it is not the chat's now.
     if (env.claudePid && this.stoppedPids.get(id)?.has(env.claudePid)) env = { ...env, claudePid: undefined };
-    const tmuxSocket = env.tmux ? (env.tmux.split(",")[0] ?? null) : null;
     if (!existing) {
       const cwd = fields.cwd ?? process.env.HOME ?? "/";
       this.db
         .query(
-          `INSERT INTO sessions (id, name, cwd, project, kind, status, pid, terminal, tmux_pane, tmux_socket,
-             socket_path, socket_token, pty_socket, pty_token, transcript, started_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO sessions (id, name, cwd, project, kind, status, pid, transcript, started_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -446,24 +469,15 @@ export class Registry {
           fields.kind ??
             (env.entrypoint === "sdk-ts" || env.entrypoint === "sdk-py" ? "background" : "unknown"),
           env.claudePid ?? null,
-          env.termProgram ?? null,
-          env.tmuxPane ?? null,
-          tmuxSocket,
-          env.socket ?? null,
-          env.token ?? null,
-          env.pty ?? null,
-          env.ptyToken ?? null,
           fields.transcript ?? null,
           now,
           now,
         );
       this.savePidStart(id, env.claudePid ?? null);
-      this.notePanes(id, env);
+      this.resolveChannel(id, env);
       void this.refreshGit(id, cwd);
       return { session: this.get(id) as SessionRecord, created: true };
     }
-    // Overwrite connection details only when reported. A null tmux pane (not absent) means resumed outside tmux: forget the old pane.
-    const leftTmux = env.tmuxPane === null && !env.tmux;
     // The hook runs under the live process, so its start time is read once per pid, not on every hook.
     const newStart = Boolean(env.claudePid) && (env.claudePid !== existing.pid || existing.pidStart === null);
     this.db
@@ -473,13 +487,6 @@ export class Registry {
            transcript = COALESCE(?, transcript),
            name = COALESCE(?, name),
            pid = COALESCE(?, pid),
-           terminal = COALESCE(?, terminal),
-           tmux_pane = CASE WHEN ? THEN NULL ELSE COALESCE(?, tmux_pane) END,
-           tmux_socket = CASE WHEN ? THEN NULL ELSE COALESCE(?, tmux_socket) END,
-           socket_path = COALESCE(?, socket_path),
-           socket_token = COALESCE(?, socket_token),
-           pty_socket = COALESCE(?, pty_socket),
-           pty_token = COALESCE(?, pty_token),
            status = CASE WHEN status = 'ended' THEN 'idle' ELSE status END,
            ended_at = NULL,
            updated_at = CASE WHEN ? THEN ? ELSE updated_at END
@@ -490,15 +497,6 @@ export class Registry {
         fields.transcript ?? null,
         fields.name ?? null,
         env.claudePid ?? null,
-        env.termProgram ?? null,
-        leftTmux ? 1 : 0,
-        env.tmuxPane ?? null,
-        leftTmux ? 1 : 0,
-        tmuxSocket,
-        env.socket ?? null,
-        env.token ?? null,
-        env.pty ?? null,
-        env.ptyToken ?? null,
         activity ? 1 : 0,
         now,
         id,
@@ -511,7 +509,7 @@ export class Registry {
     if (newStart) this.savePidStart(id, env.claudePid ?? null);
     // A process of someone else's took the chat over.
     if (env.claudePid) this.clearKeptOpen(id);
-    this.notePanes(id, env);
+    this.resolveChannel(id, env);
     return { session: this.get(id) as SessionRecord, created: false };
   }
 
@@ -524,14 +522,55 @@ export class Registry {
         .run(id, start);
   }
 
-  /** The chat left Relay's own terminal for the person's: its typing route goes, the new terminal's comes with the next hook. */
-  markMoved(id: string): void {
-    this.db.query("UPDATE sessions SET pty_socket = NULL, pty_token = NULL WHERE id = ?").run(id);
+  /** The route stored for a session, or null when nothing reported one. */
+  channel(id: string): ChannelRecord | null {
+    const row = this.db
+      .query(
+        "SELECT kind AS ch_kind, address AS ch_address, resolved_at AS ch_resolved_at, moved_at FROM session_channels WHERE session_id = ?",
+      )
+      .get(id) as SessionRow | null;
+    return row ? channelOfRow(row) : null;
+  }
+
+  private saveChannel(id: string, address: ChannelAddress, movedAt: number | null): void {
     this.db
       .query(
-        "INSERT INTO moved_sessions (session_id, moved_at) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET moved_at = excluded.moved_at",
+        `INSERT INTO session_channels (session_id, kind, address, resolved_at, moved_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, address = excluded.address,
+           resolved_at = excluded.resolved_at, moved_at = excluded.moved_at`,
       )
-      .run(id, Date.now());
+      .run(id, kindOf(address), JSON.stringify(address), Date.now(), movedAt);
+  }
+
+  /**
+   * Computes the session's route from what a hook just reported and stores it in place of the last one, so nothing of
+   * an earlier terminal stays. An env without any terminal field (the process list's pid) says nothing about the route.
+   * The chat counts as moved when it was in a terminal Relay started (or `leavingHelper`, a process the helper ran)
+   * and is not now.
+   */
+  resolveChannel(id: string, env: HookEnv, leavingHelper = false): void {
+    if (!reportsRoute(env) && !leavingHelper) return;
+    const prev = this.channel(id);
+    const address = addressOf(env);
+    // The host's own hooks name its socket without its id; the id belongs to the terminal, so a /clear or
+    // /resume inside it takes it from any chat that shares the socket.
+    if (address.ptySocket && !address.hostId)
+      address.hostId =
+        prev?.address.ptySocket === address.ptySocket && prev.address.hostId
+          ? prev.address.hostId
+          : this.hostIdOfSocket(address.ptySocket);
+    const wasRelays = prev?.address.hostId != null || leavingHelper;
+    const movedAt = address.hostId ? null : wasRelays ? Date.now() : (prev?.movedAt ?? null);
+    this.saveChannel(id, address, movedAt);
+  }
+
+  private hostIdOfSocket(socket: string): string | null {
+    const row = this.db
+      .query<{ id: string | null }, [string]>(
+        "SELECT json_extract(address, '$.hostId') AS id FROM session_channels WHERE json_extract(address, '$.ptySocket') = ? AND json_extract(address, '$.hostId') IS NOT NULL LIMIT 1",
+      )
+      .get(socket);
+    return row?.id ?? null;
   }
 
   /**
@@ -545,14 +584,10 @@ export class Registry {
         "INSERT OR REPLACE INTO idle_stopped_sessions (session_id, stopped_at, stopped_pid) VALUES (?, ?, ?)",
       )
       .run(id, Date.now(), stoppedPid);
-    this.db
-      .query(
-        `UPDATE sessions SET pid = NULL, socket_path = NULL, socket_token = NULL, pty_socket = NULL, pty_token = NULL,
-           tmux_pane = NULL, tmux_socket = NULL, status = 'idle', ended_at = NULL WHERE id = ?`,
-      )
-      .run(id);
+    this.db.query("UPDATE sessions SET pid = NULL, status = 'idle', ended_at = NULL WHERE id = ?").run(id);
     this.db.query("DELETE FROM session_pid_starts WHERE session_id = ?").run(id);
-    this.db.query("DELETE FROM session_panes WHERE session_id = ?").run(id);
+    const prev = this.channel(id);
+    if (prev) this.saveChannel(id, EMPTY_ADDRESS, prev.movedAt);
     this.publish(id);
   }
 
@@ -571,21 +606,6 @@ export class Registry {
     if (event !== "SessionEnd") return false;
     // A pid-less SessionEnd is the killed process's hook outliving it; headless sees its own process exit.
     return row != null || (this.ownedByHelper(id) && (this.stoppedPids.get(id)?.size ?? 0) > 0);
-  }
-
-  /** Stores the WezTerm pane and kitty window a hook reported: absent keeps the stored value, null forgets it. */
-  private notePanes(id: string, env: HookEnv): void {
-    const fields = [env.weztermPane, env.weztermSocket, env.kittyListenOn, env.kittyWindowId];
-    if (fields.every((f) => f === undefined)) return;
-    const pair = (v: string | null | undefined) => [v !== undefined ? 1 : 0, v ?? null] as const;
-    const keep = (col: string) => `${col} = CASE WHEN ? THEN ? ELSE ${col} END`;
-    this.db
-      .query(
-        `INSERT INTO session_panes (session_id, wezterm_pane, wezterm_socket, kitty_listen_on, kitty_window_id)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(session_id) DO UPDATE SET ${["wezterm_pane", "wezterm_socket", "kitty_listen_on", "kitty_window_id"].map(keep).join(", ")}`,
-      )
-      .run(id, ...fields.map((f) => f ?? null), ...fields.flatMap(pair));
   }
 
   /** The hooks recorded turns for this session and every one of them has ended. */
@@ -726,23 +746,33 @@ export class Registry {
 
   /** Points a session at a terminal Relay owns; false when nothing changed or the session isn't known. */
   setPty(id: string, socket: string, token: string): boolean {
-    const r = this.db
-      .query(
-        "UPDATE sessions SET pty_socket = ?, pty_token = ? WHERE id = ? AND (pty_socket IS NOT ? OR pty_token IS NOT ?)",
-      )
-      .run(socket, token, id, socket, token);
-    return r.changes > 0;
+    const known = this.db.query("SELECT 1 AS ok FROM sessions WHERE id = ?").get(id);
+    if (!known) return false;
+    const prev = this.channel(id);
+    const a = prev?.address ?? EMPTY_ADDRESS;
+    if (a.ptySocket === socket && a.ptyToken === token) return false;
+    this.saveChannel(id, { ...a, ptySocket: socket, ptyToken: token, hostId: null }, prev?.movedAt ?? null);
+    return true;
   }
 
   /** Forgets a terminal that is gone; returns the sessions that used it. */
   clearPty(socket: string): string[] {
     const ids = this.db
-      .query("SELECT id FROM sessions WHERE pty_socket = ?")
+      .query<{ session_id: string }, [string]>(
+        "SELECT session_id FROM session_channels WHERE json_extract(address, '$.ptySocket') = ?",
+      )
       .all(socket)
-      .map((r) => (r as { id: string }).id);
-    if (ids.length === 0) return [];
-    this.db.query("UPDATE sessions SET pty_socket = NULL, pty_token = NULL WHERE pty_socket = ?").run(socket);
-    for (const id of ids) this.publish(id);
+      .map((r) => r.session_id);
+    for (const id of ids) {
+      const prev = this.channel(id);
+      if (prev)
+        this.saveChannel(
+          id,
+          { ...prev.address, ptySocket: null, ptyToken: null, hostId: null },
+          prev.movedAt,
+        );
+      this.publish(id);
+    }
     return ids;
   }
 
