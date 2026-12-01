@@ -35,6 +35,7 @@ export const paths = {
   home: RELAY_HOME,
   db: join(RELAY_HOME, "relay.db"),
   hookSock: join(RELAY_HOME, "hook.sock"),
+  lock: join(RELAY_HOME, "daemon.lock"),
   config: join(RELAY_HOME, "config.json"),
   identity: join(RELAY_HOME, "identity.json"),
   log: join(RELAY_HOME, "daemon.log"),

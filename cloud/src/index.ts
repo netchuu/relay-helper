@@ -144,8 +144,19 @@ async function handlePush(request: Request, env: Env): Promise<Response> {
 
 /** A phone that arrives while the Mac is away waits, holding its 33-byte `hello`, until the Mac connects or WAIT_MS pass. */
 type Attachment =
-  | { role: "mac"; ts: number }
-  | { role: "phone"; stream: number; wait?: { since: number; hello?: Uint8Array }; quiet?: boolean };
+  | { role: "mac"; gen: number }
+  | {
+      role: "phone";
+      stream: number;
+      wait?: { since: number; hello?: Uint8Array };
+      quiet?: boolean;
+      /** The phone said it can live through a Mac reconnect (`caps=reopen`). */
+      keep?: boolean;
+      /** The generation of the Mac the stream was opened on. */
+      gen?: number;
+      /** When the Mac went away under an open stream that is kept for it. */
+      away?: number;
+    };
 
 /** How long a phone waits for a Mac that dropped a moment ago before it gets 4404. */
 const WAIT_MS = 8_000;
@@ -154,8 +165,11 @@ const MAX_WAIT_FRAME = 1024;
 /** Storage key, set at the room's first Mac connect: only a room that has had its Mac makes a phone wait. */
 const MAC_SEEN = "macSeen";
 
-// One room per Mac (Hibernation API). Close codes: 4000/4001 replaced, 4002 Mac reconnected, 4404 Mac offline, 4429 too many,
-// 1003/1009 text or oversize frame.
+/** Sent as text to a phone that can keep its stream while its Mac is away. */
+const MAC_AWAY = "mac away";
+
+// One room per Mac (Hibernation API). Close codes: 4000/4001 replaced, 4002 Mac restarted, 4003 an older Mac
+// (stop retrying), 4404 Mac offline, 4429 too many, 1003/1009 text or oversize frame.
 export class Room extends DurableObject<Env> {
   private pushTimes: number[] = [];
   private recentSigs = new Map<string, number>();
@@ -215,12 +229,17 @@ export class Room extends DurableObject<Env> {
     const role = params.get("role");
 
     if (role === "mac") {
-      // A late, abandoned attempt (older signed ts) must not evict the live connection.
-      const ts = Number(params.get("ts"));
+      // The helper's start generation: the same one is the same daemon reconnecting, a higher one a restart, a
+      // lower one an older daemon. A helper without `gen` sends its signed time, so each connect counts as a restart.
+      const gen = Number(params.get("gen") ?? params.get("ts"));
       const current = this.mac();
-      const currentTs = current ? (current.deserializeAttachment() as Attachment | null) : null;
-      if (currentTs?.role === "mac" && Number.isFinite(ts) && ts < currentTs.ts)
-        return new Response("a newer connection holds this room", { status: 409 });
+      const currentAtt = current ? (current.deserializeAttachment() as Attachment | null) : null;
+      if (currentAtt?.role === "mac" && Number.isFinite(gen) && gen < currentAtt.gen) {
+        const stale = new WebSocketPair();
+        stale[1].accept();
+        stale[1].close(4003, "a newer helper holds this room");
+        return new Response(null, { status: 101, webSocket: stale[0] });
+      }
       if (!(await this.hasSeenMac())) {
         await this.ctx.storage.put(MAC_SEEN, true);
         this.macSeen = true;
@@ -235,18 +254,33 @@ export class Room extends DurableObject<Env> {
         }
       }
       this.ctx.acceptWebSocket(server, ["mac"]);
-      server.serializeAttachment({ role: "mac", ts: Number.isFinite(ts) ? ts : 0 } satisfies Attachment);
+      const macGen = Number.isFinite(gen) ? gen : 0;
+      server.serializeAttachment({ role: "mac", gen: macGen } satisfies Attachment);
       for (const phone of this.livePhones()) {
         const a = phone.deserializeAttachment() as Attachment;
         if (a.role !== "phone") continue;
         if (a.wait) {
           // Arrived while the Mac was away: open its stream and replay its handshake.
           const hello = a.wait.hello;
-          phone.serializeAttachment({ role: "phone", stream: a.stream } satisfies Attachment);
+          phone.serializeAttachment({
+            role: "phone",
+            stream: a.stream,
+            keep: a.keep,
+            gen: macGen,
+          } satisfies Attachment);
           safeSend(server, control({ type: "open", stream: a.stream }));
           if (hello) safeSend(server, withStream(a.stream, hello));
+        } else if (a.keep && a.gen === macGen) {
+          // The same daemon on a new socket still holds this stream's keys: open it again.
+          phone.serializeAttachment({
+            role: "phone",
+            stream: a.stream,
+            keep: true,
+            gen: macGen,
+          } satisfies Attachment);
+          safeSend(server, control({ type: "open", stream: a.stream }));
         } else {
-          // Its keys lived in the Mac's memory and are gone: end it now so the phone reconnects at once,
+          // Its keys lived in a Mac process that is gone: end it now so the phone reconnects at once,
           // rather than looking connected on a dead stream until its next ping or the 30 s auth timer.
           phone.serializeAttachment({ ...a, quiet: true } satisfies Attachment);
           closeQuietly(phone, 4002, "mac reconnected");
@@ -265,6 +299,7 @@ export class Room extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client });
     }
     const mac = this.mac();
+    const keep = (params.get("caps") ?? "").split(",").includes("reopen");
     // A phone that connects again replaces its own earlier sockets (found by the id it sends, not by address), so
     // ones left half-open by a dropped LTE connection can't fill the room and lock it out.
     const rawId = params.get("phone") ?? "";
@@ -298,10 +333,18 @@ export class Room extends DurableObject<Env> {
     );
     // No Mac: it may be back in a second, so take the phone in and wait instead of sending it to its own backoff.
     if (mac) {
-      server.serializeAttachment({ role: "phone", stream } satisfies Attachment);
+      const macAtt = mac.deserializeAttachment() as Attachment | null;
+      const gen = macAtt?.role === "mac" ? macAtt.gen : undefined;
+      server.serializeAttachment({ role: "phone", stream, keep, gen } satisfies Attachment);
       safeSend(mac, control({ type: "open", stream }));
     } else {
-      server.serializeAttachment({ role: "phone", stream, wait: { since: Date.now() } } satisfies Attachment);
+      server.serializeAttachment({
+        role: "phone",
+        stream,
+        keep,
+        wait: { since: Date.now() },
+      } satisfies Attachment);
+      if (keep) sendText(server, MAC_AWAY);
       await this.scheduleWaitCheck(Date.now() + WAIT_MS);
     }
     return new Response(null, { status: 101, webSocket: client });
@@ -325,8 +368,9 @@ export class Room extends DurableObject<Env> {
     let next = 0;
     for (const phone of this.livePhones()) {
       const a = phone.deserializeAttachment() as Attachment;
-      if (a.role !== "phone" || !a.wait) continue;
-      const due = a.wait.since + WAIT_MS;
+      const since = a.role === "phone" ? (a.wait?.since ?? a.away) : undefined;
+      if (since === undefined) continue;
+      const due = since + WAIT_MS;
       if (due <= now) closeQuietly(phone, 4404, "mac offline");
       else next = next === 0 ? due : Math.min(next, due);
     }
@@ -397,11 +441,19 @@ export class Room extends DurableObject<Env> {
       a?.role === "mac" &&
       !this.ctx.getWebSockets("mac").some((m) => m !== ws && m.readyState === WebSocket.OPEN)
     ) {
-      // The live Mac went away (not just a replaced one): established phones can't reach it any more.
-      // Waiting ones keep waiting for it.
+      // The live Mac went away (not just a replaced one). Waiting phones keep waiting for it, and so do
+      // established ones that can reopen their stream; the rest can't reach it any more.
+      const now = Date.now();
       for (const phone of this.livePhones()) {
         const pa = phone.deserializeAttachment() as Attachment;
-        if (pa.role === "phone" && !pa.wait) closeQuietly(phone, 4404, "mac offline");
+        if (pa.role !== "phone" || pa.wait) continue;
+        if (!pa.keep) {
+          closeQuietly(phone, 4404, "mac offline");
+          continue;
+        }
+        phone.serializeAttachment({ ...pa, away: now } satisfies Attachment);
+        sendText(phone, MAC_AWAY);
+        await this.scheduleWaitCheck(now + WAIT_MS);
       }
     }
     try {
@@ -455,6 +507,15 @@ function safeSend(ws: WebSocket, data: Uint8Array | ArrayBuffer): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
     ws.send(data);
+  } catch {
+    // closing
+  }
+}
+
+function sendText(ws: WebSocket, text: string): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(text);
   } catch {
     // closing
   }

@@ -118,6 +118,21 @@ class FakeSocket {
   pong() {
     for (const l of this.pongListeners) l();
   }
+  /** A control frame from the room for one stream, like `open`. */
+  control(type: string, stream: number) {
+    const body = new TextEncoder().encode(JSON.stringify({ type, stream }));
+    const frame = new Uint8Array(4 + body.length);
+    frame.set(body, 4);
+    this.onmessage?.({ data: frame.buffer });
+  }
+  /** The stream ids this socket was told the helper closed. */
+  closedStreams() {
+    return this.sent.flatMap((f) => {
+      if (new DataView(f.buffer, f.byteOffset).getUint32(0) !== 0) return [];
+      const msg = JSON.parse(new TextDecoder().decode(f.subarray(4))) as { type: string; stream?: number };
+      return msg.type === "close" ? [msg.stream] : [];
+    });
+  }
   roomPong() {
     const body = new TextEncoder().encode('{"type":"pong","stream":0}');
     const frame = new Uint8Array(4 + body.length);
@@ -128,21 +143,24 @@ class FakeSocket {
 
 // WebSocket.OPEN / CONNECTING are read from the global in the link: they match the fake's numbers.
 
-function setup(over: { random?: () => number; net?: { v: string } } = {}) {
+function setup(over: { random?: () => number; net?: { v: string }; generation?: number } = {}) {
   const clock = new FakeClock();
   const sockets: FakeSocket[] = [];
   const net = over.net ?? { v: "wifi" };
+  const urls: URL[] = [];
   const link = new RelayLink("ws://relay.test", identity(), deps, {
     clock,
     random: over.random ?? (() => 0.5),
     networkSignature: () => net.v,
-    createSocket: () => {
+    generation: over.generation,
+    createSocket: (url) => {
+      urls.push(url);
       const s = new FakeSocket();
       sockets.push(s);
       return s as unknown as WebSocket;
     },
   });
-  return { clock, sockets, link, net };
+  return { clock, sockets, link, net, urls };
 }
 
 let current: RelayLink | null = null;
@@ -391,29 +409,53 @@ test("a late attempt that opens after being given up is closed, and a single 400
   expect(clock.now() - before).toBeLessThanOrEqual(250);
 });
 
-test("only a second 4000 in a row waits 30 s", () => {
-  const { clock, sockets, link } = setup({ random: () => 0.5 });
+test("every connect sends the daemon's start generation, the same one after a reconnect", () => {
+  const { clock, sockets, link, urls } = setup({ generation: 4242 });
   current = link;
   link.start();
   sockets[0]!.open();
-  sockets[0]!.serverClose(4000);
+  sockets[0]!.serverClose(1006);
   clock.advance(300);
-  expect(sockets.length).toBe(2);
+  expect(urls.map((u) => u.searchParams.get("gen"))).toEqual(["4242", "4242"]);
+});
+
+test("repeated 4000 closes keep the normal retry: no second-daemon penalty", () => {
+  const { clock, sockets, link } = setup({ random: () => 0.5 });
+  current = link;
+  link.start();
+  for (let i = 0; i < 4; i++) {
+    sockets[i]!.open();
+    sockets[i]!.serverClose(4000);
+    clock.advance(300);
+    expect(sockets.length).toBe(i + 2);
+  }
+});
+
+test("a close from the room for an older daemon stops the link for good", () => {
+  const { clock, sockets, link } = setup();
+  current = link;
+  link.start();
+  sockets[0]!.open();
+  sockets[0]!.serverClose(4003);
+  clock.advance(60_000);
+  expect(sockets.length).toBe(1);
+});
+
+test("streams survive a dropped socket: the room opens them again, the ones it doesn't are closed after 10 s", () => {
+  const { clock, sockets, link } = setup();
+  current = link;
+  link.start();
+  sockets[0]!.open();
+  sockets[0]!.control("open", 7);
+  sockets[0]!.control("open", 8);
+  sockets[0]!.serverClose(1006);
+  clock.advance(300);
   sockets[1]!.open();
-  sockets[1]!.serverClose(4000);
-  clock.advance(29_000);
-  expect(sockets.length).toBe(2);
-  clock.advance(1500);
-  expect(sockets.length).toBe(3);
-  // a different close resets the count
-  sockets[2]!.open();
-  sockets[2]!.serverClose(1006);
-  clock.advance(300);
-  expect(sockets.length).toBe(4);
-  sockets[3]!.open();
-  sockets[3]!.serverClose(4000);
-  clock.advance(300);
-  expect(sockets.length).toBe(5);
+  sockets[1]!.control("open", 7);
+  clock.advance(9_000);
+  expect(sockets[1]!.closedStreams()).toEqual([]);
+  clock.advance(1_500);
+  expect(sockets[1]!.closedStreams()).toEqual([8]);
 });
 
 test("stop cancels the watchdog, timers and pending attempt", () => {

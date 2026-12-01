@@ -6,15 +6,17 @@ class FakeSocket {
   readyState = 1;
   closed: { code: number; reason: string } | null = null;
   sent: Uint8Array[] = [];
+  texts: string[] = [];
   attachment: unknown = null;
   tags: string[] = [];
   /** A socket the room closed stays listed until the close completes: it never does here, like a dead path. */
   accept() {}
   /** Set to make send() throw, like a socket that closed between the room's check and its send. */
   throwOnSend = false;
-  send(data: Uint8Array) {
+  send(data: Uint8Array | string) {
     if (this.throwOnSend) throw new Error("socket is closed");
-    this.sent.push(data);
+    if (typeof data === "string") this.texts.push(data);
+    else this.sent.push(data);
   }
   close(code: number, reason: string) {
     this.closed = { code, reason };
@@ -98,10 +100,12 @@ const MAC = "a".repeat(22);
 function connectRaw(
   room: InstanceType<typeof Room>,
   role: string,
-  opts: { phone?: string; ip?: string; ts?: number } = {},
+  opts: { phone?: string; ip?: string; ts?: number; gen?: number; caps?: string } = {},
 ) {
   const url = new URL(`https://relay.test/v1/connect?role=${role}&mac=${MAC}`);
   if (opts.ts !== undefined) url.searchParams.set("ts", String(opts.ts));
+  if (opts.gen !== undefined) url.searchParams.set("gen", String(opts.gen));
+  if (opts.caps) url.searchParams.set("caps", opts.caps);
   if (opts.phone) url.searchParams.set("phone", opts.phone);
   const headers = new Headers({ "cf-connecting-ip": opts.ip ?? "10.0.0.1" });
   return room
@@ -112,10 +116,12 @@ function connectRaw(
 function connect(
   room: InstanceType<typeof Room>,
   role: string,
-  opts: { phone?: string; ip?: string; ts?: number } = {},
+  opts: { phone?: string; ip?: string; ts?: number; gen?: number; caps?: string } = {},
 ) {
   const url = new URL(`https://relay.test/v1/connect?role=${role}&mac=${MAC}`);
   if (opts.ts !== undefined) url.searchParams.set("ts", String(opts.ts));
+  if (opts.gen !== undefined) url.searchParams.set("gen", String(opts.gen));
+  if (opts.caps) url.searchParams.set("caps", opts.caps);
   if (opts.phone) url.searchParams.set("phone", opts.phone);
   const headers = new Headers({ "cf-connecting-ip": opts.ip ?? "10.0.0.1" });
   return room.fetch(new Request(url.toString(), { headers })).then(() => lastServer);
@@ -279,19 +285,95 @@ test("the Mac replaced while phones are attached: they are closed with 4002, the
   expect(c.closed).toBeNull();
 });
 
-test("a Mac whose signed ts is older than the current one's is refused and doesn't evict it", async () => {
+test("a Mac of a lower generation gets the stop-retrying close and doesn't evict the live one", async () => {
   const { room } = newRoom();
-  const live = await connect(room, "mac", { ts: 5000 });
-  const late = await connectRaw(room, "mac", { ts: 4000 });
-  expect(late.response.status).toBe(409);
+  const live = await connect(room, "mac", { gen: 5000 });
+  const a = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const late = await connectRaw(room, "mac", { gen: 4000 });
+  expect(late.server.closed?.code).toBe(4003);
   expect(live.closed).toBeNull();
-  const same = await connectRaw(room, "mac", { ts: 5000 });
-  expect(same.response.status).toBe(101);
+  expect(a.closed).toBeNull();
+  // The same generation is the same daemon on a new socket.
+  const same = await connectRaw(room, "mac", { gen: 5000 });
+  expect(same.server.closed).toBeNull();
   expect(live.closed?.code).toBe(4000);
-  // Once that Mac is gone, an older ts is fine again (nothing to evict).
+  // Once that Mac is gone, a lower generation is fine again (nothing to evict).
   same.server.readyState = 3;
-  const after = await connectRaw(room, "mac", { ts: 100 });
-  expect(after.response.status).toBe(101);
+  const after = await connectRaw(room, "mac", { gen: 100 });
+  expect(after.server.closed).toBeNull();
+});
+
+test("a helper that sends only its signed time still counts each connect as a restart", async () => {
+  const { room } = newRoom();
+  await connect(room, "mac", { ts: 5000 });
+  const late = await connectRaw(room, "mac", { ts: 4000 });
+  expect(late.server.closed?.code).toBe(4003);
+});
+
+test("the same daemon reconnecting keeps phones that can reopen and opens their streams again", async () => {
+  const { room } = newRoom();
+  const mac1 = await connect(room, "mac", { gen: 7 });
+  const keeper = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const old = await connect(room, "phone", { phone: "phone-bbbb-id" });
+  const mac2 = await connect(room, "mac", { gen: 7 });
+  expect(mac1.closed?.code).toBe(4000);
+  expect(keeper.closed).toBeNull();
+  expect(old.closed?.code).toBe(4002);
+  expect(control(mac2)).toEqual([{ type: "open", stream: streamOf(keeper) }]);
+  await room.webSocketMessage(keeper, bytes(5));
+  expect(mac2.sent.length).toBe(2);
+});
+
+test("a restarted daemon closes every phone with 4002, whatever it advertised", async () => {
+  const { room } = newRoom();
+  await connect(room, "mac", { gen: 7 });
+  const keeper = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const mac2 = await connect(room, "mac", { gen: 8 });
+  expect(keeper.closed?.code).toBe(4002);
+  expect(control(mac2)).toEqual([]);
+});
+
+test("a phone that can reopen is told the Mac is away and kept for the waiting time", async () => {
+  const { room, state } = newRoom();
+  const mac = await connect(room, "mac", { gen: 7 });
+  const keeper = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const old = await connect(room, "phone", { phone: "phone-bbbb-id" });
+  const now = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(now);
+  mac.readyState = 3;
+  await room.webSocketClose(mac, 1006);
+  expect(old.closed?.code).toBe(4404);
+  expect(keeper.closed).toBeNull();
+  expect(keeper.texts).toEqual(["mac away"]);
+  expect(state.alarm).toBe(now + 8000);
+  clock.mockReturnValue(now + 8000);
+  await room.alarm();
+  expect(keeper.closed?.code).toBe(4404);
+  clock.mockRestore();
+});
+
+test("a phone waiting for a Mac that is away hears 'mac away' only when it can reopen", async () => {
+  const { room } = await roomMacLeft();
+  const keeper = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const plain = await connect(room, "phone", { phone: "phone-bbbb-id" });
+  expect(keeper.texts).toEqual(["mac away"]);
+  expect(plain.texts).toEqual([]);
+});
+
+test("a kept phone is back on its stream when the same daemon returns, and sending while away ends it", async () => {
+  const { room } = newRoom();
+  const mac = await connect(room, "mac", { gen: 7 });
+  const a = await connect(room, "phone", { phone: "phone-aaaa-id", caps: "reopen" });
+  const b = await connect(room, "phone", { phone: "phone-bbbb-id", caps: "reopen" });
+  mac.readyState = 3;
+  await room.webSocketClose(mac, 1006);
+  await room.webSocketMessage(b, bytes(3));
+  expect(b.closed?.code).toBe(4404);
+  const mac2 = await connect(room, "mac", { gen: 7 });
+  expect(a.closed).toBeNull();
+  expect(control(mac2)).toEqual([{ type: "open", stream: streamOf(a) }]);
+  await room.alarm();
+  expect(a.closed).toBeNull();
 });
 
 test("an oversize frame from the Mac closes only that phone's stream; a text frame from the Mac is dropped", async () => {

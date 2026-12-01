@@ -20,6 +20,7 @@ import { HeldReplies } from "./held.ts";
 import { HookHandler } from "./hooks.ts";
 import { setKnownPids } from "./inject.ts";
 import { listAgents, SessionLedger, ShadowCheck, takeSnapshot, worthLooking } from "./ledger.ts";
+import { lockDaemon } from "./lock.ts";
 import { MessageTracker } from "./messages.ts";
 import { Notifier } from "./notifier.ts";
 import { Phones } from "./phones.ts";
@@ -42,6 +43,8 @@ import { TurnShadow } from "./turnShadow.ts";
 
 export async function runDaemon(): Promise<void> {
   ensureHome();
+  if (lockDaemon(paths.lock) === "other")
+    throw new Error(`another relay daemon is already running (${paths.lock})`);
   const config = loadConfig();
   const claudeBin = resolveClaudeBin(config);
   const db = openDb(paths.db);

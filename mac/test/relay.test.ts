@@ -456,18 +456,19 @@ describe("relay end to end", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(7500);
   }, 30_000);
 
-  test("a replaced Mac: attached phones get 4002, and a late Mac attempt with an older ts is refused", async () => {
+  test("a replaced Mac: attached phones get 4002, and a late Mac attempt with an older ts gets 4003", async () => {
     const r = rawRoom("replace-room");
     const t = Date.now();
     const mac1 = await r.openMac(t);
     const phone = r.openPhone("phone-repl-one");
     await phone.open;
     await waitFor(async () => mac1.opened.length === 1, 30_000, "open");
-    // A late abandoned attempt (older ts) is refused and leaves the live Mac alone.
-    const late = await fetch(r.macUrl(t - 1000).replace("ws://", "http://"), {
-      headers: { upgrade: "websocket" },
+    // A late abandoned attempt (older ts) is closed with 4003 and leaves the live Mac alone.
+    const late = new WebSocket(r.macUrl(t - 1000));
+    const lateClosed = await new Promise<number>((resolve) => {
+      late.onclose = (e) => resolve(e.code);
     });
-    expect(late.status).toBe(409);
+    expect(lateClosed).toBe(4003);
     expect(mac1.closed).toBeNull();
     expect(phone.closed).toBeNull();
     const mac2 = await r.openMac(t + 1000);

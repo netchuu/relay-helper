@@ -18,6 +18,8 @@ interface Stream {
   session: ClientSession | null;
   /** Closes the stream unless the phone authenticates (pair/hello) in time. */
   authTimer: ReturnType<typeof setTimeout>;
+  /** The room has opened it on the current socket; a stream kept across a reconnect starts unconfirmed. */
+  confirmed: boolean;
 }
 
 /** Keeps this Mac connected to its relay room and serves each phone stream over an encrypted channel. */
@@ -41,8 +43,10 @@ const FAST_BACKOFF = { base: 500, cap: 5_000 };
 const SLOW_BACKOFF = { base: 1_000, cap: 15_000 };
 /** The first retry after a link that had been up waits at most this long. */
 const REOPEN_MAX_MS = 250;
-/** The wait after a second 4000 (replaced by another connection) in a row, e.g. a second daemon on the same room. */
-const REPLACED_PENALTY_MS = 30_000;
+/** After a reconnect, a stream the room doesn't open again within this time is gone (its phone left meanwhile). */
+const REOPEN_SWEEP_MS = 10_000;
+/** The room's close code for an older daemon: a newer one holds the room, so retrying would only evict it. */
+const OLDER_DAEMON_CLOSE = 4003;
 
 /** The pieces of time the link uses, so tests can drive it with a fake clock. */
 export interface LinkClock {
@@ -78,6 +82,8 @@ export interface RelayLinkOptions {
   createSocket?: (url: URL) => WebSocket;
   /** A string that changes when the machine's network does. */
   networkSignature?: () => string;
+  /** This daemon's start generation: the room keeps phones across a reconnect with the same one. Default: now. */
+  generation?: number;
 }
 
 /** How long to wait before the next attempt. `jitter` is in [0, 1). Exported for the tests. */
@@ -104,7 +110,8 @@ export class RelayLink {
   /** Bytes handed to send() not yet assumed to have left, and when that was last updated. */
   private backlog = 0;
   private backlogAt = 0;
-  private replacedInARow = 0;
+  private sweepTimer: unknown = null;
+  private readonly generation: number;
   private readonly clock: LinkClock;
   private readonly random: () => number;
   private readonly signature: () => string;
@@ -118,6 +125,7 @@ export class RelayLink {
     this.clock = opts.clock ?? realClock;
     this.random = opts.random ?? Math.random;
     this.signature = opts.networkSignature ?? networkSignature;
+    this.generation = opts.generation ?? this.clock.now();
   }
 
   start(): void {
@@ -133,6 +141,8 @@ export class RelayLink {
     if (this.watchdog) this.clock.clearInterval(this.watchdog);
     this.watchdog = null;
     this.stopKeepalive();
+    if (this.sweepTimer) this.clock.clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
     this.abandonCurrent?.();
     this.ws?.close(1000, "daemon stopping");
     this.ws = null;
@@ -216,6 +226,7 @@ export class RelayLink {
     url.searchParams.set("mac", this.identity.macId);
     url.searchParams.set("pub", proof.pub);
     url.searchParams.set("ts", proof.ts);
+    url.searchParams.set("gen", String(this.generation));
     url.searchParams.set("sig", proof.sig);
     const ws = this.opts.createSocket ? this.opts.createSocket(url) : new WebSocket(url);
     ws.binaryType = "arraybuffer";
@@ -229,7 +240,6 @@ export class RelayLink {
       closed = true;
       this.clock.clearTimeout(openTimer);
       this.stopKeepalive();
-      this.closeAllStreams();
       if (this.ws === ws) this.ws = null;
       if (this.abandonCurrent === abandon) this.abandonCurrent = null;
     };
@@ -247,8 +257,11 @@ export class RelayLink {
       if (closed) return;
       detach();
       if (this.stopped) return;
-      // 4000 = replaced by another connection: once is our own late attempt, twice a second daemon.
-      this.replacedInARow = code === 4000 ? this.replacedInARow + 1 : 0;
+      if (code === OLDER_DAEMON_CLOSE) {
+        log.warn("a newer relay helper holds this room; this one stops connecting");
+        this.stop();
+        return;
+      }
       const failedFast = this.clock.now() - startedAt < FAST_FAIL_MS;
       let delay: number;
       if (wasUp) {
@@ -257,7 +270,6 @@ export class RelayLink {
       } else {
         delay = backoffDelay(this.attempt++, failedFast, this.random());
       }
-      if (this.replacedInARow >= 2) delay = Math.max(delay, REPLACED_PENALTY_MS);
       log.info("relay disconnected", { code, retryInMs: delay, wasUp, cause: lastError || undefined });
       this.timer = this.clock.setTimeout(() => this.connect(), delay);
     };
@@ -288,6 +300,7 @@ export class RelayLink {
       this.attempt = 0;
       wasUp = true;
       log.info("relay connected", { room: this.identity.macId });
+      this.expectReopen();
       this.startKeepalive(ws, () => {
         try {
           ws.terminate();
@@ -404,11 +417,21 @@ export class RelayLink {
         return;
       }
       const streamId = msg.stream;
+      const kept = this.streams.get(streamId);
+      if (kept) {
+        kept.confirmed = true;
+        return;
+      }
       // An idle or unauthenticated stream holds one of the room's slots: drop it after 30 s.
       const authTimer = setTimeout(() => {
         if (!this.streams.get(streamId)?.session?.isAuthenticated) this.closeStream(streamId, true);
       }, AUTH_TIMEOUT_MS);
-      this.streams.set(streamId, { channel: new MacChannel(this.identity), session: null, authTimer });
+      this.streams.set(streamId, {
+        channel: new MacChannel(this.identity),
+        session: null,
+        authTimer,
+        confirmed: true,
+      });
     } else if (msg.type === "closed") {
       this.closeStream(msg.stream, false);
     }
@@ -441,6 +464,18 @@ export class RelayLink {
       const json = new TextEncoder().encode(JSON.stringify({ type: "close", stream: streamId }));
       this.sendFrame(0, json);
     }
+  }
+
+  /** Streams outlive a socket: the room opens the live ones again and the rest are closed after a short wait. */
+  private expectReopen(): void {
+    if (this.sweepTimer) this.clock.clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
+    if (this.streams.size === 0) return;
+    for (const s of this.streams.values()) s.confirmed = false;
+    this.sweepTimer = this.clock.setTimeout(() => {
+      this.sweepTimer = null;
+      for (const [id, s] of [...this.streams]) if (!s.confirmed) this.closeStream(id, true);
+    }, REOPEN_SWEEP_MS);
   }
 
   private closeAllStreams(): void {
