@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   TURN_MESSAGES_MAX,
   type Turn,
@@ -10,6 +11,7 @@ import {
 import type { RelayConfig } from "../config.ts";
 import { log } from "../log.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
+import { textOf } from "./agents.ts";
 import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from "./attachments.ts";
 import { BackgroundTracker, notifiedTaskId } from "./background.ts";
 import type { Broker, HookReply } from "./broker.ts";
@@ -125,6 +127,40 @@ function typedHead(clean: string): string {
 
 /** How long what the phone typed can still be matched to a prompt, for its photos (an unsent message submitted late). */
 const PHONE_TYPED_KEEP_MS = 30 * 60_000;
+/** How long after a message with files a prompt of just those paths still counts as part of it. */
+const PHOTO_PATH_MS = 60_000;
+
+/** Whether the path came after the answer (a second Stop is still to come); "unknown" when the transcript can't say. */
+function pathAfterAnswer(transcript: string, skipped: string, said: string): boolean | "unknown" {
+  const paths = splitAttachmentPaths(skipped).paths.map((p) => p.replace(/^"|"$/g, ""));
+  if (paths.length === 0) return "unknown";
+  let lines: string[];
+  try {
+    lines = readFileSync(transcript, "utf8").split("\n");
+  } catch {
+    return "unknown";
+  }
+  let at = -1;
+  const users: number[] = [];
+  const answers: { i: number; t: string }[] = [];
+  lines.forEach((line, i) => {
+    if (line.trim() === "") return;
+    try {
+      const e = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+      const c = e.message?.content;
+      if (e.type === "user" && paths.some((p) => textOf(c).includes(p))) at = i;
+      else if (e.type === "attachment" && paths.some((p) => line.includes(p))) at = i;
+      else if (e.type === "user") users.push(i);
+      else if (e.type === "assistant" && Array.isArray(c)) answers.push({ i, t: textOf(c).trim() });
+    } catch {}
+  });
+  if (at < 0) return "unknown";
+  // The first matching answer after this turn's prompt is the one this Stop ends, even when a later turn repeats it.
+  const prompt = users.filter((i) => i < at).pop() ?? -1;
+  const hit = answers.find((a) => a.i > prompt && a.t !== "" && (said === "" || a.t === said.trim()));
+  if (hit === undefined) return "unknown";
+  return hit.i < at;
+}
 
 /**
  * `delivering`: the message is still waiting to be typed (the caller calls `phoneTypeDelivered` when `deliver`
@@ -295,6 +331,10 @@ export class HookHandler {
   commandGraceMs = 1500;
   /** A notice held back during a running turn, by when it arrived (HELD_NOTICE_MS). */
   private readonly heldNotice = new Map<string, number>();
+  /** The files the phone's newest message came with: a prompt of only those paths is that message's photos, not a new turn. */
+  private readonly photoTurns = new Map<string, { paths: string[]; at: number }>();
+  // A skipped path-only prompt: if Claude Code answers it as a turn of its own, a Stop with no open turn records it.
+  private readonly skippedPhoto = new Map<string, { prompt: string; at: number; said?: string }>();
   /** Chats that ended by /clear or /resume and wait for their successor, by session id. */
   private readonly endedForLink = new Map<string, EndedForLink>();
   /**
@@ -474,6 +514,12 @@ export class HookHandler {
         const stoppedId = system ? notifiedTaskId(raw) : null;
         if (stoppedId && this.background.stoppedLately(sessionId, stoppedId)) return NO_OUTPUT;
         const prompt = system ? "" : raw;
+        // Claude Code can report a photo's path as a prompt of its own after the text: it belongs to the text's bubble.
+        if (!system && this.isPhotoOfLastMessage(sessionId, prompt)) {
+          this.skippedPhoto.set(sessionId, { prompt, at: Date.now() });
+          return NO_OUTPUT;
+        }
+        this.skippedPhoto.delete(sessionId);
         // The request the helper typed to stop an agent: a turn the phone shows as one small line.
         const agentStop = system ? null : this.background.takeStopRequest(sessionId, raw);
         // A message posted to the inbox arrived: it isn't held at the Mac.
@@ -522,6 +568,7 @@ export class HookHandler {
             typedPaths = launched;
           }
         }
+        if (typedPaths.length > 0) this.photoTurns.set(sessionId, { paths: typedPaths, at: Date.now() });
         // The stop message the helper sent through the inbox: it cut the old turn off, which ends as stopped.
         const inboxStop = this.d.stopper?.takeInboxStop(sessionId, prompt) ?? null;
         if (!fromPhone && !inboxStop && !system && !owned) this.d.presence.noteLocalActivity();
@@ -544,6 +591,7 @@ export class HookHandler {
       }
 
       case "PermissionRequest":
+        this.openSkippedPhoto(sessionId, session);
         // A process the helper runs asks over its own channel too (can_use_tool): one prompt, not two.
         if (this.d.registry.ownedByHelper(sessionId)) return NO_OUTPUT;
         return this.permissionRequest(p as unknown as PermissionRequestInput, signal);
@@ -552,6 +600,7 @@ export class HookHandler {
         return this.elicitation(p as unknown as ElicitationInput, signal);
 
       case "PreToolUse": {
+        this.openSkippedPhoto(sessionId, session);
         const call = toolCall(p, session.cwd);
         this.steps.toolStarted(sessionId, call);
         this.d.suggestions?.duringTurn(sessionId);
@@ -569,6 +618,7 @@ export class HookHandler {
       case "PostToolUse":
       case "PostToolUseFailure":
       case "PermissionDenied": {
+        this.openSkippedPhoto(sessionId, session);
         this.d.broker.settleFromSessionEvent(sessionId, {
           hookEventName: event,
           toolName: str("tool_name"),
@@ -630,13 +680,27 @@ export class HookHandler {
           if (contextFull || !failed) noteContextFull(sessionId, contextFull);
           // The turn this Stop ends, taken before the wait: hooks are async, so a prompt queued at the computer
           // can start the next turn meanwhile, and that one isn't finished by this Stop.
-          const picked = this.openTurn(sessionId);
+          let picked = this.openTurn(sessionId);
+          const answersPath = picked !== null;
           const transcript = session.transcript ?? str("transcript_path") ?? null;
+          const skipped = this.skippedPhoto.get(sessionId);
+          if (!picked && skipped) {
+            this.skippedPhoto.delete(sessionId);
+            if (Date.now() - skipped.at <= PHOTO_PATH_MS)
+              this.beginTurn(sessionId, skipped.prompt, transcript, session.cwd);
+            picked = this.openTurn(sessionId);
+          }
           // Text typed since the last tool hook is a draft; the suggestion is drawn only once the turn is over.
           await this.d.suggestions?.beforeStop(sessionId);
           // The transcript is flushed asynchronously; give it a moment before reading stats.
           await Bun.sleep(400);
           await this.messages.outputsRead(sessionId);
+          // This Stop already answers the path when the transcript has it before the answer: no second Stop comes for it.
+          if (answersPath && skipped && transcript) {
+            const after = pathAfterAnswer(transcript, skipped.prompt, said);
+            if (after === false) this.skippedPhoto.delete(sessionId);
+            else skipped.said = said;
+          }
           const ending = this.stopOwner(sessionId, picked, text, transcript, session.cwd);
           const turn = this.finishTurn(sessionId, ending, text, failed, transcript, session.cwd, line);
           // Idle even with background shells still running (a dev server): the prompt waits for you. One finishing
@@ -667,6 +731,7 @@ export class HookHandler {
       }
 
       case "Notification": {
+        this.openSkippedPhoto(sessionId, session);
         const type = str("notification_type");
         if (
           type &&
@@ -1009,6 +1074,44 @@ export class HookHandler {
     });
   }
 
+  private isPhotoOfLastMessage(sessionId: string, prompt: string): boolean {
+    const last = this.photoTurns.get(sessionId);
+    if (!last || Date.now() - last.at > PHOTO_PATH_MS) return false;
+    const { body, paths } = splitAttachmentPaths(prompt.trim());
+    if (body.trim() !== "" || paths.length === 0) return false;
+    return paths.every((p) => last.paths.includes(p.replace(/^"|"$/g, "")));
+  }
+
+  /** Claude answering a photo's path as its own turn: work between the two Stops belongs to it, so it starts with the first tool or notice. */
+  private openSkippedPhoto(
+    sessionId: string,
+    session: { transcript?: string | null; cwd?: string | null },
+  ): void {
+    const skipped = this.skippedPhoto.get(sessionId);
+    if (!skipped || this.openTurn(sessionId)) return;
+    this.skippedPhoto.delete(sessionId);
+    if (Date.now() - skipped.at > PHOTO_PATH_MS) return;
+    // The transcript flushed after the Stop: if it puts the path before that Stop's answer, nothing is left to answer.
+    const transcript = session.transcript ?? null;
+    if (
+      skipped.said !== undefined &&
+      transcript &&
+      pathAfterAnswer(transcript, skipped.prompt, skipped.said) === false
+    )
+      return;
+    this.beginTurn(
+      sessionId,
+      skipped.prompt,
+      session.transcript ?? null,
+      session.cwd ?? null,
+      [],
+      undefined,
+      undefined,
+      skipped.at,
+    );
+    this.d.registry.setStatus(sessionId, "working");
+  }
+
   /** Starts a turn and its live trackers (steps, messages, timeline). */
   private beginTurn(
     sessionId: string,
@@ -1018,11 +1121,13 @@ export class HookHandler {
     attachmentIds: string[] = [],
     sendId?: string,
     agentStop?: TurnAgentStop,
+    startedAt?: number,
   ): string {
-    const { turnId, startedAt } = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop);
+    const started = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop, startedAt);
+    const { turnId } = started;
     this.steps.turnStarted(sessionId, turnId);
     // The turn's own start time, so live and finished thinking lines are timed from the same moment.
-    this.messages.turnStarted(sessionId, turnId, transcript, startedAt, cwd);
+    this.messages.turnStarted(sessionId, turnId, transcript, started.startedAt, cwd);
     return turnId;
   }
 
@@ -1032,8 +1137,9 @@ export class HookHandler {
     attachmentIds: string[],
     sendId?: string,
     agentStop?: TurnAgentStop,
+    at?: number,
   ): { turnId: string; startedAt: number } {
-    const now = Date.now();
+    const now = at ?? Date.now();
     this.d.db
       .query("UPDATE turns SET ended_at = ? WHERE session_id = ? AND ended_at IS NULL")
       .run(now, sessionId);
@@ -1188,7 +1294,15 @@ export class HookHandler {
       ? finishedMessages(fromTranscript.messages, rawText)
       : { messages: liveSent.slice(0, TURN_MESSAGES_MAX) };
     const msgsJson = messagesJson(messages);
-    const endedAt = Date.now();
+    // A turn a later prompt already closed keeps that time: the order the chat lists them in is the order they were typed.
+    const closedAt = open
+      ? (
+          this.d.db.query("SELECT ended_at FROM turns WHERE id = ?").get(open.id) as {
+            ended_at: number | null;
+          } | null
+        )?.ended_at
+      : null;
+    const endedAt = closedAt ?? Date.now();
     if (open) {
       this.d.db
         .query(

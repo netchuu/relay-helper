@@ -1031,6 +1031,48 @@ const recorded = Object.fromEntries(
   ]),
 );
 
+// queued-prompts: the events the helper sends when two prompts are typed during an answer (the recorded
+// `queued-pair` session): each turn starts, the next prompt closes the one before it without an end event, and
+// only the first and the last turns end.
+const queuedTurn = (id: string, prompt: string, summary: string, startedAt: number, endedAt: number) =>
+  Turn.parse({
+    id,
+    sessionId: session.id,
+    prompt,
+    summary,
+    fullLength: summary.length,
+    truncated: false,
+    stats: { durationMs: endedAt - startedAt, toolCalls: 0, filesEdited: [] },
+    failed: false,
+    startedAt,
+    endedAt,
+  });
+const queuedStarted = (id: string, prompt: string, startedAt: number) =>
+  ({ type: "turn.started", turnId: id, sessionId: session.id, prompt, startedAt }) as const;
+const queuedPrompts = z.array(RelayEvent).parse([
+  { seq: 1, ts: now, ...queuedStarted("t_q1", "Write a 300 word story about a lighthouse keeper.", now) },
+  { seq: 2, ts: now + 4000, ...queuedStarted("t_q2", "Say A.", now + 4000) },
+  { seq: 3, ts: now + 4001, ...queuedStarted("t_q3", "Say B.", now + 4001) },
+  {
+    seq: 4,
+    ts: now + 4100,
+    type: "turn.done",
+    turn: queuedTurn(
+      "t_q1",
+      "Write a 300 word story about a lighthouse keeper.",
+      "The Last Light",
+      now,
+      now + 4000,
+    ),
+  },
+  {
+    seq: 5,
+    ts: now + 5100,
+    type: "turn.done",
+    turn: queuedTurn("t_q3", "Say B.", "A\nB", now + 4001, now + 5100),
+  },
+]);
+
 // Choosing the model from the phone (session.model): the session shows its model and effort once known.
 const model = {
   session: Session.parse({ ...session, model: "Fable 5.2", effort: "medium" }),
@@ -1588,4 +1630,5 @@ write("start.json", start);
 write("resume.json", resume);
 write("moved.json", moved);
 write("recorded.json", recorded);
+write("queued-prompts.json", queuedPrompts);
 console.log(`wrote fixtures to ${dir}`);

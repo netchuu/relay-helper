@@ -28,5 +28,15 @@
     "about": "A tool that fails (a file that isn't there).",
     "claudeVersion": "2.1.319",
     "recordedAt": "2026-11-09"
+  },
+  "queued-pair": {
+    "about": "Two prompts typed while an answer is being written: Claude Code queues them and runs them after it.",
+    "claudeVersion": "2.1.332",
+    "recordedAt": "2026-11-30"
+  },
+  "queued-photo": {
+    "about": "A text, a message typed at the Mac and a photo's path, all typed while an answer is being written.",
+    "claudeVersion": "2.1.332",
+    "recordedAt": "2026-11-30"
   }
 }

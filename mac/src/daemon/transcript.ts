@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Turn, TurnStats, TurnStep } from "../../../protocol/index.ts";
 import { textOf } from "./agents.ts";
-import { PHONE_PREFIX } from "./inject.ts";
+import type { DB } from "./db.ts";
+import { PHONE_PREFIX, splitAttachmentPaths } from "./inject.ts";
 import { finishedMessages, messageFrom, type RawMessage, turnMessageFields } from "./messages.ts";
 import { redact } from "./redact.ts";
 import { compact, withoutIdeContext } from "./render.ts";
@@ -504,7 +505,22 @@ function promptText(entry: Entry): string | null {
   return trimmed;
 }
 
-function draftsFrom(path: string, cwd: string | null = null): Draft[] {
+/** A path-only entry joins the unanswered text before it only when the phone sent that text with this photo. */
+function isUnansweredPhotoPath(current: Draft, prompt: string, phoneMessages: readonly string[]): boolean {
+  if (current.text || current.messages.length > 0 || current.steps.steps.length > 0) return false;
+  const { body, paths } = splitAttachmentPaths(prompt);
+  if (body.trim() !== "" || paths.length === 0) return false;
+  const sent = paths.map((p) => p.replace(/^"|"$/g, ""));
+  return phoneMessages.some((m) => {
+    const message = splitAttachmentPaths(m);
+    const joined = splitAttachmentPaths(current.prompt);
+    if (message.body.trim() !== joined.body.trim()) return false;
+    const held = message.paths.map((p) => p.replace(/^"|"$/g, ""));
+    return [...joined.paths.map((p) => p.replace(/^"|"$/g, "")), ...sent].every((p) => held.includes(p));
+  });
+}
+
+function draftsFrom(path: string, cwd: string | null = null, phoneMessages: readonly string[] = []): Draft[] {
   const drafts: Draft[] = [];
   let current: Draft | null = null;
   let waiting: Entry[] = [];
@@ -525,6 +541,11 @@ function draftsFrom(path: string, cwd: string | null = null): Draft[] {
       continue;
     }
     const prompt = promptText(entry);
+    // A photo's path written as its own entry right after the text, before any reply: one message.
+    if (prompt !== null && current && isUnansweredPhotoPath(current, prompt, phoneMessages)) {
+      current.prompt = `${current.prompt}\n${prompt}`;
+      continue;
+    }
     if (prompt !== null) {
       current = {
         uuid: entry.uuid ?? String(drafts.length),
@@ -623,11 +644,19 @@ export function withoutRecordedCopies(
 export function transcriptTurns(
   sessionId: string,
   path: string,
-  opts: { limit: number; previewChars: number; working: boolean; before?: number; cwd?: string | null },
+  opts: {
+    limit: number;
+    previewChars: number;
+    working: boolean;
+    before?: number;
+    cwd?: string | null;
+    /** Messages sent from the phone with photos (text and paths), which say which text a path-only entry belongs to. */
+    phoneMessages?: readonly string[];
+  },
 ): Turn[] {
   let drafts: Draft[];
   try {
-    drafts = draftsFrom(path, opts.cwd ?? null);
+    drafts = draftsFrom(path, opts.cwd ?? null, opts.phoneMessages ?? []);
   } catch {
     return [];
   }
@@ -696,4 +725,27 @@ function resultInLine(line: string, toolUseId: string): string | null {
       return cleanText(textOf(block.content));
   }
   return null;
+}
+
+/** What the phone sent as one message each: a turn's text with the paths of the photos it was typed with. */
+export function phoneMessagesWithPhotos(db: DB, sessionId: string): string[] {
+  const rows = db
+    .query(
+      `SELECT t.id AS id, t.prompt AS prompt, a.path AS path FROM turns t
+       JOIN turn_attachments ta ON ta.turn_id = t.id
+       JOIN attachments a ON a.id = ta.attachment_id AND a.session_id = t.session_id
+       WHERE t.session_id = ? AND t.prompt IS NOT NULL AND a.path IS NOT NULL
+       ORDER BY t.started_at DESC, ta.position LIMIT 200`,
+    )
+    .all(sessionId) as { id: string; prompt: string; path: string }[];
+  const byTurn = new Map<string, { prompt: string; paths: string[] }>();
+  for (const r of rows) {
+    const turn = byTurn.get(r.id) ?? { prompt: r.prompt, paths: [] };
+    turn.paths.push(r.path);
+    byTurn.set(r.id, turn);
+  }
+  return [...byTurn.values()].map(({ prompt, paths }) => {
+    const body = splitAttachmentPaths(prompt.trim()).body.trim();
+    return [body, ...paths].filter((x) => x !== "").join("\n");
+  });
 }

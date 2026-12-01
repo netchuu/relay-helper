@@ -81,6 +81,7 @@ import type { SuggestionWatcher } from "./suggestion.ts";
 import type { TerminalLauncher } from "./terminalHost.ts";
 import { hasPieces, withoutOutput } from "./timeline.ts";
 import {
+  phoneMessagesWithPhotos,
   TRANSCRIPT_TURN_PREFIX,
   transcriptPathFor,
   transcriptStepResult,
@@ -473,7 +474,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         // Inclusive of `before`: a turn closed by the next prompt ends exactly when that one started.
         const rows = d.db
           .query(
-            "SELECT * FROM turns WHERE session_id = ? AND ended_at IS NOT NULL AND ended_at <= ? ORDER BY ended_at DESC LIMIT ?",
+            "SELECT * FROM turns WHERE session_id = ? AND ended_at IS NOT NULL AND ended_at <= ? ORDER BY ended_at DESC, rowid DESC LIMIT ?",
           )
           .all(sessionId, before ?? Number.MAX_SAFE_INTEGER, limit) as TurnRow[];
         const recorded = rows.map((r) => ({
@@ -495,6 +496,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           working: session.status === "working" && recorded.length === 0,
           before: oldest,
           cwd: session.cwd,
+          phoneMessages: phoneMessagesWithPhotos(d.db, sessionId),
         });
         // A turn with no known start can't be matched to its transcript copy by time; match by answer.
         const startless = d.db

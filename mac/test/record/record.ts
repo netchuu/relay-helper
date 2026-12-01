@@ -196,6 +196,51 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "queued-pair",
+    about:
+      "Two prompts typed while an answer is being written: Claude Code queues them and runs them after it.",
+    run: async (s) => {
+      const before = s.endedTurns();
+      s.type("Write a 300 word story about a lighthouse keeper. Do not use any tools.");
+      await sleep(600);
+      s.enter();
+      await s.until("the answer to start", () => s.pane().includes("⏺"), 30_000);
+      for (const text of ["Say A.", "Say B."]) {
+        s.type(text);
+        await sleep(400);
+        s.enter();
+        await sleep(600);
+      }
+      await s.until("the queued turns", () => s.endedTurns() >= before + 2, 120_000);
+      await sleep(2500);
+    },
+  },
+  {
+    name: "queued-photo",
+    about:
+      "A text, a message typed at the Mac and a photo's path, all typed while an answer is being written.",
+    run: async (s) => {
+      const before = s.endedTurns();
+      s.type("Write a 300 word story about a lighthouse keeper. Do not use any tools.");
+      await sleep(600);
+      s.enter();
+      await s.until("the answer to start", () => s.pane().includes("⏺"), 30_000);
+      s.type("look at this");
+      await sleep(400);
+      s.enter();
+      await sleep(600);
+      s.type("at the mac");
+      await sleep(400);
+      s.enter();
+      await sleep(600);
+      s.paste(join(s.dir, "red.png"));
+      await sleep(1200);
+      s.enter();
+      await s.until("the queued turns", () => s.endedTurns() >= before + 2, 120_000);
+      await sleep(2500);
+    },
+  },
+  {
     name: "failed-tool",
     about: "A tool that fails (a file that isn't there).",
     run: async (s) => {

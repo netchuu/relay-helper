@@ -250,5 +250,124 @@
         ]
       }
     ]
+  },
+  "queued-pair": {
+    "about": "Two prompts typed while an answer is being written: Claude Code queues them and runs them after it.",
+    "claudeVersion": "2.1.332",
+    "turns": [
+      {
+        "id": "tx:rec-queued-pair:9b52b78b-2ade-4d8f-b2a0-b5c607b3366f",
+        "sessionId": "rec-queued-pair",
+        "prompt": "Write a 300 word story about a lighthouse keeper. Do not use any tools.",
+        "summary": "**The Last Light at Harrow Point**\n\nFor forty-one years, Elias Brandt climbed the iron stairs of Harrow Point every evening, wound the clockwork, and lit the lamp before the sun slipped beneath the gray Atlantic. The work never changed, and he liked it that way.\n\nHis wife, Marta, had died the winter after the village school closed. Since then, the lighthouse had been his only company, its beam sweeping the water every ten seconds like a slow heartbeat. …",
+        "fullLength": 1616,
+        "truncated": true,
+        "stats": {
+          "durationMs": 4758,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218400000,
+        "endedAt": 1794218404758
+      },
+      {
+        "id": "tx:rec-queued-pair:509451de-8e94-45a2-8782-19375c4464e2",
+        "sessionId": "rec-queued-pair",
+        "prompt": "Say B.",
+        "summary": "A\nB",
+        "fullLength": 3,
+        "truncated": false,
+        "stats": {
+          "durationMs": 1077,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218404804,
+        "endedAt": 1794218405881
+      }
+    ]
+  },
+  "queued-photo": {
+    "about": "A text, a message typed at the Mac and a photo's path, all typed while an answer is being written.",
+    "claudeVersion": "2.1.332",
+    "turns": [
+      {
+        "id": "tx:rec-queued-photo:751e8ea7-1312-4416-93fc-75bf76372440",
+        "sessionId": "rec-queued-photo",
+        "prompt": "Write a 300 word story about a lighthouse keeper. Do not use any tools.",
+        "summary": "**The Last Light at Harrow Point**\n\nFor forty-one years, Silas Greave climbed the one hundred and twelve iron steps of Harrow Point each evening, wound the clockwork, and lit the lamp. He never missed a night, not even the night his wife, Ada, died in the spring.\n\nAfter the funeral, the mainland office sent letters about automation. A new buoy, they said, could do his job for less money. Silas read each letter at the kitchen table and put it in the stove. …",
+        "fullLength": 1438,
+        "truncated": true,
+        "stats": {
+          "durationMs": 4653,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218400001,
+        "endedAt": 1794218404654,
+        "thoughts": [
+          {
+            "kind": "thinking",
+            "label": "Thought for 1s",
+            "at": 1794218401247,
+            "id": "849a5cc7-aaf6-4cc4-9bc8-cb188410fb72",
+            "durationMs": 1246
+          }
+        ]
+      },
+      {
+        "id": "tx:rec-queued-photo:4f1f1050-94ef-435e-9e5a-bf5518f429d0",
+        "sessionId": "rec-queued-photo",
+        "prompt": "at the mac",
+        "summary": "I can't see your screen, so I don't know what you want me to look at. Could you paste the text here, or give me the file path? If it's an image, you can drag it into the chat or give me its path and I'll open it.",
+        "fullLength": 212,
+        "truncated": false,
+        "stats": {
+          "durationMs": 2277,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218404686,
+        "endedAt": 1794218406963,
+        "thoughts": [
+          {
+            "kind": "thinking",
+            "label": "Thought for 2s",
+            "at": 1794218406646,
+            "id": "0186abf5-4ae5-46d1-a324-5046aa4ea4da",
+            "durationMs": 1960
+          }
+        ]
+      },
+      {
+        "id": "tx:rec-queued-photo:0184e22a-85c3-4c00-bf0f-128511e30bac",
+        "sessionId": "rec-queued-photo",
+        "prompt": "[Image #1]",
+        "summary": "It looks like a solid red square with no text, shapes, or other content. It's the file `red.png` in your project folder, which git lists as untracked.\n\nWhat would you like me to do with it? For example, I could check its dimensions or colour value, or use it somewhere in the project.",
+        "fullLength": 284,
+        "truncated": false,
+        "stats": {
+          "durationMs": 1734,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218407018,
+        "endedAt": 1794218408752,
+        "thoughts": [
+          {
+            "kind": "thinking",
+            "label": "Thought for 1s",
+            "at": 1794218408282,
+            "id": "679f4cd2-485a-4e53-800e-34de4c8551da",
+            "durationMs": 1264
+          }
+        ]
+      }
+    ]
   }
 }

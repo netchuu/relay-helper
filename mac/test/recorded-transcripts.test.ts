@@ -35,7 +35,16 @@ describe("the recordings", () => {
       { claudeVersion: string }
     >;
     expect(Object.keys(index).sort()).toEqual(
-      ["background", "failed-tool", "image", "plain", "stop", "subagent"].sort(),
+      [
+        "background",
+        "failed-tool",
+        "image",
+        "plain",
+        "queued-pair",
+        "queued-photo",
+        "stop",
+        "subagent",
+      ].sort(),
     );
     const all: string[] = [];
     const jsonl: string[] = [];

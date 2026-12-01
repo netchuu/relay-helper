@@ -1,0 +1,71 @@
+[
+  {
+    "seq": 1,
+    "ts": 1793620000000,
+    "type": "turn.started",
+    "turnId": "t_q1",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Write a 300 word story about a lighthouse keeper.",
+    "startedAt": 1793620000000
+  },
+  {
+    "seq": 2,
+    "ts": 1793620004000,
+    "type": "turn.started",
+    "turnId": "t_q2",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Say A.",
+    "startedAt": 1793620004000
+  },
+  {
+    "seq": 3,
+    "ts": 1793620004001,
+    "type": "turn.started",
+    "turnId": "t_q3",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Say B.",
+    "startedAt": 1793620004001
+  },
+  {
+    "seq": 4,
+    "ts": 1793620004100,
+    "type": "turn.done",
+    "turn": {
+      "id": "t_q1",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "Write a 300 word story about a lighthouse keeper.",
+      "summary": "The Last Light",
+      "fullLength": 14,
+      "truncated": false,
+      "stats": {
+        "durationMs": 4000,
+        "toolCalls": 0,
+        "filesEdited": []
+      },
+      "failed": false,
+      "startedAt": 1793620000000,
+      "endedAt": 1793620004000
+    }
+  },
+  {
+    "seq": 5,
+    "ts": 1793620005100,
+    "type": "turn.done",
+    "turn": {
+      "id": "t_q3",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "Say B.",
+      "summary": "A\nB",
+      "fullLength": 3,
+      "truncated": false,
+      "stats": {
+        "durationMs": 1099,
+        "toolCalls": 0,
+        "filesEdited": []
+      },
+      "failed": false,
+      "startedAt": 1793620004001,
+      "endedAt": 1793620005100
+    }
+  }
+]
