@@ -1882,6 +1882,7 @@ write("agents-rows.json", {
     status: "busy",
     state: "working",
   }),
+  daemonStarting: agentRow(7, { id: "00000007", kind: "background", state: "working" }),
   daemonBlocked: agentRow(4, {
     pid: 57646,
     id: "00000004",

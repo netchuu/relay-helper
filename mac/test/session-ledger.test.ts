@@ -251,3 +251,53 @@ test("snapshots are taken only while a live session runs outside the helper", ()
   expect(worthLooking([{ id: "a", status: "ended" }])).toBe(false);
   expect(worthLooking([{ id: "a", status: "idle" }])).toBe(true);
 });
+
+test("a background agent's tool call after the turn ended does not open a turn", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.hook("s1", "Stop", {}, 20);
+  l.hook("s1", "PreToolUse", { agent_id: "a1" }, 30);
+  l.hook("s1", "PostToolUse", { agent_id: "a1" }, 40);
+  expect(l.status("s1")).toBe("idle");
+  l.snapshot([busy], 50);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a background agent's tool call does not close or change an open turn", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.hook("s1", "PostToolUse", { agent_id: "a1" }, 20);
+  l.snapshot([busy], 30);
+  expect(l.status("s1")).toBe("working");
+});
+
+test("a daemon row that has a state and no status yet is read from the state", () => {
+  const l = new SessionLedger();
+  l.snapshot([id(rows.daemonStarting as AgentRow)], 10);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([id(rows.daemonStarting as AgentRow, { state: "blocked" })], 20);
+  expect(l.status("s1")).toBe("waiting");
+});
+
+test("a session known only from hooks has no kind, so the shadow check makes no claim about it", () => {
+  const l = new SessionLedger();
+  const check = new ShadowCheck(l, () => {});
+  l.hook("s1", "SessionEnd", {}, 10);
+  expect(l.kind("s1")).toBeUndefined();
+  const reg = [{ id: "s1", status: "ended", kind: "background" }];
+  check.check(reg);
+  expect(check.check(reg)).toEqual([]);
+});
+
+test("the shadow check compares the kind of live sessions only", () => {
+  const l = new SessionLedger();
+  const check = new ShadowCheck(l, () => {});
+  l.snapshot([busy], 10);
+  const live = [{ id: "s1", status: "working", kind: "background" }];
+  check.check(live);
+  expect(check.check(live)[0]).toContain("kind ledger=interactive registry=background");
+  l.snapshot([id(rows.daemonStopped as AgentRow)], 20);
+  const ended = [{ id: "s1", status: "ended", kind: "interactive" }];
+  check.check(ended);
+  expect(check.check(ended)).toEqual([]);
+});

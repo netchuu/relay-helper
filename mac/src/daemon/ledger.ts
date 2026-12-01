@@ -14,7 +14,8 @@ export interface AgentRow {
 
 export interface LedgerEntry {
   status: SessionStatus;
-  kind: "interactive" | "background";
+  /** Unknown until a snapshot lists the session: a hook says nothing about it. */
+  kind?: "interactive" | "background";
   pid: number | null;
   waitingFor?: string;
   /** Background state from the snapshot: working, blocked, done, stopped, failed. */
@@ -83,6 +84,8 @@ export class SessionLedger {
   /** One hook, at the time it arrived (or `at`). */
   hook(id: string, event: string, payload: Record<string, unknown> = {}, at: number = this.now()): void {
     const e = this.entry(id, at);
+    // A background agent's tool calls arrive under the session's id, after its turn ended: they are not a turn.
+    if (typeof payload.agent_id === "string" && payload.agent_id && WORKING_HOOKS.has(event)) return;
     const set = (status: SessionStatus, turnOpen: boolean | null = e.turnOpen) => {
       e.status = status;
       e.turnOpen = turnOpen;
@@ -118,10 +121,13 @@ export class SessionLedger {
       e.missing = 0;
       if (row.state) e.state = row.state;
       else delete e.state;
+      // A daemon session that is still starting has a state and no status yet.
+      const rowStatus =
+        row.status ?? (row.state === "working" ? "busy" : row.state === "blocked" ? "waiting" : undefined);
       let status: SessionStatus;
       if (agentRowEnded(row)) status = "ended";
-      else if (row.status === "waiting") status = "waiting";
-      else if (row.status === "busy") status = e.turnOpen === false ? "idle" : "working";
+      else if (rowStatus === "waiting") status = "waiting";
+      else if (rowStatus === "busy") status = e.turnOpen === false ? "idle" : "working";
       else status = "idle";
       e.status = status;
       e.observedAt = startedAt;
@@ -149,7 +155,6 @@ export class SessionLedger {
       // No fact yet, so the first snapshot that started at or after `at` fills it in.
       e = {
         status: "idle",
-        kind: "interactive",
         pid: null,
         observedAt: at - 1,
         source: "hook",
@@ -215,7 +220,9 @@ export class ShadowCheck {
       const kind = s.kind ?? "interactive";
       const diff: string[] = [];
       if (entry.status !== s.status) diff.push(`status ledger=${entry.status} registry=${s.status}`);
-      if (kind !== "unknown" && entry.kind !== kind) diff.push(`kind ledger=${entry.kind} registry=${kind}`);
+      // An ended session's kind no longer matters, and a ledger that never saw a row doesn't know it.
+      const kindKnown = entry.kind && kind !== "unknown" && entry.status !== "ended" && s.status !== "ended";
+      if (kindKnown && entry.kind !== kind) diff.push(`kind ledger=${entry.kind} registry=${kind}`);
       if (diff.length === 0) {
         this.seen.delete(s.id);
         this.logged.delete(s.id);

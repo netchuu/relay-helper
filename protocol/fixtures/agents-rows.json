@@ -28,6 +28,15 @@
     "status": "busy",
     "state": "working"
   },
+  "daemonStarting": {
+    "cwd": "/Users/me/project",
+    "startedAt": 1796000000000,
+    "sessionId": "00000000-0000-4000-8000-000000000007",
+    "name": "chat 7",
+    "id": "00000007",
+    "kind": "background",
+    "state": "working"
+  },
   "daemonBlocked": {
     "cwd": "/Users/me/project",
     "startedAt": 1796000000000,
