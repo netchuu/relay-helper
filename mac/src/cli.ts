@@ -881,6 +881,12 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "push-test": {
+      if (isHelp(args)) {
+        console.log(USAGE);
+        return;
+      }
+      const unknown = args.find((a) => a.startsWith("-"));
+      if (unknown) throw new Error(`unknown option ${unknown}`);
       const res = await admin<{ sent: number }>(
         "push.test",
         args.length ? { title: "Relay", body: args.join(" ") } : {},
