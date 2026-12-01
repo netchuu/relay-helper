@@ -155,29 +155,6 @@
     "turnId": null,
     "heldAtMac": true
   },
-  "interruptPutBack": {
-    "via": "tmux",
-    "turnId": "t_put_back",
-    "putBack": true
-  },
-  "turnPutBack": {
-    "id": "t_put_back",
-    "sessionId": "4375b77a-1111-2222-3333-444455556666",
-    "prompt": "Rewrite the checkout in Svelte",
-    "summary": "",
-    "fullLength": 0,
-    "truncated": false,
-    "stats": {
-      "durationMs": 900,
-      "toolCalls": 0,
-      "filesEdited": []
-    },
-    "failed": false,
-    "startedAt": 1793619999100,
-    "endedAt": 1793620000000,
-    "stopped": true,
-    "putBack": true
-  },
   "interruptWezterm": {
     "via": "wezterm",
     "turnId": null

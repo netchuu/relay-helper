@@ -842,22 +842,6 @@ const sends = {
   sessionHeld: Session.parse({ ...session, heldAtMac: true, permissionMode: "bypassPermissions" }),
   // The phone's Stop held at the Mac: nothing stopped.
   interruptHeld: InterruptResult.parse({ via: "message", turnId: null, heldAtMac: true }),
-  // The phone's Stop right after a send: Claude Code took the prompt back, so the text goes back in the reply box.
-  interruptPutBack: InterruptResult.parse({ via: "tmux", turnId: "t_put_back", putBack: true }),
-  turnPutBack: Turn.parse({
-    id: "t_put_back",
-    sessionId: session.id,
-    prompt: "Rewrite the checkout in Svelte",
-    summary: "",
-    fullLength: 0,
-    truncated: false,
-    stats: { durationMs: 900, toolCalls: 0, filesEdited: [] },
-    failed: false,
-    startedAt: now - 900,
-    endedAt: now,
-    stopped: true,
-    putBack: true,
-  }),
   // The phone's Stop pressed as Esc in a WezTerm pane or a kitty window.
   interruptWezterm: InterruptResult.parse({ via: "wezterm", turnId: null }),
   interruptKitty: InterruptResult.parse({ via: "kitty", turnId: null }),
