@@ -578,6 +578,8 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
     "attachment.chunk": (params) => attempt(() => attachmentsOrFail().chunk(params)),
 
+    "attachment.body": (params) => attempt(() => attachmentsOrFail().body(params)),
+
     "attachment.end": (params) => attempt(() => attachmentsOrFail().end(params)),
 
     "attachment.discard": async (params, actor) => {

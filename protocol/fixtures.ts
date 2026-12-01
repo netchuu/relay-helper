@@ -660,6 +660,11 @@ const attachments = {
     params: RpcSchemas["attachment.chunk"].parse({ id: photo.id, index: 1, data: "AAECAwQFBgc=" }),
     result: AttachmentChunkAck.parse({ id: photo.id, index: 1, received: 2 }),
   },
+  // The whole file as one message (base64, shortened here) for a helper that says `attachmentBody`; the reply isn't relied on.
+  body: {
+    params: RpcSchemas["attachment.body"].parse({ id: photo.id, data: "AAECAwQFBgc=" }),
+    result: AttachmentChunkAck.parse({ id: photo.id, index: 0, received: 2 }),
+  },
   end: { params: RpcSchemas["attachment.end"].parse({ id: photo.id }), result: photo },
   // A picked attachment removed before Send: its upload, finished or not, goes from the computer. An older
   // helper doesn't know the method; the phone ignores that answer.

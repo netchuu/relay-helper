@@ -208,6 +208,8 @@ export const ATTACHMENTS_MAX = 10;
 export const ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024;
 /** Bytes in one chunk or `attachment.get` reply; as base64 JSON it fits one relay frame (256 KiB, cloud/src/index.ts). */
 export const ATTACHMENT_CHUNK_BYTES = 128 * 1024;
+/** The largest file sent as one `attachment.body` message: its base64 must fit a 64 MiB message. */
+export const ATTACHMENT_BODY_MAX_BYTES = 40 * 1024 * 1024;
 /** How long an unfinished upload is kept (ms). */
 export const ATTACHMENT_UPLOAD_TTL_MS = 60 * 60_000;
 /** How long a saved attachment is kept on the computer (ms). */
@@ -714,7 +716,7 @@ export const HostInfo = z.object({
   canStopBackgroundAgents: z.boolean().optional(),
   /** True when `session.chats` and `session.openChat` work here. An older helper lacks it: `/resume` keeps its warning. */
   canResumeChats: z.boolean().optional(),
-  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`. A phone ignores a name it doesn't know. */
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`. A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
@@ -1078,6 +1080,15 @@ export const RpcSchemas = {
     id: z.string(),
     index: z.number().int().nonnegative(),
     data: z.string().max(Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4 + 4),
+  }),
+  /**
+   * The whole file of an upload as one base64 message, for a helper that says `attachmentBody`. The phone sends it as
+   * acked pieces, so it resumes across reconnects, and calls `attachment.end` once the last piece is acked; the reply
+   * is not relied on. Replaces `attachment.chunk` for files up to ATTACHMENT_BODY_MAX_BYTES.
+   */
+  "attachment.body": z.object({
+    id: z.string(),
+    data: z.string().max(Math.ceil(ATTACHMENT_BODY_MAX_BYTES / 3) * 4 + 4),
   }),
   /** Finishes an upload: checks size and hash, saves the file (0600) under ~/.relay/attachments/<session>/. Result: AttachmentRef. */
   "attachment.end": z.object({ id: z.string() }),

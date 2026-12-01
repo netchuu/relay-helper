@@ -285,6 +285,40 @@ describe("uploading", () => {
   });
 });
 
+describe("uploading the whole file as one message", () => {
+  test("the body lands every chunk, and end saves the file", () => {
+    const s = store();
+    const bytes = randomBytes(ATTACHMENT_CHUNK_BYTES * 2 + 7);
+    const up = s.begin({ sessionId: SID, name: "big.jpg", size: bytes.length, sha256: sha(bytes) });
+    expect(s.body({ id: up.id, data: b64(bytes) }).received).toBe(3);
+    const ref = s.end({ id: up.id });
+    expect(readFileSync(ref.path)).toEqual(bytes);
+  });
+
+  test("the same body again, or after end, is harmless", () => {
+    const s = store();
+    const bytes = randomBytes(1000);
+    const up = s.begin({ sessionId: SID, name: "a.jpg", size: bytes.length, sha256: sha(bytes) });
+    s.body({ id: up.id, data: b64(bytes) });
+    s.body({ id: up.id, data: b64(bytes) });
+    s.end({ id: up.id });
+    expect(s.body({ id: up.id, data: b64(bytes) }).received).toBe(1);
+  });
+
+  test("a body of the wrong size or hash is refused", () => {
+    const s = store();
+    const bytes = randomBytes(1000);
+    const up = s.begin({ sessionId: SID, name: "a.jpg", size: bytes.length, sha256: sha(bytes) });
+    expect(refusal(() => s.body({ id: up.id, data: b64(bytes.subarray(1)) })).code).toBe("bad_request");
+    s.body({ id: up.id, data: b64(randomBytes(1000)) });
+    expect(refusal(() => s.end({ id: up.id })).code).toBe("conflict");
+  });
+
+  test("an unknown upload is not_found", () => {
+    expect(refusal(() => store().body({ id: "nope", data: "" })).code).toBe("not_found");
+  });
+});
+
 describe("sending", () => {
   test("up to 10 attachments, in the order given, repeats once; an 11th is refused", () => {
     const s = store();

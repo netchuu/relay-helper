@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
+  ATTACHMENT_BODY_MAX_BYTES,
   ATTACHMENT_CHUNK_BYTES,
   ATTACHMENT_KEEP_MS,
   ATTACHMENT_MAX_BYTES,
@@ -303,6 +304,23 @@ export class AttachmentStore {
     }
     got.chunks.add(p.index);
     return { id: r.id, index: p.index, received: got.chunks.size };
+  }
+
+  /** Writes the whole file from one message. The same body again writes the same bytes. */
+  body(p: { id: string; data: string }): AttachmentChunkAck {
+    const r = this.row(p.id);
+    if (!r) throw new AttachmentError("not_found", words.expired);
+    const chunks = chunkCount(r.size);
+    if (r.finished_at !== null) return { id: r.id, index: 0, received: chunks };
+    if (r.size > ATTACHMENT_BODY_MAX_BYTES || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data))
+      throw badRequest(words.damaged(r.name));
+    const bytes = Buffer.from(p.data, "base64");
+    if (bytes.length !== r.size) throw badRequest(words.damaged(r.name));
+    const path = this.partialPath(r.id);
+    if (!existsSync(path)) throw new AttachmentError("not_found", words.expired);
+    writeFileSync(path, bytes);
+    this.received.set(r.id, { chunks: new Set(Array.from({ length: chunks }, (_, i) => i)), complete: true });
+    return { id: r.id, index: 0, received: chunks };
   }
 
   /** Checks the size and hash and saves the file. Again after it succeeded: the same result. */

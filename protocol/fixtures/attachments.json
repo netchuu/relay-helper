@@ -30,6 +30,17 @@
       "received": 2
     }
   },
+  "body": {
+    "params": {
+      "id": "3f9a1c2e5b7d9f01",
+      "data": "AAECAwQFBgc="
+    },
+    "result": {
+      "id": "3f9a1c2e5b7d9f01",
+      "index": 0,
+      "received": 2
+    }
+  },
   "end": {
     "params": {
       "id": "3f9a1c2e5b7d9f01"

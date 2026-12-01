@@ -194,6 +194,46 @@ describe("pieces from the phone", () => {
   });
 });
 
+describe("a whole attachment file as one message", () => {
+  test("a message past one frame runs, and a frame right after its last piece waits for it", async () => {
+    const w = world();
+    const order: string[] = [];
+    const slow = async (method: string, params: unknown, actor: string) => {
+      if (method === "test.echo") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push(`body ${(params as { text: string }).text.length}`);
+        return { result: { ok: true } };
+      }
+      if (method === "test.after") order.push("after");
+      return w.rpc(method, params, actor);
+    };
+    const mac = new MacChannel(identity);
+    const phone = new PhoneChannel(identity.boxPublic);
+    phone.receiveHandshake(mac.receive(phone.hello()).reply as Uint8Array);
+    const session = new ClientSession(
+      () => {},
+      { rpc: slow, events: w.events, db: w.db, inbox: () => w.inbox },
+      () => order.push("closed"),
+    );
+    const sendPlain = async (text: string) => {
+      for (const m of mac.receive(phone.seal(text)).messages) await session.handle(m);
+    };
+    await sendPlain(JSON.stringify({ id: 1, method: "hello", params: { token: w.token } }));
+    const big = echo("b".repeat(2 * 1024 * 1024));
+    const outbox = new PieceOutbox();
+    const running: Promise<void>[] = [];
+    for (const piece of outbox.add(big))
+      for (const p of mac.receive(phone.sealAckedPiece(piece)).pieces) running.push(session.handlePiece(p));
+    await sendPlain(JSON.stringify({ id: 2, method: "test.after", params: {} }));
+    await Promise.all(running);
+    expect(order).toEqual([`body ${2 * 1024 * 1024}`, "after"]);
+  });
+
+  test("the helper says attachmentBody in its capabilities", async () => {
+    expect((await hostInfo()).capabilities).toContain("attachmentBody");
+  });
+});
+
 describe("the fixture", () => {
   const f = JSON.parse(readFileSync(join(import.meta.dir, "../../protocol/fixtures/e2e.json"), "utf8"));
 

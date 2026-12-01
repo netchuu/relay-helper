@@ -41,6 +41,8 @@ export class ClientSession {
   private outbox: PieceOutbox | null = null;
   /** Set once the phone has authenticated: it sends acked pieces only to a helper that says `phonePieces`. */
   private inbox: PieceInbox | null = null;
+  /** The message that came as pieces and is still running. */
+  private piecesRunning: Promise<void> = Promise.resolve();
   /** The phone said in `hello` it knows dialogs (`HelloParams.dialogs`). */
   dialogs = false;
 
@@ -64,9 +66,11 @@ export class ClientSession {
     private readonly sendPiece?: (piece: OutPiece) => void,
   ) {}
 
-  async handle(text: string): Promise<void> {
+  async handle(text: string, viaPieces = false): Promise<void> {
+    // A message that came as pieces is already bounded by the inbox; one frame is bounded by the relay's limit.
+    if (!viaPieces) await this.piecesRunning;
     if (this.closed) return;
-    if (text.length > MAX_MESSAGE) return this.fatal("message too large");
+    if (!viaPieces && text.length > MAX_MESSAGE) return this.fatal("message too large");
     let req: RpcRequest;
     try {
       const raw: unknown = JSON.parse(text);
@@ -151,7 +155,11 @@ export class ClientSession {
     const lost = this.inbox.takeLost();
     if (lost > 0) log.warn("phone messages never arrived", { lost });
     if (taken.ack) this.send(JSON.stringify({ type: "ack", ...taken.ack }), false);
-    if (taken.text !== null) await this.handle(taken.text);
+    if (taken.text === null) return;
+    // A frame sent right after the last piece (the phone's `attachment.end`) runs once this message has.
+    const running = this.handle(taken.text, true);
+    this.piecesRunning = running.catch(() => {});
+    await running;
   }
 
   /** The link to the relay came back: everything still unacked goes out again, in order. */
