@@ -42,12 +42,14 @@ import {
 } from "./paneTerminals.ts";
 import {
   afterBreak,
+  isRule,
   noKeySincePrompt,
   type PromptOptions,
   promptDraft,
   promptHoldsText,
   promptSuggestionRead,
   promptTextRead,
+  styledLine,
 } from "./promptLine.ts";
 import type { SessionRecord } from "./registry.ts";
 import {
@@ -131,8 +133,8 @@ export interface DeliverOptions {
   onLost?: () => void;
 }
 
-/** Claude Code needs this long after an Esc before it takes keys as a new message (it is still handling the interrupt). */
-export const ESC_SETTLE_MS = 1500;
+/** After an Esc Claude Code is still handling the interrupt and loses keys; a message waits for its screen to settle, this long at most. */
+export const ESC_WAIT_MAX_MS = 1500;
 
 /** A typed message whose prompt hook hasn't arrived by now is checked, and gets Enter once more. */
 export const SUBMIT_WAIT_MS = 4000;
@@ -148,7 +150,13 @@ export type Procs = () => Promise<Proc[]>;
 export type PaneTtys = Map<string, string | null>;
 
 export interface TypeOps {
-  pty(socketPath: string, token: string, pid: number, text: string): Promise<TypeReply>;
+  pty(
+    socketPath: string,
+    token: string,
+    pid: number,
+    text: string,
+    opts?: { stash?: boolean },
+  ): Promise<TypeReply>;
   /** The screen of a chat in a Relay host or `relay wrap`; null when it can't be read (an older `relay shell`). */
   ptyScreen?(socketPath: string, token: string): Promise<string | null>;
   /** The pane's visible text; null when the pane can't be read (it's gone). */
@@ -238,7 +246,7 @@ export const defaultGuiOps: GuiOps = {
 };
 
 export const defaultTypeOps: TypeOps = {
-  pty: (socketPath, token, pid, text) => typeIntoPty(socketPath, token, pid, text),
+  pty: (socketPath, token, pid, text, opts) => typeIntoPty(socketPath, token, pid, text, opts),
   ptyScreen: (socketPath, token) => ptyScreenOf(socketPath, token),
   tmuxScreen,
   tmux: tmuxType,
@@ -313,12 +321,10 @@ export async function deliver(
   // macOS hides the desktop app's and the editor's windows while the Mac is locked, so they can't be typed into.
   let hidden = false;
   if (opts.preferTyping) {
-    await settleAfterEscape(session.id, ops);
+    await settleAfterEscape(session, ops);
     const typed = await typeIntoTerminal(session, text, opts, ops);
     if (typed) {
-      const submitted = await confirmSubmitted(session, text, typed.route, opts, ops);
-      if (submitted === false) leftUnsent.set(session.id, text);
-      else leftUnsent.delete(session.id);
+      const submitted = await confirmSubmitted(session, text, typed.route, opts, ops, typed.cleared);
       const unsent = submitted === false || (typed.partial && submitted !== true);
       return unsent ? { via: typed.route, submitted: false } : { via: typed.route };
     }
@@ -369,29 +375,67 @@ export async function deliver(
   return { via: "socket" };
 }
 
-/** A message sent right after a Stop waits until Claude Code is done with the Esc: keys typed into it meanwhile get lost. */
-async function settleAfterEscape(sessionId: string, ops: TypeOps): Promise<void> {
-  const at = lastEscape.get(sessionId);
+/** A message sent right after a Stop waits until the screen stops changing: keys typed into the interrupt get lost. */
+async function settleAfterEscape(session: SessionRecord, ops: TypeOps): Promise<void> {
+  const at = lastEscape.get(session.id);
   if (at === undefined) return;
-  const wait = ESC_SETTLE_MS - (Date.now() - at);
-  if (wait > 0) await (ops.sleep ?? Bun.sleep)(wait);
+  const sleep = ops.sleep ?? Bun.sleep;
+  const end = at + ESC_WAIT_MAX_MS;
+  const route = routesFor(session, typeWire(ops))[0];
+  let before: string | null | undefined;
+  for (let polls = 0; polls < ESC_WAIT_MAX_MS / ESC_POLL_MS && Date.now() < end; polls++) {
+    const now = route ? ((await route.read().catch(() => null))?.screen ?? null) : null;
+    if (now !== null && now === before) return;
+    before = now;
+    await sleep(Math.min(ESC_POLL_MS, Math.max(0, end - Date.now())));
+  }
 }
 
-/** Whether `draft` (the prompt's text) still holds the message that was typed. */
-function holdsMessage(draft: string | null, text: string): boolean {
-  if (!draft) return false;
+const ESC_POLL_MS = 150;
+
+/** Whether `re` matches the lines under the prompt's bottom rule (the footer), not the conversation above. */
+function footerSays(screen: string, re: RegExp): boolean {
+  const lines = screen.split("\n").map((l) => styledLine(l).text);
+  let rule = -1;
+  lines.forEach((l, i) => {
+    if (isRule(l)) rule = i;
+  });
+  return rule >= 0 && re.test(lines.slice(rule + 1).join("\n"));
+}
+
+/** How the prompt was cleared for the message: the draft stashed (the prompt was empty), or left in place with the message after it. */
+type Cleared = "stash" | "break";
+
+const STUB = /^\[Pasted text #\d+( \+\d+ lines)?\]$/;
+
+/**
+ * Whether `draft` (the prompt's text) still holds the whole message that was typed (a long paste shows as a stub).
+ * After a stash the prompt is the message alone, so a draft that merely contains it is the person's own; after a
+ * break the message is the last line of the prompt.
+ */
+function holdsMessage(shownDraft: string | null, text: string, cleared?: Cleared): boolean {
+  if (!shownDraft) return false;
   const squash = (t: string) => t.replace(/\s+/g, " ").trim();
-  const head = squash(text.split("\n").find((l) => l.trim()) ?? text).slice(0, 30);
-  return head !== "" && squash(draft).includes(head);
+  const { body, paths } = splitAttachmentPaths(text);
+  // A pasted image path shows as "[Image #N]"; compare without the marks.
+  const draft = paths.length > 0 ? shownDraft.replace(/\[Image #\d+\]/g, "") : shownDraft;
+  const sent = squash(body);
+  const shown = squash(draft);
+  const stubbed = body.includes("\n") || body.length > STUB_MIN_CHARS;
+  if (cleared === "stash") return (sent !== "" && shown === sent) || (stubbed && STUB.test(shown));
+  if (cleared === "break") {
+    const lines = draft.trimEnd().split("\n");
+    const count = body.trim().split("\n").length;
+    const tail = squash(lines.slice(-count).join("\n"));
+    if (stubbed && STUB.test(shown)) return true;
+    return lines.length > count && ((sent !== "" && tail === sent) || (stubbed && STUB.test(tail)));
+  }
+  if (sent !== "" && shown.includes(sent)) return true;
+  // Claude Code shows a long or multi-line paste as a stub; a stub next to other text is the person's own.
+  return stubbed && STUB.test(shown);
 }
 
-/** Per session, the text the helper typed and could not get submitted. */
-const leftUnsent = new Map<string, string>();
-
-/** The prompt was submitted at the Mac, so no copy of ours is waiting any more. */
-export function clearLeftUnsent(sessionId: string): void {
-  leftUnsent.delete(sessionId);
-}
+const STUB_MIN_CHARS = 800;
 
 /** Whether the prompt holds exactly this message and nothing else: a copy of it left unsent, not someone's draft. */
 function isThisMessage(draft: string, text: string): boolean {
@@ -399,7 +443,7 @@ function isThisMessage(draft: string, text: string): boolean {
   return squash(text) !== "" && squash(draft) === squash(text);
 }
 
-/** The prompt's text after typing, when the route can show it (tmux, iTerm2); undefined for `relay shell`. */
+/** The prompt's text after typing; undefined when the route's screen can't be read. */
 async function promptAfterTyping(
   session: SessionRecord,
   route: TerminalRoute,
@@ -408,7 +452,7 @@ async function promptAfterTyping(
   const read = await routesFor(session, typeWire(ops))
     .find((r) => r.kind === route)
     ?.read();
-  if (read?.screen == null) return route === "pty" ? undefined : null;
+  if (read?.screen == null) return undefined;
   return promptDraft(read.screen);
 }
 
@@ -429,6 +473,7 @@ async function confirmSubmitted(
   route: TerminalRoute,
   opts: DeliverOptions,
   ops: TypeOps,
+  cleared?: Cleared,
 ): Promise<boolean | null> {
   const { submitted } = opts;
   if (!submitted || !ops.sleep) return null;
@@ -444,13 +489,13 @@ async function confirmSubmitted(
   // A command may open a menu or print and settle without a prompt hook; the send watch decides, not a second Enter.
   if (text.startsWith("/")) return null;
   const shown = await promptAfterTyping(session, route, ops);
-  // Readable and the text is gone: it went in some other way (the hook was late); nothing to press.
-  if (shown !== undefined && !holdsMessage(shown, text)) return null;
+  // Unreadable, or the text is gone (the hook was late): nothing to press.
+  if (shown === undefined || !holdsMessage(shown, text, cleared)) return null;
   log.warn("typed message not submitted, pressing Enter again", { sessionId: session.id, route });
   if (!(await pressEnter(session, route, ops))) return null;
   if (await waitFor()) return true;
   const after = await promptAfterTyping(session, route, ops);
-  if (after === undefined || holdsMessage(after, text)) {
+  if (holdsMessage(after ?? null, text, cleared)) {
     log.warn("typed message still unsent", { sessionId: session.id, route });
     return false;
   }
@@ -545,15 +590,16 @@ const MODEL_QUESTION_WAIT_MS = 3000;
 const MODEL_QUESTION_POLL_MS = 250;
 
 /**
- * Types into the session's own terminal at once; null when none is reachable. A draft the person typed is stashed
- * first (Claude Code brings it back by itself when the message is sent); a route that can't stash types after it.
+ * Types into the session's own terminal at once; null when none is reachable. Every message is typed after Claude
+ * Code's stash key (Ctrl+S), which sets a draft aside, brings it back once the message is sent, and does nothing on an
+ * empty prompt or a suggestion. Only a held stash on an empty prompt is left alone: the key would bring it back.
  */
 async function typeIntoTerminal(
   session: SessionRecord,
   text: string,
   opts: DeliverOptions,
   ops: TypeOps,
-): Promise<{ route: TerminalRoute; partial?: true } | null> {
+): Promise<{ route: TerminalRoute; partial?: true; cleared?: Cleared } | null> {
   for (const route of routesFor(session, typeWire(ops))) {
     const ready = await route.probe();
     if (!ready) continue;
@@ -566,45 +612,58 @@ async function typeIntoTerminal(
     if (seen !== null && seen.trim() !== "" && promptTextRead(seen) === undefined) {
       throw new DialogOpen("Claude Code's prompt isn't showing");
     }
-    const draft = seen === null ? null : promptDraft(seen, plainOpts(session.id, route, ops));
     // The same message sent again while its unsent copy sits there: press Enter for that copy, don't type another.
-    // On a plain-text tab only text we left counts: Enter doesn't submit Claude's suggestion.
-    const shown = route.plainText
-      ? ready.screen !== null &&
-        (leftUnsent.get(session.id) === text ||
-          draftKept.get(session.id) === text.replace(/\s+/g, " ").trim())
-        ? promptDraft(ready.screen)
-        : null
-      : draft;
+    const shown = seen !== null && promptHoldsText(seen) ? promptTextRead(seen) : undefined;
     if (shown && isThisMessage(shown, text) && (await ready.key("enter").catch(() => false))) {
       return { route: route.kind };
     }
-    if (draft && opts.terminalOnly) throw new DraftInPrompt("there is text in the prompt");
+    const draft = seen === null ? null : promptDraft(seen);
+    // Refusing a command is the one delivery check that still tells a grey suggestion from typing on a plain-text tab.
+    if (opts.terminalOnly && seen !== null && promptDraft(seen, plainOpts(session.id, route, ops)) !== null)
+      throw new DraftInPrompt("there is text in the prompt");
     let body = text;
+    let cleared: Cleared | undefined;
     // Claude Code's own put-back prompt is cleared, not stashed: a stash would bring it back after every message.
     const putBackText = putBack.get(session.id);
     const isPutBack = draft !== null && draft.replace(/\s+/g, " ").trim() === putBackText;
-    if (draft && isPutBack && (await emptied(session, route, ready, ops, "clear"))) {
+    const stashHeld = seen !== null && footerSays(seen, /draft stashed/);
+    if (isPutBack && (await emptied(session, route, ready, ops, "clear"))) {
       putBack.delete(session.id);
       draftKept.delete(session.id);
-    } else if (draft && (route.kind !== "pty" || isPutBack)) {
-      // `relay shell` stashes a draft it saw typed by itself, but not one Claude Code drew.
-      if (await emptied(session, route, ready, ops, "stash")) {
-        if (route.plainText) draftKept.set(session.id, draft.replace(/\s+/g, " ").trim());
-      } else body = afterBreak(text);
-    }
+    } else if (stashHeld) {
+      // A held stash comes back on another Ctrl+S: leave it, and type after a break if the prompt shows text.
+      if (draft && !opts.terminalOnly) {
+        body = afterBreak(text);
+        cleared = "break";
+      }
+    } else if (route.kind !== "pty") {
+      // A `relay shell` or `relay wrap` host presses the stash key itself, in the same request as the text.
+      if (draft) {
+        if (await emptied(session, route, ready, ops, "stash")) {
+          cleared = "stash";
+          // A grey suggestion reads as a draft on a plain-text tab: only text the tab's own checks call a draft is kept.
+          const typedDraft = route.plainText
+            ? promptDraft(seen ?? "", plainOpts(session.id, route, ops))
+            : null;
+          if (typedDraft !== null) draftKept.set(session.id, typedDraft.replace(/\s+/g, " ").trim());
+        } else {
+          body = afterBreak(text);
+          cleared = "break";
+        }
+      } else await ready.key("stash").catch(() => false);
+    } else cleared = "stash";
     if (route.plainText) phoneTyped.set(session.id, text.replace(/\s+/g, " ").trim());
-    const outcome = await ready.type(body);
-    if (outcome === "sent") return { route: route.kind };
-    if (outcome === "partial") return { route: route.kind, partial: true };
+    const outcome = await ready.type(body, { stash: !stashHeld });
+    if (outcome === "sent") return { route: route.kind, ...(cleared ? { cleared } : {}) };
+    if (outcome === "partial") return { route: route.kind, partial: true, ...(cleared ? { cleared } : {}) };
     log.info("typing failed", { sessionId: session.id, route: route.kind });
   }
   return null;
 }
 
 /**
- * Presses the stash key and checks that the prompt is empty after it (a Claude Code without the key, or a lost key,
- * leaves the draft there, and the message would run into it). A route with no screen to read is taken at its word.
+ * Presses `key` and waits for the prompt to be empty (a Claude Code without the key, or a lost key, leaves the draft
+ * there, and the message would run into it); a route with no screen to read is taken at its word.
  */
 async function emptied(
   session: SessionRecord,
@@ -614,14 +673,20 @@ async function emptied(
   key: "stash" | "clear",
 ): Promise<boolean> {
   if (!(await ready.key(key).catch(() => false))) return false;
-  await (ops.sleep ?? Bun.sleep)(STASH_SETTLE_MS);
-  const after = await route.read().catch(() => null);
-  if (after?.screen == null) return true;
-  return promptDraft(after.screen, plainOpts(session.id, route, ops)) === null;
+  for (let waited = 0; waited < STASH_WAIT_MAX_MS; waited += STASH_POLL_MS) {
+    await (ops.sleep ?? Bun.sleep)(STASH_POLL_MS);
+    const after = await route.read().catch(() => null);
+    if (after?.screen == null) return true;
+    // A tab with no attributes can't tell a suggestion Ctrl+S leaves from a draft that stayed: take the key at its word.
+    if (key === "stash" && route.plainText) return true;
+    if (promptDraft(after.screen, key === "clear" ? plainOpts(session.id, route, ops) : {}) === null)
+      return true;
+  }
+  return false;
 }
 
-/** Claude Code takes the stash key before the keys that follow it. */
-const STASH_SETTLE_MS = 150;
+const STASH_POLL_MS = 50;
+const STASH_WAIT_MAX_MS = 300;
 
 /** Per session, the draft a stash put back in a tab that can't tell it from a suggestion: it is typed text. */
 const draftKept = new Map<string, string>();
@@ -666,7 +731,8 @@ type TypeOutcome = "sent" | "partial" | "failed";
 interface ReplyReady {
   /** The prompt's screen; null when it can't be read. */
   screen: string | null;
-  type(text: string): Promise<TypeOutcome>;
+  /** `stash: false` keeps a relay host from pressing its stash key first. */
+  type(text: string, opts?: { stash?: boolean }): Promise<TypeOutcome>;
   key(key: KeyName): Promise<boolean>;
 }
 
@@ -881,10 +947,10 @@ function routesFor(session: SessionRecord, wire: Wire): ReplyRoute[] {
         hiddenAttach?.touchSocket(t.socket);
         return {
           screen: null,
-          type: async (text) => {
+          type: async (text, typeOpts) => {
             let reply: TypeReply | null = null;
             try {
-              reply = (await wire.ptyType?.(t.socket, t.token, pid, text)) ?? null;
+              reply = (await wire.ptyType?.(t.socket, t.token, pid, text, typeOpts)) ?? null;
             } catch {
               // the tab is gone; try the next route
             }
@@ -915,7 +981,7 @@ function routesFor(session: SessionRecord, wire: Wire): ReplyRoute[] {
         if (!(await claudeIsInFrontInPane(session, wire))) return null;
         return {
           screen,
-          type: async (text) => {
+          type: async (text, typeOpts) => {
             try {
               await wire.tmuxType?.(socket, pane, text);
               return wire.tmuxType ? "sent" : "failed";
@@ -949,7 +1015,7 @@ function routesFor(session: SessionRecord, wire: Wire): ReplyRoute[] {
         if (!(await claudeIsInPaneTerminal(session, target, wire))) return null;
         return {
           screen,
-          type: async (text) => {
+          type: async (text, typeOpts) => {
             if (!wire.paneType) return "failed";
             try {
               await wire.paneType(target, text);
@@ -1268,7 +1334,8 @@ export async function stopBackgroundShell(
     if (detectDialog(first) || readTasksPanel(first) || promptTextRead(first) === undefined)
       return answer("unreachable", TASK_WORDS.covered);
     if (promptDraft(first, plainOpts(session.id, route, ops))) return answer("unreachable", TASK_WORDS.draft);
-    if ((await ready.type("/tasks")) !== "sent") return answer("unreachable", TASK_WORDS.notOpened);
+    if ((await ready.type("/tasks", { stash: false })) !== "sent")
+      return answer("unreachable", TASK_WORDS.notOpened);
     const panelNow = async () => {
       for (let i = 0; i < TASKS_POLLS; i++) {
         await sleep(TASKS_SETTLE_MS);
@@ -1324,7 +1391,8 @@ export async function askToStopTask(
     if (promptDraft(screen, plainOpts(session.id, route, ops)))
       return { sent: false, message: TASK_WORDS.draft };
     const text = stopRequestText(taskId);
-    if ((await ready.type(text)) !== "sent") return { sent: false, message: TASK_WORDS.notStopped };
+    if ((await ready.type(text, { stash: false })) !== "sent")
+      return { sent: false, message: TASK_WORDS.notStopped };
     return { sent: true };
   }
   return { sent: false, message: NO_TERMINAL };
@@ -1659,21 +1727,25 @@ export async function pressEscape(
   return null;
 }
 
-/** Notes the Esc, so a message sent right after it waits (ESC_SETTLE_MS). */
+/** Notes the Esc, so a message sent right after it waits for the screen to settle. */
 function pressed(session: SessionRecord, route: EscapeRoute): EscapeRoute {
   lastEscape.set(session.id, Date.now());
   return route;
 }
 
-/** Asks `relay shell` to type `text` at once; a draft in its prompt is stashed first. */
+/** Asks `relay shell` to type `text` at once, after its stash key unless `stash` is false. */
 export function typeIntoPty(
   socketPath: string,
   token: string,
   pid: number,
   text: string,
-  opts: { timeoutMs?: number } = {},
+  opts: { timeoutMs?: number; stash?: boolean } = {},
 ): Promise<TypeReply> {
-  return requestPty(socketPath, { token, text, pid, force: true }, opts.timeoutMs);
+  return requestPty(
+    socketPath,
+    { token, text, pid, force: true, ...(opts.stash === false ? { stash: false } : {}) },
+    opts.timeoutMs,
+  );
 }
 
 /** The screen text of a Relay host or `relay wrap`; null when the socket doesn't answer the screen request. */

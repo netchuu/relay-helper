@@ -134,14 +134,14 @@ describe("typed, arrival not seen: submitted:false, no inbox", () => {
     expect(box.state.connections).toBe(0);
   });
 
-  test("relay shell whose hook never comes, even after the second Enter", async () => {
+  test("relay shell whose screen can't be read gets no second Enter", async () => {
     const box = await inbox();
     const s = sessionWith({ pty: "/tmp/pty.sock", ptyToken: "tok", claudePid: 4242, socket: box.path });
     const ops = termOps({
       pty: async () => ({ ok: true }),
       enterPty: async () => ({ ok: true }),
     });
-    expect(await deliver(s, "hello", opts(), ops)).toEqual({ via: "pty", submitted: false });
+    expect(await deliver(s, "hello", opts(), ops)).toEqual({ via: "pty" });
     expect(box.state.connections).toBe(0);
   });
 

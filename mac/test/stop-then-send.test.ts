@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   DeliveryError,
   deliver,
-  ESC_SETTLE_MS,
+  ESC_WAIT_MAX_MS,
   type KeyOps,
   pressEscape,
   type TypeOps,
@@ -54,6 +54,7 @@ function terminals(where: Where, opts: { eatsEnter: number }) {
       typedNow(text);
       return { ok: true };
     },
+    ptyScreen: async () => shown(),
     tmuxScreen: async () => shown(),
     tmux: async (_s, _p, text) => {
       log.push(`type:${text}`);
@@ -110,16 +111,16 @@ const base = { idleSeconds: null, userTypingNow: false, preferTyping: true } as 
 
 for (const where of ["pty", "tmux", "iterm"] as const) {
   describe(`Stop, then a message (${where})`, () => {
-    test("a send within a second of the Stop waits for Claude Code to settle, then is typed and submitted", async () => {
+    test("a send right after the Stop waits for the screen to settle, then is typed and submitted", async () => {
       const session = sessionVia(where, `stop-${where}-1`);
       const t = terminals(where, { eatsEnter: 0 });
       await pressEscape(session, keys(t.log));
       const res = await deliver(session, "Ok", { ...base, submitted: () => t.hook() }, t.ops);
       expect(res.via).toBe(where);
       expect(res.submitted).toBeUndefined();
-      // It waited out most of ESC_SETTLE_MS before typing.
-      expect(t.sleeps[0]).toBeGreaterThan(ESC_SETTLE_MS - 1000);
-      expect(t.sleeps[0]).toBeLessThanOrEqual(ESC_SETTLE_MS);
+      // It waited for the screen to stop changing, never past the ceiling, before typing.
+      expect(t.sleeps.length).toBeGreaterThan(0);
+      expect(t.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(ESC_WAIT_MAX_MS);
       expect(t.log).toEqual(["esc", "type:Ok"]);
       expect(t.hook()).toBe(true);
     });

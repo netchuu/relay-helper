@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { insideRelayPty, parseWrapArgs, TerminalModes, typedPart } from "../src/shell/ptyWrap.ts";
+import { insideRelayPty, parseWrapArgs, TerminalModes } from "../src/shell/ptyWrap.ts";
 
 // `relay wrap` runs a stand-in for Claude Code in a pty of its own, inside a pty that plays the person's terminal.
 
@@ -116,17 +116,6 @@ describe("wrap arguments", () => {
     expect(insideRelayPty({ RELAY_PTY: "/h/pty/h-0a1b2c3d.sock" })).toBe(true);
     expect(insideRelayPty({ RELAY_PTY: "/h/pty/123.sock" })).toBe(false);
     expect(insideRelayPty({})).toBe(false);
-  });
-});
-
-describe("what counts as typing", () => {
-  test("replies to queries, focus and mouse reports are not typing", () => {
-    expect(typedPart("\x1b[I\x1b[O")).toBe("");
-    expect(typedPart("\x1b[?62;4c\x1b[12;40R")).toBe("");
-    expect(typedPart("\x1b]11;rgb:0000/0000/0000\x1b\\")).toBe("");
-    expect(typedPart("\x1b[<0;10;5M\x1b[<0;10;5m")).toBe("");
-    expect(typedPart("a\x1b[Ib")).toBe("ab");
-    expect(typedPart("\x1b[A")).toBe("\x1b[A");
   });
 });
 

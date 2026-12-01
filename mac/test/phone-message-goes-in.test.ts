@@ -34,11 +34,12 @@ function rig(env: HookEnv) {
   return { db, events, registry, queue, session: registry.get("s1") as SessionRecord };
 }
 
-/** A terminal whose prompt holds `prompt`; Ctrl+S empties it and Claude Code brings it back when a message is sent. */
+/** A terminal whose prompt holds `prompt`; Ctrl+S empties it (a suggestion stays) and Claude Code brings it back when a message is sent. */
 function terminal(prompt: string) {
   const state = { prompt, stashed: "", log: [] as string[] };
   const stash = () => {
     state.log.push("stash");
+    if (state.prompt.includes("\u001b[2m")) return; // nothing to put aside on a suggestion
     state.stashed = state.prompt;
     state.prompt = "";
   };
@@ -81,10 +82,10 @@ describe("what the phone's message does with the prompt", () => {
     expect(t.state.prompt).toBe("also check the signup");
   });
 
-  test("only the suggestion is shown: typed at once, nothing stashed or put back", async () => {
+  test("only the suggestion is shown: stash is pressed (it does nothing there) and the message typed", async () => {
     const t = terminal("\u001b[7mc\u001b[27m\u001b[2montinue, but use edit tool\u001b[22m");
     expect(await deliver(rig(TMUX).session, "deploy it", opts, t.ops)).toEqual({ via: "tmux" });
-    expect(t.state.log).toEqual(["type:deploy it"]);
+    expect(t.state.log).toEqual(["stash", "type:deploy it"]);
     expect(t.state.prompt).toBe("");
   });
 
@@ -109,7 +110,7 @@ describe("what the phone's message does with the prompt", () => {
 });
 
 describe("a kept draft after the person sent it", () => {
-  test("Claude Code suggests the same text later: it is a suggestion, nothing is stashed", async () => {
+  test("Claude Code suggests the same text later: it is a suggestion, so only the stash key is pressed", async () => {
     const t = terminal("commit this");
     let noKey = false;
     t.ops.noKeySincePrompt = () => noKey;
@@ -119,7 +120,60 @@ describe("a kept draft after the person sent it", () => {
     t.state.log.length = 0;
     noKey = true;
     await deliver(session, "two", opts, t.ops);
-    expect(t.state.log).toEqual(["type:two"]);
+    expect(t.state.log).toEqual(["stash", "type:two"]);
+  });
+});
+
+describe("a late prompt hook and the person's own draft", () => {
+  const late = { ...opts, submitted: () => false, submitWaitMs: 0 };
+
+  test("a short reply found inside the stashed draft that came back is not pressed Enter for", async () => {
+    const t = terminal("look at the token");
+    t.ops.tmuxEnter = async () => void t.state.log.push("enter");
+    await deliver(rig(TMUX).session, "ok", late, t.ops);
+    expect(t.state.log).toEqual(["stash", "type:ok"]);
+  });
+
+  test("the message left alone in the prompt after a stash still gets Enter", async () => {
+    const t = terminal("look at the token");
+    t.ops.tmuxEnter = async () => void t.state.log.push("enter");
+    t.ops.tmux = async (_s, _p, text) => {
+      t.state.log.push(`type:${text}`);
+      t.state.prompt = text;
+    };
+    await deliver(rig(TMUX).session, "ok", late, t.ops);
+    expect(t.state.log).toEqual(["stash", "type:ok", "enter"]);
+  });
+
+  test("a caption with an image shown as [Image #1] after a stash still gets Enter", async () => {
+    const t = terminal("look at the token");
+    t.ops.tmuxEnter = async () => void t.state.log.push("enter");
+    t.ops.tmux = async (_s, _p, text) => {
+      t.state.log.push(`type:${text}`);
+      t.state.prompt = "ok [Image #1]";
+    };
+    const message = "ok\n/Users/me/.relay/attachments/abc/photo.png";
+    await deliver(rig(TMUX).session, message, late, t.ops);
+    expect(t.state.log.at(-1)).toBe("enter");
+  });
+
+  test("after a break, the message on its own line below the draft gets Enter; a draft ending in it does not", async () => {
+    const t = terminal("my draft");
+    t.ops.tmuxStash = async () => void t.state.log.push("stash");
+    t.ops.tmuxEnter = async () => void t.state.log.push("enter");
+    t.ops.tmux = async (_s, _p, text) => {
+      t.state.log.push(`type:${text}`);
+      t.state.prompt = `my draft${text}`;
+    };
+    await deliver(rig(TMUX).session, "ok", late, t.ops);
+    expect(t.state.log).toEqual(["stash", "type:\n\nok", "enter"]);
+
+    const u = terminal("say ok");
+    u.ops.tmuxStash = async () => void u.state.log.push("stash");
+    u.ops.tmuxEnter = async () => void u.state.log.push("enter");
+    u.ops.tmux = async (_s, _p, text) => void u.state.log.push(`type:${text}`);
+    await deliver(rig(TMUX).session, "ok", late, u.ops);
+    expect(u.state.log).toEqual(["stash", "type:\n\nok"]);
   });
 });
 
@@ -162,7 +216,7 @@ describe("a kept draft and the UserPromptSubmit hook", () => {
     expect(t.state.log).toEqual(["stash", "type:two"]);
   });
 
-  test("a draft the person edits before sending is forgotten, so the same suggestion later is not stashed", async () => {
+  test("a draft the person edits before sending is forgotten, so the same suggestion later is only a suggestion", async () => {
     const t = terminal("commit this");
     let noKey = false;
     t.ops.noKeySincePrompt = () => noKey;
@@ -173,7 +227,7 @@ describe("a kept draft and the UserPromptSubmit hook", () => {
     t.state.log.length = 0;
     noKey = true;
     await deliver(r.session, "two", opts, t.ops);
-    expect(t.state.log).toEqual(["type:two"]);
+    expect(t.state.log).toEqual(["stash", "type:two"]);
   });
 });
 
@@ -267,4 +321,46 @@ describe("session.send: no wait for typing, a draft or a locked Mac", () => {
       expect(r.queue.list()).toEqual([]);
     });
   }
+});
+
+describe("a grey suggestion on iTerm2 is not kept as a draft", () => {
+  test("the phone's message is submitted and the same suggestion comes back: a command still goes in", async () => {
+    const t = terminal("commit this");
+    t.ops.noKeySincePrompt = () => true;
+    const { session } = rig(ITERM);
+    await deliver(session, "deploy it", opts, t.ops);
+    draftSubmitted("s1", "deploy it");
+    t.state.log.length = 0;
+    expect(await deliver(session, "/compact", { ...opts, terminalOnly: true }, t.ops)).toEqual({
+      via: "iterm",
+    });
+    expect(t.state.log).toEqual(["stash", "type:/compact"]);
+  });
+});
+
+describe("a late prompt hook on the pty route", () => {
+  test("the person's draft that came back is not pressed Enter for", async () => {
+    const db = openDb(":memory:");
+    const events = new EventLog(db);
+    const registry = new Registry(db, events);
+    registry.touch("s1", {
+      cwd: "/Users/me/Projects/web-shop",
+      env: { pty: "/tmp/pty.sock", ptyToken: "tok", claudePid: 4242 },
+    });
+    clearDraftKept("s1");
+    const t = terminal("yes but first run the tests");
+    const log: string[] = [];
+    t.ops.pty = async (_s, _t, _p, text) => {
+      log.push(`type:${text}`);
+      return { ok: true };
+    };
+    t.ops.ptyScreen = async () => screen("yes but first run the tests");
+    t.ops.enterPty = async () => {
+      log.push("enter");
+      return { ok: true };
+    };
+    const late = { ...opts, submitted: () => false, submitWaitMs: 0 };
+    await deliver(registry.get("s1") as SessionRecord, "yes", late, t.ops);
+    expect(log).toEqual(["type:yes"]);
+  });
 });

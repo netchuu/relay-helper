@@ -27,11 +27,9 @@ describe("relay shell: long requests over the socket", () => {
       shellPid: 1,
       isForeground: async () => true,
       lastInput: () => 0,
-      hasDraft: () => false,
-      sentEnter: () => {},
       pasteOn: () => true,
       write: (d) => void written.push(d),
-      sleep: async (ms) => {
+      quiet: async (ms: number) => {
         t += ms;
       },
       now: () => t,

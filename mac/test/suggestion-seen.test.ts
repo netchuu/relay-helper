@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { readPromptHoldsText, readSuggestion, type TypeOps } from "../src/daemon/inject.ts";
-import { noKeySince, promptDraft, promptHoldsText } from "../src/daemon/promptLine.ts";
+import { afterBreak, noKeySince, promptDraft, promptHoldsText } from "../src/daemon/promptLine.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { SuggestionWatcher, suggestionOf } from "../src/daemon/suggestion.ts";
@@ -111,7 +111,7 @@ describe("a grey suggestion is not a draft", () => {
     expect(await readSuggestion(h.session(), h.ops)).toBe(SUGGESTION);
     expect(suggestionSeenOf("seen1")).toBe(SUGGESTION);
     expect(await pick(h)).toEqual({ result: { via: "iterm" } });
-    expect(h.typed).toEqual(["iterm:/model fable"]);
+    expect(h.typed).toEqual([`iterm:${afterBreak("/model fable")}`]);
   });
 
   test("an empty first look gives way to the suggestion drawn a moment later", async () => {
@@ -389,7 +389,7 @@ describe("the suggestion the helper read stays a suggestion", () => {
     selfStartedTurn(h);
     h.endTurn(30_000);
     expect(await pick(h)).toEqual({ result: { via: "iterm" } });
-    expect(h.typed).toEqual(["iterm:/model fable"]);
+    expect(h.typed).toEqual([`iterm:${afterBreak("/model fable")}`]);
   });
 
   test("a phone message equal to the suggestion is typed at once", async () => {
@@ -400,7 +400,7 @@ describe("the suggestion the helper read stays a suggestion", () => {
     expect(await h.rpc("session.send", { sessionId: "seen1", text: SUGGESTION }, "phone")).not.toMatchObject(
       DRAFT_ERROR,
     );
-    expect(h.typed).toEqual([`iterm:${SUGGESTION}`]);
+    expect(h.typed).toEqual([`iterm:${afterBreak(SUGGESTION)}`]);
   });
 
   test("a typed draft that differs from the suggestion still holds", async () => {
@@ -450,7 +450,7 @@ describe("the suggestion the helper read stays a suggestion", () => {
     bindSuggestionSeen(h.db);
     h.endTurn(30_000);
     expect(await pick(h)).toEqual({ result: { via: "iterm" } });
-    expect(h.typed).toEqual(["iterm:/model fable"]);
+    expect(h.typed).toEqual([`iterm:${afterBreak("/model fable")}`]);
   });
 
   test("a submitted prompt uses the suggestion up", async () => {

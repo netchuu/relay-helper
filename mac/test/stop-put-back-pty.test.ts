@@ -10,7 +10,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { clearDraftKept, deliver, type KeyOps, type TypeOps } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
-import { answerRequest, DraftTracker } from "../src/shell/ptyShell.ts";
+import { answerRequest } from "../src/shell/ptyShell.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -38,9 +38,7 @@ for (const [name, message, ignoresCtrlC] of [
     const config = { previewChars: 600 } as RelayConfig;
     let prompt = "";
     const submitted: string[] = [];
-    const draft = new DraftTracker();
     const write = (d: string) => {
-      draft.feed(d);
       if (d === "\x1b") {
         prompt = PROMPT;
         return;
@@ -61,12 +59,9 @@ for (const [name, message, ignoresCtrlC] of [
         token: "tok",
         shellPid: 1,
         isForeground: async () => true,
-        hasDraft: () => draft.pending,
-        sentEnter: () => draft.feed("\r"),
-        stashed: () => draft.stash(),
         pasteOn: () => true,
         write,
-        sleep: async () => {},
+        quiet: async () => {},
         now: () => Date.now(),
       });
     const keys: KeyOps = {
@@ -100,7 +95,7 @@ for (const [name, message, ignoresCtrlC] of [
     expect((await stopper.interrupt("s1", "d")).via).toBe("pty");
     expect(prompt).toBe(PROMPT);
     const ops: TypeOps = {
-      pty: async (_s, token, pid, text) => host({ token, pid, text, force: true }),
+      pty: async (_s, token, pid, text, o) => host({ token, pid, text, force: true, ...o }),
       ptyScreen: async () => screenOf(prompt),
       enterPty: async (_s, token, pid) => host({ token, pid, key: "enter" }),
       ptyClear: async (_s, token, pid) => host({ token, pid, key: "clear" }),

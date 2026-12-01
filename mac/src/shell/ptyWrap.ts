@@ -12,16 +12,9 @@ import { pathWithoutRelay } from "./realClaude.ts";
 import { OwnedChannel } from "./sessionChannel.ts";
 
 // biome-ignore-start lint/suspicious/noControlCharactersInRegex: escape sequences are what these match
-const CSI_REPORT = /\x1b\[(?:[?>=]?[\d;:]*[Rcyntx]|[IO]|<[\d;]*[Mm])/g;
-const STRING_REPORT = /\x1b[\]P_^][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const MODE_SEQ = /\x1b\[\?([\d;]+)([hl])/g;
 const KITTY_SEQ = /\x1b\[([<>])(\d*)u/g;
 // biome-ignore-end lint/suspicious/noControlCharactersInRegex: escape sequences are what these match
-
-/** What you actually typed in a chunk of terminal input: replies to queries, focus and mouse reports removed. */
-export function typedPart(chunk: string): string {
-  return chunk.replace(STRING_REPORT, "").replace(CSI_REPORT, "");
-}
 
 const RESET_MODES = new Set([
   "25",
@@ -181,7 +174,7 @@ async function runInPty(cmd: string[]): Promise<number> {
   };
   raw();
   stdin.on("data", (d: Buffer) => {
-    channel.input(d, Buffer.from(typedPart(d.toString("latin1")), "latin1"));
+    channel.input(d);
     if (d.includes(0x1a)) void suspendIfStopped();
   });
   stdin.resume();

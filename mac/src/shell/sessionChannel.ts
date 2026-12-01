@@ -1,7 +1,7 @@
 /** One way into a session whose pty Relay holds: `relay wrap`, `relay host` and `relay shell` all use it. */
 import { Terminal } from "@xterm/headless";
 import { isForeground, KEY_BYTES, type KeyName } from "./ptyKeys.ts";
-import { answerRequest, DraftTracker, PasteModeTracker, type TypeReply } from "./ptyShell.ts";
+import { answerRequest, PasteModeTracker, type TypeReply } from "./ptyShell.ts";
 
 export interface SessionChannel {
   write(data: string | Uint8Array): void;
@@ -23,6 +23,7 @@ export interface PtyChild {
 
 /** Only the last bytes of output are kept unread: parsing waits for a screen request, so a long redraw costs nothing. */
 const UNREAD_MAX = 2_000_000;
+const QUIET_MS = 40;
 
 export interface OwnedOptions {
   /** `agent`: the pty runs Claude Code itself. `shell`: it runs a shell, and Claude Code (the request's pid) runs under it. */
@@ -34,7 +35,7 @@ export interface OwnedOptions {
 
 export class OwnedChannel implements SessionChannel {
   readonly paste = new PasteModeTracker();
-  readonly draft = new DraftTracker();
+  private lastOutputAt = 0;
   private child: PtyChild | null = null;
   private readonly screenTerm: Terminal;
   private unread: Uint8Array[] = [];
@@ -60,20 +61,19 @@ export class OwnedChannel implements SessionChannel {
   /** What the pty wrote. */
   output(data: Uint8Array): void {
     this.paste.feed(data);
+    this.lastOutputAt = Date.now();
     this.unread.push(data.slice());
     this.unreadBytes += data.length;
     while (this.unreadBytes > UNREAD_MAX && this.unread.length > 1)
       this.unreadBytes -= (this.unread.shift() as Uint8Array).length;
   }
 
-  /** What the person typed; `typed` is the part that counts toward a draft when it differs (terminal replies removed). */
-  input(data: Uint8Array | string, typed: Uint8Array | string = data): void {
-    if (typed.length > 0) this.draft.feed(typed);
+  /** What the person typed. */
+  input(data: Uint8Array | string): void {
     this.child?.term.write(data);
   }
 
   write(data: string | Uint8Array): void {
-    this.draft.feed(data);
     this.child?.term.write(data);
   }
 
@@ -104,6 +104,13 @@ export class OwnedChannel implements SessionChannel {
     return renderScreen(this.screenTerm);
   }
 
+  /** Waits for the pty to go quiet (nothing written for QUIET_MS), at most `maxMs`. */
+  async quiet(maxMs: number): Promise<void> {
+    const end = Date.now() + maxMs;
+    do await Bun.sleep(QUIET_MS);
+    while (Date.now() - this.lastOutputAt < QUIET_MS && Date.now() < end);
+  }
+
   /** Answers one typing request line from the pty's socket. */
   handle(line: string): Promise<TypeReply> {
     const child = this.child;
@@ -111,12 +118,9 @@ export class OwnedChannel implements SessionChannel {
       token: this.opts.token,
       shellPid: child?.proc.pid ?? 0,
       isForeground: (pid) => this.inFront(pid),
-      hasDraft: () => this.draft.pending,
-      sentEnter: () => this.draft.feed("\r"),
-      stashed: () => this.draft.stash(),
       pasteOn: () => this.paste.on,
       write: (d) => this.write(d),
-      sleep: (ms) => Bun.sleep(ms),
+      quiet: (maxMs) => this.quiet(maxMs),
       now: () => Date.now(),
     });
   }

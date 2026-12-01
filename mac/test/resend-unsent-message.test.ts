@@ -140,30 +140,10 @@ for (const [name, env, route] of [
   });
 }
 
-describe("sending an unsent message again, more cases", () => {
-  test("iTerm2 with no key pressed since the prompt still presses Enter once", async () => {
-    const t = terminal();
-    t.ops.noKeySincePrompt = () => true;
-    const s = session(ITERM);
-    await deliver(s, MSG, opts(), t.ops);
-    t.state.enterWorks = true;
-    const again = await deliver(s, MSG, opts({ submitted: () => t.state.submitted.length > 0 }), t.ops);
-    expect(again).toEqual({ via: "iterm" });
-    expect(t.state.typed).toEqual([MSG]);
-    expect(t.state.submitted).toEqual([MSG]);
-  });
-});
-
 describe("Claude's own suggestion on iTerm2", () => {
-  test("a suggestion equal to the message is typed over, not sent with Enter", async () => {
+  test("a suggestion equal to the message is sent with Enter, as typing it would", async () => {
     const t = terminal();
-    t.ops.noKeySincePrompt = () => true;
     t.state.prompt = MSG;
-    t.ops.type = async (_r, _t, text) => {
-      t.state.typed.push(text);
-      t.state.prompt = text;
-      return true;
-    };
     const enters: number[] = [];
     t.ops.enter = async () => {
       enters.push(1);
@@ -177,42 +157,14 @@ describe("Claude's own suggestion on iTerm2", () => {
       t.ops,
     );
     expect(done).toEqual({ via: "iterm" });
-    expect(t.state.typed).toEqual([MSG]);
+    expect(t.state.typed).toEqual([]);
     expect(enters).toHaveLength(1);
   });
 });
 
 describe("an unsent message submitted at the Mac", () => {
-  test("the same words suggested later are typed and sent, not pressed Enter for", async () => {
+  test("a task notification leaves the unsent message in the prompt", async () => {
     const t = terminal();
-    t.ops.noKeySincePrompt = () => true;
-    const { session: s, submitPrompt } = rig(ITERM);
-    expect(await deliver(s, MSG, opts(), t.ops)).toEqual({ via: "iterm", submitted: false });
-
-    t.state.prompt = "";
-    await submitPrompt(MSG);
-    t.state.prompt = MSG;
-    t.state.typed = [];
-    t.state.enters = 0;
-    t.ops.type = async (_r, _t, text) => {
-      t.state.typed.push(text);
-      t.state.prompt = text;
-      return true;
-    };
-    t.ops.enter = async () => {
-      t.state.enters++;
-      t.state.submitted.push(t.state.prompt);
-      return true;
-    };
-    const done = await deliver(s, MSG, opts({ submitted: () => t.state.submitted.length > 0 }), t.ops);
-    expect(done).toEqual({ via: "iterm" });
-    expect(t.state.typed).toEqual([MSG]);
-    expect(t.state.enters).toBe(1);
-  });
-
-  test("a task notification leaves the unsent message remembered", async () => {
-    const t = terminal();
-    t.ops.noKeySincePrompt = () => true;
     const { session: s, submitPrompt } = rig(ITERM);
     expect(await deliver(s, MSG, opts(), t.ops)).toEqual({ via: "iterm", submitted: false });
 
@@ -221,5 +173,43 @@ describe("an unsent message submitted at the Mac", () => {
     const done = await deliver(s, MSG, opts(), t.ops);
     expect(done).toEqual({ via: "iterm", submitted: false });
     expect(t.state.typed).toEqual([]);
+  });
+});
+
+describe("a pasted-text stub in the prompt after typing", () => {
+  const LONG = "check the build\nand the tests\nthen report";
+
+  test("the person's own stub with more text is not this message: no second Enter", async () => {
+    const t = terminal();
+    t.ops.tmuxScreen = async () =>
+      ["⏺ Done.", RULE, "❯ [Pasted text #1 +40 lines] and also this", RULE].join("\n");
+    t.ops.tmux = async () => {};
+    await deliver(session(TMUX), "check the build", opts(), t.ops);
+    expect(t.state.enters).toBe(0);
+  });
+
+  test("a stub alone stands for a multi-line message: Enter is pressed again", async () => {
+    const t = terminal();
+    t.ops.tmuxScreen = async () => ["⏺ Done.", RULE, "❯ [Pasted text #1 +2 lines]", RULE].join("\n");
+    t.ops.tmux = async () => {};
+    await deliver(session(TMUX), LONG, opts(), t.ops);
+    expect(t.state.enters).toBe(1);
+  });
+
+  test("a stub alone is not a short single-line message", async () => {
+    const t = terminal();
+    t.ops.tmuxScreen = async () => ["⏺ Done.", RULE, "❯ [Pasted text #1 +40 lines]", RULE].join("\n");
+    t.ops.tmux = async () => {};
+    await deliver(session(TMUX), "check the build", opts(), t.ops);
+    expect(t.state.enters).toBe(0);
+  });
+
+  test("another message with the same first 30 characters is not this one", async () => {
+    const t = terminal();
+    const other = "check the build on staging now and roll back";
+    t.ops.tmuxScreen = async () => ["⏺ Done.", RULE, `❯ ${other}`, RULE].join("\n");
+    t.ops.tmux = async () => {};
+    await deliver(session(TMUX), "check the build on staging now, then deploy", opts(), t.ops);
+    expect(t.state.enters).toBe(0);
   });
 });

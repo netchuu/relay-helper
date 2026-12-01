@@ -35,6 +35,7 @@ const SESSION = {
 /** A Claude Code terminal: the prompt, and the /tasks list once `/tasks` is typed. */
 function terminal(opts: { rows: string[]; draft?: string; detail?: boolean; arrowsWork?: boolean }) {
   const log: string[] = [];
+  const stashOpts: (boolean | undefined)[] = [];
   const rows = [...opts.rows];
   const st = { open: false, cursor: 0, draft: opts.draft ?? "" };
   const render = () => {
@@ -67,7 +68,8 @@ function terminal(opts: { rows: string[]; draft?: string; detail?: boolean; arro
     sleep: async () => {},
     routes: () => [],
     ptyScreen: async () => render(),
-    pty: async (_s, _t, _p, text) => {
+    pty: async (_s, _t, _p, text, o) => {
+      stashOpts.push(o?.stash);
       log.push(`type ${text}`);
       if (text === "/tasks") st.open = true;
       return { ok: true };
@@ -89,7 +91,7 @@ function terminal(opts: { rows: string[]; draft?: string; detail?: boolean; arro
       return { ok: true };
     },
   };
-  return { ops, log, rows, st };
+  return { ops, log, rows, st, stashOpts };
 }
 
 describe("the recorded /tasks screens", () => {
@@ -157,6 +159,12 @@ describe("stopBackgroundShell", () => {
     expect(t.log).toEqual(["type /tasks", "down", "x", "escape"]);
     expect(t.rows).toEqual(["sleep 701", "sleep 700"]);
     expect(t.st.open).toBe(false);
+  });
+
+  test("/tasks is typed without the host's stash key, which would bring a set-aside draft back", async () => {
+    const t = terminal({ rows: ["npm run dev"] });
+    await stopBackgroundShell(SESSION, "npm run dev", t.ops);
+    expect(t.stashOpts).toEqual([false]);
   });
 
   test("a task that has gone from the list had finished: no x, list closed", async () => {

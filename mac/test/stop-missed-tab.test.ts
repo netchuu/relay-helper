@@ -156,7 +156,7 @@ test("after the put-back prompt is cleared, the next message finds an empty box"
   notePutBack("p3", "It works now.");
   await deliver({ ...session, id: "p3" } as SessionRecord, "One.", send, ops);
   await deliver({ ...session, id: "p3" } as SessionRecord, "Two.", send, ops);
-  expect(log).toEqual(["clear", "type:One.", "type:Two."]);
+  expect(log).toEqual(["clear", "type:One.", "stash", "type:Two."]);
   clearDraftKept("p3");
 });
 

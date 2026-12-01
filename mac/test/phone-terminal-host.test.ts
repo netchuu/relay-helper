@@ -101,7 +101,7 @@ describe("relay host", () => {
     const { session } = await t.start();
     expect((await deliver(session, "/model", opts)).via).toBe("pty");
     expect(await t.waitFor(() => t.keys().endsWith("\r"))).toBe(true);
-    expect(t.keys()).toBe("\x1b[200~/model\x1b[201~\r");
+    expect(t.keys()).toBe("\x13\x1b[200~/model\x1b[201~\r");
   });
 
   test("text with newlines is one paste, and one ending in a semicolon stays whole", async () => {
@@ -109,7 +109,7 @@ describe("relay host", () => {
     const { session } = await t.start();
     await deliver(session, "fix; it\nthen test;", opts);
     expect(await t.waitFor(() => t.keys().endsWith("\r"))).toBe(true);
-    expect(t.keys()).toBe("\x1b[200~fix; it\nthen test;\x1b[201~\r");
+    expect(t.keys()).toBe("\x13\x1b[200~fix; it\nthen test;\x1b[201~\r");
   });
 
   test("the chat keeps running when the helper's whole process group is killed", async () => {

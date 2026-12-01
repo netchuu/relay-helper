@@ -81,7 +81,7 @@ describe("processes started for one reply", () => {
     expect(await deliver(session(TMUX), "go", opts(), ops)).toEqual({ via: "tmux" });
     expect(reads().map((c) => c[0])).toEqual(["tmux", "ps"]);
     expect(reads()[0]).toContain(";");
-    expect(started.length).toBe(5);
+    expect(started.length).toBe(7);
   });
 
   test("WezTerm: the screen, the pane list and one ps", async () => {
@@ -100,6 +100,7 @@ describe("processes started for one reply", () => {
       routes: () => ["iterm"],
       peek: async () => ({ screen: EMPTY, front: false }),
       type: async () => true,
+      stash: async () => true,
     };
     const res = await deliver(session({ termProgram: "iTerm.app", claudePid: 4242 }), "go", opts(), tab);
     expect(res).toEqual({ via: "iterm" });
@@ -123,7 +124,7 @@ describe("processes started for one reply", () => {
       isForeground,
       pasteOn: () => false,
       write: () => {},
-      sleep: async () => {},
+      quiet: async () => {},
       now: () => 1_000_000,
     };
     const reply = await answerRequest(JSON.stringify({ token: "tok", pid: 4242, text: "go" }), ctx);

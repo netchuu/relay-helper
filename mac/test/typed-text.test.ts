@@ -62,15 +62,14 @@ describe("every route types only clean text", () => {
       token: "t",
       shellPid: 10,
       isForeground: async () => true,
-      hasDraft: () => false,
       pasteOn: () => true,
       write: (d) => void writes.push(d),
-      sleep: async () => {},
+      quiet: async () => {},
       now: () => 100_000,
     };
     const reply = await answerRequest(JSON.stringify({ token: "t", pid: 42, text: HOSTILE }), ctx);
     expect(reply).toEqual({ ok: true });
-    expect(writes).toEqual([`${ESC}[200~${cleanTypedText(HOSTILE)}${PASTE_END}`, "\r"]);
+    expect(writes).toEqual(["\x13", `${ESC}[200~${cleanTypedText(HOSTILE)}${PASTE_END}`, "\r"]);
   });
 
   test("tmux: no step carries a control character; Enter is a step of its own", () => {

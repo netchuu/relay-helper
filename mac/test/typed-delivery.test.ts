@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { parsePeek } from "../src/platform/darwin.ts";
 import { platform } from "../src/platform/index.ts";
 import type { TabView, TypingRoute } from "../src/platform/types.ts";
-import { answerRequest, DraftTracker, type RequestContext } from "../src/shell/ptyShell.ts";
+import { answerRequest, type RequestContext } from "../src/shell/ptyShell.ts";
 import { waitFor } from "./support/wait.ts";
 
 // A phone message is always typed into its terminal, never sent through the inbox. When typing now could
@@ -238,7 +238,7 @@ describe("deliver: the phone's message goes in at once", () => {
     const s = setup({ ...ITERM, socket: box.path });
     const t = fakeTerminals({ tab: { front: true, screen: EMPTY } });
     expect(await deliver(s.session(), "check the build", opts(), t.ops)).toEqual({ via: "iterm" });
-    expect(t.typed).toEqual(["iterm:check the build"]);
+    expect(t.typed).toEqual(["iterm:<stash>", "iterm:check the build"]);
     await Bun.sleep(30);
     expect(box.got).toEqual([]);
     box.server.close();
@@ -251,15 +251,87 @@ describe("deliver: the phone's message goes in at once", () => {
     expect(t.typed).toEqual(["iterm:<stash>", "iterm:deploy it"]);
   });
 
-  test("a stash that didn't empty the prompt: typed after a clean break, not run into the draft", async () => {
+  test("tmux: a stash that didn't empty the prompt: typed after a clean break, not run into the draft", async () => {
+    const s = setup({
+      tmux: "/tmp/tmux-501/default,1,0",
+      tmuxPane: "%3",
+      claudePid: 4242,
+      termProgram: "tmux",
+    });
+    const t = fakeTerminals({ tmuxScreen: DRAFT, stash: false });
+    await deliver(s.session(), "deploy it", opts(), t.ops);
+    expect(t.typed).toEqual(["tmux:<stash>", `tmux:${afterBreak("deploy it")}`]);
+  });
+
+  test("iTerm2: a suggestion Ctrl+S leaves is typed over after the stash key, with no break", async () => {
     const s = setup(ITERM);
-    const t = fakeTerminals({ tab: { front: true, screen: DRAFT } });
+    const t = fakeTerminals({ tab: { front: true, screen: claudeScreen("❯ commit this") } });
     t.ops.stash = async (route) => {
       t.typed.push(`${route}:<stash>`);
       return true;
     };
     await deliver(s.session(), "deploy it", opts(), t.ops);
-    expect(t.typed).toEqual(["iterm:<stash>", `iterm:${afterBreak("deploy it")}`]);
+    expect(t.typed).toEqual(["iterm:<stash>", "iterm:deploy it"]);
+  });
+
+  test("iTerm2: a held stash with a suggestion in the prompt gets no stash key", async () => {
+    const s = setup(ITERM);
+    const held = claudeScreen("❯ commit this").replace(
+      /\n[^\n]*$/,
+      "\n  ⏵⏵ bypass permissions on · draft stashed",
+    );
+    const t = fakeTerminals({ tab: { front: true, screen: held } });
+    await deliver(s.session(), "deploy it", opts(), t.ops);
+    expect(t.typed.every((k) => !k.includes("<stash>"))).toBe(true);
+    expect(t.typed).toHaveLength(1);
+    expect(t.typed[0]).toContain("deploy it");
+  });
+
+  test("WezTerm's escape form: a held stash on an empty prompt gets no stash key", async () => {
+    const s = setup(ITERM);
+    const e = "\u001b";
+    const reset = `${e}(B${e}[0m`;
+    const rule = `${e}(B${e}[0;2;38:2::90:90:90m${RULE}${reset}`;
+    const screen = [
+      " Claude Code",
+      "",
+      rule,
+      `❯ ${e}(B${e}[0;7m ${reset}`,
+      rule,
+      "  ⏵⏵ bypass permissions on · draft stashed",
+    ].join("\n");
+    const t = fakeTerminals({ tab: { front: true, screen } });
+    await deliver(s.session(), "x", opts(), t.ops);
+    expect(t.typed).toEqual(["iterm:x"]);
+  });
+
+  test("iTerm2: a held stash with a suggestion types a command as it is", async () => {
+    const s = setup(ITERM);
+    const held = claudeScreen("❯ commit this").replace(
+      /\n[^\n]*$/,
+      "\n  ⏵⏵ bypass permissions on · draft stashed",
+    );
+    const t = fakeTerminals({ tab: { front: true, screen: held } });
+    t.ops.noKeySincePrompt = () => true;
+    await deliver(s.session(), "/model fable", opts({ terminalOnly: true }), t.ops);
+    expect(t.typed).toEqual(["iterm:/model fable"]);
+  });
+
+  test("tmux: 'draft stashed' in the conversation is not a held stash", async () => {
+    const s = setup({
+      tmux: "/tmp/tmux-501/default,1,0",
+      tmuxPane: "%3",
+      claudePid: 4242,
+      termProgram: "tmux",
+    });
+    const screen = DRAFT.replace("⏺ Done. The tests pass.", "⏺ the draft stashed earlier is back");
+    const t = fakeTerminals({ tmuxScreen: screen });
+    t.ops.stash = async (route) => {
+      t.typed.push(`${route}:<stash>`);
+      return true;
+    };
+    await deliver(s.session(), "deploy it", opts(), t.ops);
+    expect(t.typed).toEqual(["tmux:<stash>", "tmux:deploy it"]);
   });
 
   test("a tab that can't stash types the message after a clean break from the draft", async () => {
@@ -269,30 +341,11 @@ describe("deliver: the phone's message goes in at once", () => {
     expect(t.typed).toEqual([`iterm:${afterBreak("deploy it")}`]);
   });
 
-  test("iTerm2: text with no key pressed since the prompt was submitted is a suggestion: typed, nothing stashed", async () => {
+  test("iTerm2: the stash key goes first, whatever the prompt shows", async () => {
     const s = setup(ITERM);
-    const t = fakeTerminals({ tab: { front: false, screen: DRAFT } });
-    let noKey = true;
-    t.ops.noKeySincePrompt = () => noKey;
-    expect(await deliver(s.session(), "deploy it", opts(), t.ops)).toEqual({ via: "iterm" });
-    expect(t.typed).toEqual(["iterm:deploy it"]);
-    // A key was pressed since: that text is typing, and is stashed.
-    noKey = false;
-    t.state.tab = { front: false, screen: DRAFT };
+    const t = fakeTerminals({ tab: { front: false, screen: EMPTY } });
     await deliver(s.session(), "deploy it", opts(), t.ops);
-    expect(t.typed.slice(1)).toEqual(["iterm:<stash>", "iterm:deploy it"]);
-  });
-
-  test("a draft put back after a message is still a draft for the next one, with no key pressed since", async () => {
-    const s = setup(ITERM);
-    const t = fakeTerminals({ tab: { front: false, screen: DRAFT } });
-    let noKey = false;
-    t.ops.noKeySincePrompt = () => noKey;
-    await deliver(s.session(), "one", opts(), t.ops);
-    noKey = true;
-    t.state.tab = { front: false, screen: DRAFT };
-    await deliver(s.session(), "two", opts(), t.ops);
-    expect(t.typed).toEqual(["iterm:<stash>", "iterm:one", "iterm:<stash>", "iterm:two"]);
+    expect(t.typed).toEqual(["iterm:<stash>", "iterm:deploy it"]);
   });
 
   test("an unknown screen is typed at once", async () => {
@@ -301,7 +354,7 @@ describe("deliver: the phone's message goes in at once", () => {
     expect(await deliver(s.session(), "x", opts(), t.ops)).toEqual({ via: "iterm" });
   });
 
-  test("tmux: a draft is stashed, a dimmed suggestion is not, and typed text beside the cursor is", async () => {
+  test("tmux: the stash key goes first, for an empty prompt, a draft and a suggestion alike", async () => {
     const s = setup({
       tmux: "/tmp/tmux-501/default,1,0",
       tmuxPane: "%3",
@@ -310,19 +363,36 @@ describe("deliver: the phone's message goes in at once", () => {
     });
     const t = fakeTerminals({ tmuxScreen: EMPTY });
     expect(await deliver(s.session(), "x", opts(), t.ops)).toEqual({ via: "tmux" });
-    expect(t.typed.splice(0)).toEqual(["tmux:x"]);
+    expect(t.typed.splice(0)).toEqual(["tmux:<stash>", "tmux:x"]);
     t.state.tmuxScreen = DRAFT;
     await deliver(s.session(), "x", opts(), t.ops);
     expect(t.typed.splice(0)).toEqual(["tmux:<stash>", "tmux:x"]);
     t.state.tmuxScreen = claudeScreen(`❯ \u001b[7mc\u001b[27m\u001b[2montinue, but use edit tool\u001b[22m`);
     await deliver(s.session(), "x", opts(), t.ops);
-    expect(t.typed.splice(0)).toEqual(["tmux:x"]);
+    expect(t.typed.splice(0)).toEqual(["tmux:<stash>", "tmux:x"]);
     t.state.tmuxScreen = claudeScreen("❯ continue, but use edit tool\u001b[7m \u001b[27m");
     await deliver(s.session(), "x", opts(), t.ops);
     expect(t.typed.splice(0)).toEqual(["tmux:<stash>", "tmux:x"]);
     // The pane is gone: the next route gets its turn.
     t.state.tmuxScreen = null;
     await expect(deliver(s.session(), "x", opts(), t.ops)).rejects.toBeInstanceOf(DeliveryError);
+  });
+
+  test("tmux: a stash the person holds on an empty prompt is left alone, not brought back", async () => {
+    const s = setup({
+      tmux: "/tmp/tmux-501/default,1,0",
+      tmuxPane: "%3",
+      claudePid: 4242,
+      termProgram: "tmux",
+    });
+    // Claude Code 2.1.333 after Ctrl+S on a typed draft: an empty box and "draft stashed" in the footer.
+    const held = readFileSync(
+      join(import.meta.dir, "fixtures/screens/claude-2.1.333-draft-stashed.txt"),
+      "utf8",
+    );
+    const t = fakeTerminals({ tmuxScreen: held });
+    expect(await deliver(s.session(), "x", opts(), t.ops)).toEqual({ via: "tmux" });
+    expect(t.typed).toEqual(["tmux:x"]);
   });
 
   test("a command for the session itself is refused while the prompt holds a draft", async () => {
@@ -386,7 +456,7 @@ describe("the reply queue an older helper left behind", () => {
     expect(t.typed).toEqual([]);
     open = false;
     await s.queue.drain(deliverIt, 10);
-    expect(t.typed).toEqual(["iterm:later"]);
+    expect(t.typed).toEqual(["iterm:<stash>", "iterm:later"]);
   });
 
   test("one session's reply that can't be delivered doesn't hold another back", async () => {
@@ -446,54 +516,29 @@ describe("the reply queue an older helper left behind", () => {
 describe("relay shell: the phone's message goes in at once", () => {
   function ctx(over: Partial<RequestContext> = {}) {
     const written: string[] = [];
-    let t = 100_000;
     const c: RequestContext = {
       token: "tok",
       shellPid: 1,
       isForeground: async () => true,
-      hasDraft: () => false,
       pasteOn: () => true,
       write: (d) => void written.push(d),
-      sleep: async (ms) => {
-        t += ms;
-      },
-      now: () => t,
+      quiet: async () => {},
+      now: () => 100_000,
       ...over,
     };
-    return { c, written, advance: (ms: number) => (t += ms), now: () => t };
+    return { c, written };
   }
   const req = (more: object = {}) => JSON.stringify({ token: "tok", pid: 7, text: "hi", ...more });
 
-  test("a draft in the prompt: stashed, the message typed and sent, the draft counted again", async () => {
-    const d = new DraftTracker();
-    d.feed("fix the failing test in");
-    const x = ctx({
-      hasDraft: () => d.pending,
-      sentEnter: () => d.feed("\r"),
-      stashed: () => d.stash(),
-      write: (b) => {
-        d.feed(b);
-        x.written.push(b);
-      },
-    });
-    expect(await answerRequest(req(), x.c)).toEqual({ ok: true });
-    expect(x.written).toEqual(["\x13", "\x1b[200~hi\x1b[201~", "\r"]);
-    expect(d.pending).toBe(true);
-  });
-
-  test("a draft stashed, then a message sent behind it is stashed again", async () => {
-    const d = new DraftTracker();
-    d.feed("fix the failing test in");
-    const x = ctx({ hasDraft: () => d.pending, sentEnter: () => d.feed("\r"), stashed: () => d.stash() });
-    await answerRequest(req(), x.c);
-    x.written.length = 0;
-    await answerRequest(req(), x.c);
-    expect(x.written).toEqual(["\x13", "\x1b[200~hi\x1b[201~", "\r"]);
-  });
-
-  test("keys pressed a moment ago make no difference: typed at once", async () => {
+  test("the stash key goes first, then the message and Enter", async () => {
     const { c, written } = ctx();
     expect(await answerRequest(req(), c)).toEqual({ ok: true });
+    expect(written).toEqual(["\x13", "\x1b[200~hi\x1b[201~", "\r"]);
+  });
+
+  test("stash: false skips the stash key (a held stash would come back)", async () => {
+    const { c, written } = ctx();
+    await answerRequest(req({ stash: false }), c);
     expect(written).toEqual(["\x1b[200~hi\x1b[201~", "\r"]);
   });
 
@@ -504,143 +549,10 @@ describe("relay shell: the phone's message goes in at once", () => {
     expect(x.written).not.toContain("\r");
   });
 
-  test("no draft: nothing stashed", async () => {
-    const { c, written } = ctx();
+  test("the message waits for the pty to go quiet after the stash and after the text", async () => {
+    const waits: number[] = [];
+    const { c } = ctx({ quiet: async (ms) => void waits.push(ms) });
     await answerRequest(req(), c);
-    expect(written).not.toContain("\x13");
-  });
-
-  test("a key that answered a dialog stops counting as a draft once you stop typing", () => {
-    let t = 1_000;
-    const d = new DraftTracker(() => t);
-    d.feed("1");
-    expect(d.pending).toBe(true);
-    t += DraftTracker.STALE_MS - 1;
-    expect(d.pending).toBe(true);
-    t += 1;
-    expect(d.pending).toBe(false);
-    // Typing again counts again.
-    d.feed("fix");
-    expect(d.pending).toBe(true);
-  });
-
-  test("a real draft you paused on for minutes is still a draft", () => {
-    let t = 1_000;
-    const d = new DraftTracker(() => t);
-    d.feed("fix the failing test in");
-    t += 10 * 60_000;
-    expect(d.pending).toBe(true);
-    t += DraftTracker.LONG_STALE_MS;
-    expect(d.pending).toBe(false);
-  });
-
-  test("a lone Esc and a later Enter are separate keys: Enter sends the draft", () => {
-    let t = 1_000;
-    const d = new DraftTracker(() => t);
-    d.feed("also update the docs");
-    d.feed("\x1b");
-    t += 5_000;
-    d.feed("\r");
-    expect(d.pending).toBe(false);
-    d.feed("ab");
-    d.feed("\x1b");
-    t += 5_000;
-    d.feed("c");
-    expect(d.pending).toBe(true);
-    d.feed("\x7f\x7f\x7f");
-    expect(d.pending).toBe(false);
-  });
-
-  test("a slow Esc Esc still clears the draft; a lone Esc followed late by a letter does not", () => {
-    let t = 1_000;
-    const d = new DraftTracker(() => t);
-    d.feed("hello world");
-    d.feed("\x1b");
-    t += 400;
-    d.feed("\x1b");
-    expect(d.pending).toBe(false);
-    d.feed("hello world");
-    d.feed("\x1b");
-    t += 900;
-    d.feed("\x1b");
-    expect(d.pending).toBe(true);
-    // The first Esc stood alone; the letter after 400 ms is typed text.
-    d.feed("\x7f".repeat(20));
-    d.feed("\x1b");
-    t += 400;
-    d.feed("x");
-    expect(d.pending).toBe(true);
-  });
-
-  test("the draft follows what you type: Enter sends it, Ctrl+U, Ctrl+C and Esc Esc clear it", () => {
-    const d = new DraftTracker();
-    expect(d.pending).toBe(false);
-    d.feed("fix th");
-    expect(d.pending).toBe(true);
-    d.feed("e test\r");
-    expect(d.pending).toBe(false);
-    d.feed("ab");
-    d.feed("\x7f\x7f");
-    expect(d.pending).toBe(false);
-    for (const clear of ["\x15", "\x03", "\x1b\x1b"]) {
-      d.feed("draft");
-      d.feed(clear);
-      expect(d.pending).toBe(false);
-    }
-    // Arrow keys don't type anything; Option+Enter is a new line, not a send.
-    d.feed("\x1b[A\x1b[B\x1bOC");
-    expect(d.pending).toBe(false);
-    d.feed("line one\x1b\r");
-    expect(d.pending).toBe(true);
-    d.feed("\r");
-    // A paste counts; an empty one doesn't.
-    d.feed("\x1b[200~\x1b[201~");
-    expect(d.pending).toBe(false);
-    d.feed("\x1b[200~pasted\ntext\x1b[201~");
-    expect(d.pending).toBe(true);
-  });
-});
-
-describe("the helper's own key requests and the draft", () => {
-  function setup() {
-    let t = 100_000;
-    const written: string[] = [];
-    const d = new DraftTracker(() => t);
-    const ctx: RequestContext = {
-      token: "tok",
-      shellPid: 1,
-      isForeground: async () => true,
-      hasDraft: () => d.pending,
-      sentEnter: () => d.feed("\r"),
-      pasteOn: () => true,
-      write: (x: string) => void written.push(x),
-      sleep: async (ms: number) => {
-        t += ms;
-      },
-      now: () => t,
-    };
-    const ask = (r: object) => answerRequest(JSON.stringify({ token: "tok", pid: 7, ...r }), ctx);
-    return { d, written, ask, advance: (ms: number) => (t += ms) };
-  }
-
-  test("an Enter key request leaves no draft behind", async () => {
-    const { d, written, ask, advance } = setup();
-    expect(await ask({ text: "first" })).toEqual({ ok: true });
-    d.feed("and also");
-    advance(4000);
-    expect(await ask({ key: "enter" })).toEqual({ ok: true });
-    expect(written.at(-1)).toBe("\r");
-    advance(60_000);
-    expect(d.pending).toBe(false);
-    written.length = 0;
-    expect(await ask({ text: "second" })).toEqual({ ok: true });
-    expect(written[0]).toBe("\x1b[200~second\x1b[201~");
-  });
-
-  test("an Escape key request keeps the draft", async () => {
-    const { d, ask } = setup();
-    d.feed("typed");
-    expect(await ask({ key: "escape" })).toEqual({ ok: true });
-    expect(d.pending).toBe(true);
+    expect(waits).toHaveLength(2);
   });
 });

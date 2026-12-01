@@ -648,7 +648,7 @@ describe("the key transports", () => {
       isForeground: async () => true,
       pasteOn: () => true,
       write: (d) => written.push(d),
-      sleep: async () => {},
+      quiet: async () => {},
       now: () => Date.now(),
       ...over,
     };
@@ -681,13 +681,13 @@ describe("the key transports", () => {
     expect(written).toEqual([]);
   });
 
-  test("relay shell: typing is unchanged (text, then Enter, after a quiet moment)", async () => {
+  test("relay shell: typing is stash, text, then Enter", async () => {
     let t = 0;
     const { c, written } = ctx({ now: () => (t += 1000) });
     expect(await answerRequest(JSON.stringify({ token: "tok", pid: 7, text: "hi" }), c)).toEqual({
       ok: true,
     });
-    expect(written).toEqual(["\x1b[200~hi\x1b[201~", "\r"]);
+    expect(written).toEqual(["\x13", "\x1b[200~hi\x1b[201~", "\r"]);
   });
 
   test("tmux: Escape and no Enter", () => {

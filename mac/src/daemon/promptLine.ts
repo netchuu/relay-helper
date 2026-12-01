@@ -22,7 +22,7 @@
  */
 
 /** A line made only of a horizontal rule (it may carry the session's name near its end), or an edge of the older box. */
-function isRule(line: string): boolean {
+export function isRule(line: string): boolean {
   return /^[╭╰]?─{8,}(?: [^─\n]{1,60} ─+)?[╮╯]?$/.test(line.trim());
 }
 

@@ -255,7 +255,7 @@ test("arrow keys reach relay shell, tmux and the pane terminals as the bytes a t
     isForeground: async () => true,
     pasteOn: () => false,
     write: (d) => void written.push(d),
-    sleep: async () => {},
+    quiet: async () => {},
     now: () => 0,
   };
   expect(await answerRequest(JSON.stringify({ token: "tok", pid: 7, key: "down" }), ctx)).toEqual({

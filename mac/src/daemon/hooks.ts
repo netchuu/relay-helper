@@ -24,7 +24,7 @@ import type { EventLog } from "./events.ts";
 import { failureLine, noticeFor } from "./failureWords.ts";
 import type { Handover } from "./handover.ts";
 import { type HeldReplies, notePermissionMode } from "./held.ts";
-import { clearLeftUnsent, draftSubmitted, splitAttachmentPaths } from "./inject.ts";
+import { draftSubmitted, splitAttachmentPaths } from "./inject.ts";
 import type { SessionLedger } from "./ledger.ts";
 import { finishedMessages, MessageTracker, messagesJson, turnMessageFields } from "./messages.ts";
 import { modelFromTranscript, sessionModels } from "./model.ts";
@@ -517,7 +517,6 @@ export class HookHandler {
           notePromptSubmitted(sessionId);
           draftSubmitted(sessionId, raw);
           forgetSuggestionKnown(sessionId);
-          clearLeftUnsent(sessionId);
         }
         // A new turn: the suggestion shown for the last one is gone (the status change below publishes that).
         this.d.suggestions?.clear(sessionId);

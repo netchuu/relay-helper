@@ -46,6 +46,7 @@ type Claude = (text: string, hook: (event: string, fields: Record<string, unknow
 /** A Claude Code terminal: its screen, the text typed into it, and what Claude does with that text. */
 function terminal(opts: { draft?: string; screen?: string; claude?: Claude }) {
   const typed: string[] = [];
+  const stashOpts: (boolean | undefined)[] = [];
   const keys: string[] = [];
   let hook: (event: string, fields: Record<string, unknown>) => void = () => {};
   const ops: TypeOps = {
@@ -54,7 +55,8 @@ function terminal(opts: { draft?: string; screen?: string; claude?: Claude }) {
     routes: () => [],
     ptyScreen: async () =>
       opts.screen ?? ["⏺ Done.", "", RULE, `❯ ${opts.draft ?? ""}`, RULE, "  ? for shortcuts"].join("\n"),
-    pty: async (_s, _t, _p, text) => {
+    pty: async (_s, _t, _p, text, o) => {
+      stashOpts.push(o?.stash);
       typed.push(text);
       opts.claude?.(text, hook);
       return { ok: true };
@@ -66,6 +68,7 @@ function terminal(opts: { draft?: string; screen?: string; claude?: Claude }) {
   return {
     ops,
     typed,
+    stashOpts,
     keys,
     connect: (h: typeof hook) => {
       hook = h;
@@ -311,6 +314,12 @@ describe("asking Claude to stop an agent", () => {
     const t = terminal({});
     expect(await askToStopTask(SESSION, "a1\n/exit", t.ops)).toMatchObject({ sent: false });
     expect(t.typed).toEqual([]);
+  });
+
+  test("the request is typed without the host's stash key", async () => {
+    const t = terminal({});
+    await askToStopTask(SESSION, AGENT_ID, t.ops);
+    expect(t.stashOpts).toEqual([false]);
   });
 
   test("a terminal Relay can't reach says so", async () => {
