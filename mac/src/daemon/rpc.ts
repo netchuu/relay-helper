@@ -833,6 +833,9 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       return { ok: true, pushEnabled: Boolean(d.notifier?.supports(platform)) };
     },
 
+    resume: () => {
+      throw new RpcFailure("unavailable", "This computer doesn't resume yet.");
+    },
     "device.unpair": (_params, actor) => {
       const deviceId = actor.startsWith("device:") ? actor.slice("device:".length) : null;
       if (!deviceId) throw new RpcFailure("bad_request", "only a paired device can unpair itself");

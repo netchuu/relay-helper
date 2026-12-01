@@ -333,6 +333,34 @@ export const AtMacDialog = z.object({
 });
 export type AtMacDialog = z.infer<typeof AtMacDialog>;
 
+/** The states of a phone message in `message.state`. */
+export const MESSAGE_STATES = [
+  "accepted",
+  "queued",
+  "held",
+  "typed",
+  "started",
+  "ended",
+  "dropped",
+  "failed",
+] as const;
+
+/** A session's change counter; of two copies of the same thing the higher `rev` is newer. Sent only by helpers that say `rev` in their capabilities. */
+export const Rev = z.number().int().nonnegative();
+
+/** The `sendId`s of the phone messages a turn answers, in the order they were sent; absent when none. */
+export const SendIds = z.array(z.string().min(1).max(SEND_ID_MAX)).max(100);
+
+/** Names a phone command so a repeat after a dropped link is recognised; for a send it equals the `sendId`. */
+export const CmdId = z.string().min(1).max(SEND_ID_MAX);
+
+/** How the helper reaches a session: `kind` names the route, `limited` is true when it can't type, stop or show what the terminal shows. */
+export const SessionChannel = z.object({
+  kind: z.string(),
+  limited: z.boolean().optional(),
+});
+export type SessionChannel = z.infer<typeof SessionChannel>;
+
 export const Session = z.object({
   id: z.string(),
   name: z.string().nullable(),
@@ -348,6 +376,8 @@ export const Session = z.object({
   canReceive: z.boolean(),
   /** How a reply would arrive: "typed" as the person's own input or "labelled" (through the inbox); absent on older helpers. */
   replyRoute: z.enum(["typed", "labelled"]).optional(),
+  /** How the helper reaches the session; absent on older helpers. */
+  channel: SessionChannel.optional(),
   /** With "labelled": what would make replies arrive typed ("accessibility"); absent when nothing the person can switch on helps. */
   replyFix: z.enum(["accessibility"]).optional(),
   /** True when a typed `/name` runs as a command in this session, false when it would arrive as a note; absent on older helpers and for ended sessions. See `session.commands`. */
@@ -489,6 +519,8 @@ export const Turn = z.object({
   bash: TurnBash.optional(),
   /** Set when the helper typed the prompt to stop a background agent. Never pushed as done. Older phones show an ordinary turn. */
   agentStop: TurnAgentStop.optional(),
+  /** The `sendId`s of the phone messages this turn answers. */
+  sendIds: SendIds.optional(),
 });
 export type Turn = z.infer<typeof Turn>;
 
@@ -503,11 +535,19 @@ export const LiveTurn = z.object({
   attachments: z.array(AttachmentRef).optional(),
   /** As in `Turn.agentStop`. */
   agentStop: TurnAgentStop.optional(),
+  /** The session's `rev` when this was read. */
+  rev: Rev.optional(),
+  /** As in `Turn.sendIds`. */
+  sendIds: SendIds.optional(),
 });
 export type LiveTurn = z.infer<typeof LiveTurn>;
 
 /** `session.turns` with `withLive`: the page and the running turn (null when none), in one reply. */
-export const TurnsWithLive = z.object({ turns: z.array(Turn), live: LiveTurn.nullable() });
+export const TurnsWithLive = z.object({
+  turns: z.array(Turn),
+  live: LiveTurn.nullable(),
+  rev: Rev.optional(),
+});
 export type TurnsWithLive = z.infer<typeof TurnsWithLive>;
 
 /** How session.interrupt reached Claude ("message": asked, not stopped yet); apps treat any other value as a stop. */
@@ -672,6 +712,8 @@ export const HostInfo = z.object({
   canStopBackgroundAgents: z.boolean().optional(),
   /** True when `session.chats` and `session.openChat` work here. An older helper lacks it: `/resume` keeps its warning. */
   canResumeChats: z.boolean().optional(),
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`. A phone ignores a name it doesn't know. */
+  capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
 
@@ -784,6 +826,8 @@ export const HelloParams = z.object({
   pieces: z.boolean().optional(),
   /** The phone knows queued reason `dialog`, `Prompt.dialog`, `Session.atMac` and `session.dialog`. */
   dialogs: z.boolean().optional(),
+  /** What this phone does beyond the base protocol; names as in `HostInfo.capabilities`. A helper ignores a name it doesn't know. */
+  capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HelloParams = z.infer<typeof HelloParams>;
 
@@ -801,11 +845,16 @@ export type Presence = z.infer<typeof Presence>;
 // Events (server -> client). Every event carries a monotonic `seq` so clients can resume with `sync`.
 
 export const EventBody = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("session.upsert"), session: Session }),
-  z.object({ type: z.literal("session.removed"), sessionId: z.string() }),
+  z.object({ type: z.literal("session.upsert"), session: Session, rev: Rev.optional() }),
+  z.object({ type: z.literal("session.removed"), sessionId: z.string(), rev: Rev.optional() }),
   /** The session's whole background list, when it changes (an empty list: nothing runs). Never pushed. */
-  z.object({ type: z.literal("session.background"), sessionId: z.string(), tasks: z.array(BackgroundTask) }),
-  z.object({ type: z.literal("turn.done"), turn: Turn }),
+  z.object({
+    type: z.literal("session.background"),
+    sessionId: z.string(),
+    tasks: z.array(BackgroundTask),
+    rev: Rev.optional(),
+  }),
+  z.object({ type: z.literal("turn.done"), turn: Turn, rev: Rev.optional() }),
   /** A turn began (a prompt typed on the Mac or sent from the phone): its prompt shows before the answer. */
   z.object({
     type: z.literal("turn.started"),
@@ -817,19 +866,36 @@ export const EventBody = z.discriminatedUnion("type", [
     attachments: z.array(AttachmentRef).optional(),
     /** The `sendId` of the phone message that started it, when it came from the phone and the helper knows; absent otherwise. */
     sendId: z.string().optional(),
+    /** As in `Turn.sendIds`; `sendId` stays for older phones. */
+    sendIds: SendIds.optional(),
+    /** As in `LiveTurn.rev`. */
+    rev: Rev.optional(),
     /** As in `Turn.agentStop`. */
     agentStop: TurnAgentStop.optional(),
   }),
   /** What Claude is doing now in a running turn (live form). At most one a second per session; never pushed. */
-  z.object({ type: z.literal("turn.step"), sessionId: z.string(), turnId: z.string(), step: TurnStep }),
+  z.object({
+    type: z.literal("turn.step"),
+    sessionId: z.string(),
+    turnId: z.string(),
+    step: TurnStep,
+    rev: Rev.optional(),
+  }),
   /** Something Claude wrote between tool calls in a running turn, once per message, in order; never pushed. */
   /** An action or thinking line of a running turn, as the transcript shows it (turn-timeline); again when it failed. */
-  z.object({ type: z.literal("turn.action"), sessionId: z.string(), turnId: z.string(), step: TurnStep }),
+  z.object({
+    type: z.literal("turn.action"),
+    sessionId: z.string(),
+    turnId: z.string(),
+    step: TurnStep,
+    rev: Rev.optional(),
+  }),
   z.object({
     type: z.literal("turn.message"),
     sessionId: z.string(),
     turnId: z.string(),
     message: TurnMessage,
+    rev: Rev.optional(),
   }),
   z.object({ type: z.literal("prompt.opened"), prompt: Prompt }),
   z.object({
@@ -844,6 +910,7 @@ export const EventBody = z.discriminatedUnion("type", [
     type: z.literal("reply.waiting"),
     sessionId: z.string(),
     reason: z.enum(["locked", "typing", "draft", "dialog"]).nullable(),
+    rev: Rev.optional(),
   }),
   /** A reply held at the Mac is `waiting`, then `delivered` or `expired`; `stop` marks the phone's Stop. Never pushed. */
   z.object({
@@ -853,6 +920,7 @@ export const EventBody = z.discriminatedUnion("type", [
     stop: z.literal(true).optional(),
     /** The `sendId` of the message it is about, when the phone gave one; older helpers leave it out. */
     sendId: z.string().optional(),
+    rev: Rev.optional(),
   }),
   /** A message that never ran: blocked by a UserPromptSubmit hook (`text` is its reason) or lost with its session. A dialog is no outcome: the message waits, reason `dialog`. Apps ignore an unknown `outcome`. A `lost` outcome is pushed like an error notice. */
   z.object({
@@ -861,12 +929,27 @@ export const EventBody = z.discriminatedUnion("type", [
     sendId: z.string(),
     outcome: z.enum(["blocked", "lost"]),
     text: z.string(),
+    rev: Rev.optional(),
+  }),
+  /**
+   * Where a phone message stands, from `accepted` to `ended`, or `dropped` or `failed` with a `reason`. Apps ignore a
+   * `state` they don't know. Never pushed.
+   */
+  z.object({
+    type: z.literal("message.state"),
+    sessionId: z.string(),
+    sendId: z.string(),
+    state: z.enum(MESSAGE_STATES),
+    turnId: z.string().optional(),
+    reason: z.string().optional(),
+    rev: Rev.optional(),
   }),
   z.object({
     type: z.literal("session.notice"),
     sessionId: z.string(),
     level: z.enum(["info", "attention", "error"]),
     text: z.string(),
+    rev: Rev.optional(),
   }),
 ]);
 export type EventBody = z.infer<typeof EventBody>;
@@ -900,6 +983,8 @@ export const RpcSchemas = {
     directory: z.string().min(1).max(4096),
     text: z.string().max(20_000).optional(),
     name: SessionNameInput.nullable().optional(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
   }),
   /**
    * The past chats in the folder of `sessionId`'s session, newest first, for `/resume`. `query` keeps those whose
@@ -915,13 +1000,20 @@ export const RpcSchemas = {
    * Continues the past chat `chatId` of `sessionId`'s folder as `claude --resume` does, in a terminal the helper types
    * into. A chat that is open already is not started again. Result: ChatOpened.
    */
-  "session.openChat": z.object({ sessionId: z.string(), chatId: z.string().max(100) }),
+  "session.openChat": z.object({
+    sessionId: z.string(),
+    chatId: z.string().max(100),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** Continues a session with no live process (`claude --resume`); `conflict` if one runs. Result: SessionResumed. */
   "session.resume": z.object({
     sessionId: z.string(),
     text: z.string().min(1).max(20_000),
     /** Like `session.send`'s: `session.delivered` and a repeated `session.send` with it know this message, also while Claude Code is still starting. */
     sendId: z.string().min(1).max(SEND_ID_MAX).optional(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
   }),
   /** A session's finished turns, newest first; `before` pages back by the time the phone's oldest turn started. */
   "session.turns": z.object({
@@ -937,6 +1029,8 @@ export const RpcSchemas = {
     text: z.string().max(20_000).default(""),
     attachments: z.array(z.string()).max(100).optional(),
     sendId: z.string().min(1).max(SEND_ID_MAX).optional(),
+    /** Names this command for `resume`; for a send, the same as `sendId`. */
+    cmdId: CmdId.optional(),
   }),
   /** Whether the message with this `sendId` reached the helper, asked before the phone says "Couldn't send". Result: DeliveryCheck. */
   "session.delivered": z.object({
@@ -971,17 +1065,39 @@ export const RpcSchemas = {
   "session.rename": z.object({
     sessionId: z.string(),
     name: SessionNameInput.nullable(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
   }),
   /** The slash commands and skills the session can run, without ones that open a terminal dialog. Result: SessionCommands. */
   "session.commands": z.object({ sessionId: z.string(), withMenus: z.boolean().optional() }),
   /** Closes a terminal dialog that waits at the computer (`Session.atMac`). Result: DialogResult. Errors: conflict, unavailable, not_found. */
-  "session.dialog": z.object({ sessionId: z.string(), dialogId: z.string(), action: z.literal("close") }),
+  "session.dialog": z.object({
+    sessionId: z.string(),
+    dialogId: z.string(),
+    action: z.literal("close"),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** Pin the session to the top of the Sessions list, or unpin it. Pinning a pinned session keeps its time. */
-  "session.pin": z.object({ sessionId: z.string(), pinned: z.boolean() }),
+  "session.pin": z.object({
+    sessionId: z.string(),
+    pinned: z.boolean(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** Stops Claude's current turn, as Esc does. Result: InterruptResult. Errors: not_found, conflict (nothing running), unavailable. */
-  "session.interrupt": z.object({ sessionId: z.string() }),
+  "session.interrupt": z.object({
+    sessionId: z.string(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** Stops one background shell from `Session.background` through Claude Code's `/tasks` list at the computer. Result: BackgroundStopResult. Errors: not_found (no such session). */
-  "session.stopBackground": z.object({ sessionId: z.string(), taskId: z.string() }),
+  "session.stopBackground": z.object({
+    sessionId: z.string(),
+    taskId: z.string(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** A background shell's latest output (it keeps changing: ask again) or a finished agent's report, by task id. Result: BackgroundOutput. Errors: not_found (no such session). */
   "session.backgroundOutput": z.object({ sessionId: z.string(), taskId: z.string() }),
   /** Switches the model or effort (exactly one) by typing `/model` or `/effort` into an idle, empty prompt; while Claude works the pick waits (a later one replaces it) and is typed once idle, before queued messages. Result: ModelResult. */
@@ -993,7 +1109,12 @@ export const RpcSchemas = {
     ),
   /** Presses Shift+Tab in the session's terminal until Claude Code shows `mode`, and gives up after a full turn of the cycle. Result: PermissionModeResult. Errors: not_found, unavailable (this session can't be switched, or the mode never came). */
   "session.permissionMode": z.object({ sessionId: z.string(), mode: PermissionModeName }),
-  "prompt.answer": z.object({ promptId: z.string(), answer: Answer }),
+  "prompt.answer": z.object({
+    promptId: z.string(),
+    answer: Answer,
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   "prompts.open": z.object({}),
   /** Recently settled prompts, newest first: the Inbox history. */
   "prompts.recent": z.object({ limit: z.number().int().min(1).max(200).default(50) }),
@@ -1004,7 +1125,11 @@ export const RpcSchemas = {
   /** Liveness check; any reply proves the computer is there, an "unknown method" error from an older helper too. */
   ping: z.object({}),
   "presence.get": z.object({}),
-  "presence.set": z.object({ mode: PresenceMode }),
+  "presence.set": z.object({
+    mode: PresenceMode,
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** The device's push token: iOS sends an APNs token (`environment` "sandbox" for debug builds), Android `platform: "fcm"`. */
   "device.registerPush": z.union([
     z.object({
@@ -1023,8 +1148,19 @@ export const RpcSchemas = {
   "push.key": z.object({}),
   /** The turn a session is working on right now, if any: {turnId, prompt, startedAt, step?} or null. */
   "session.live": z.object({ sessionId: z.string() }),
+  /**
+   * After a reconnect: the events after `eventCursor` and where each command in `pendingCmdIds` stands. Only helpers
+   * that say `resume` in their capabilities. Result: ResumeResult.
+   */
+  resume: z.object({
+    eventCursor: z.number().int().nonnegative(),
+    pendingCmdIds: z.array(CmdId).max(200),
+  }),
   /** Revokes the calling device (the phone's "Unpair"): its token stops working and it gets no more pushes. */
-  "device.unpair": z.object({}),
+  "device.unpair": z.object({
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
 } as const;
 export type RpcMethod = keyof typeof RpcSchemas;
 
@@ -1052,6 +1188,24 @@ export const StepResult = z.object({
   note: z.string().optional(),
 });
 export type StepResult = z.infer<typeof StepResult>;
+
+/** Where one command stands: the result it had, once it ended. */
+export const CommandStatus = z.object({
+  cmdId: CmdId,
+  state: z.enum(["pending", "done", "failed", "unknown"]),
+  result: z.unknown().optional(),
+});
+export type CommandStatus = z.infer<typeof CommandStatus>;
+
+/** `resume`'s result; `events`, `latestSeq`, `more` and `eventLogId` are as in `sync`. */
+export const ResumeResult = z.object({
+  events: z.array(RelayEvent),
+  latestSeq: z.number(),
+  more: z.boolean().optional(),
+  eventLogId: z.string().optional(),
+  commands: z.array(CommandStatus),
+});
+export type ResumeResult = z.infer<typeof ResumeResult>;
 
 /** `sync`'s result; with `more` true, `latestSeq` is the last event sent and the phone syncs again from there. */
 export const SyncResult = z.object({

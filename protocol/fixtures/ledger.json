@@ -1,0 +1,386 @@
+{
+  "hello": {
+    "token": "t",
+    "capabilities": [
+      "promptIdTurns",
+      "rev",
+      "ledger",
+      "resume"
+    ]
+  },
+  "host": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro",
+    "capabilities": [
+      "promptIdTurns",
+      "rev",
+      "ledger",
+      "resume",
+      "somethingNewer"
+    ]
+  },
+  "sendParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "text": "Ship it",
+    "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+    "cmdId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a"
+  },
+  "renameParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "name": "Cart bug",
+    "cmdId": "c_rename_1"
+  },
+  "pinParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "pinned": true,
+    "cmdId": "c_pin_1"
+  },
+  "resumeParams": {
+    "eventCursor": 10,
+    "pendingCmdIds": [
+      "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "c_pin_1",
+      "c_gone"
+    ]
+  },
+  "resumeResult": {
+    "events": [
+      {
+        "seq": 11,
+        "ts": 1793620000000,
+        "type": "message.state",
+        "sessionId": "4375b77a-1111-2222-3333-444455556666",
+        "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+        "state": "typed",
+        "rev": 41
+      }
+    ],
+    "latestSeq": 11,
+    "eventLogId": "3f9a1c07b2d84e65",
+    "commands": [
+      {
+        "cmdId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+        "state": "done",
+        "result": {
+          "via": "tmux"
+        }
+      },
+      {
+        "cmdId": "c_pin_1",
+        "state": "pending"
+      },
+      {
+        "cmdId": "c_gone",
+        "state": "unknown"
+      }
+    ]
+  },
+  "commandStatuses": [
+    {
+      "cmdId": "a",
+      "state": "pending"
+    },
+    {
+      "cmdId": "b",
+      "state": "done",
+      "result": {
+        "pinned": true
+      }
+    },
+    {
+      "cmdId": "c",
+      "state": "failed",
+      "result": {
+        "code": "conflict",
+        "message": "nothing running"
+      }
+    },
+    {
+      "cmdId": "d",
+      "state": "unknown"
+    }
+  ],
+  "messageStates": [
+    {
+      "seq": 20,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "accepted",
+      "rev": 42
+    },
+    {
+      "seq": 21,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "queued",
+      "rev": 43
+    },
+    {
+      "seq": 22,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "held",
+      "rev": 44
+    },
+    {
+      "seq": 23,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "typed",
+      "rev": 45
+    },
+    {
+      "seq": 24,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "started",
+      "turnId": "t_abc",
+      "rev": 46
+    },
+    {
+      "seq": 25,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "ended",
+      "turnId": "t_abc",
+      "rev": 47
+    },
+    {
+      "seq": 26,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "dropped",
+      "reason": "Claude Code never started the message",
+      "rev": 48
+    },
+    {
+      "seq": 27,
+      "ts": 1793620000000,
+      "type": "message.state",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "state": "failed",
+      "reason": "Claude Code never started the message",
+      "rev": 49
+    }
+  ],
+  "revEvents": [
+    {
+      "seq": 30,
+      "ts": 1793620000000,
+      "type": "session.upsert",
+      "session": {
+        "id": "4375b77a-1111-2222-3333-444455556666",
+        "name": "web-shop",
+        "cwd": "/Users/me/Projects/web-shop",
+        "project": "web-shop",
+        "branch": "fix/cart-total",
+        "kind": "interactive",
+        "status": "waiting",
+        "title": "The cart total is off by a cent sometimes",
+        "terminal": "iTerm.app",
+        "canReceive": true,
+        "replyRoute": "typed",
+        "startedAt": 1793619400000,
+        "updatedAt": 1793620000000,
+        "lastSummary": "Fixed the rounding. Totals are now summed in cents."
+      },
+      "rev": 42
+    },
+    {
+      "seq": 31,
+      "ts": 1793620000000,
+      "type": "turn.started",
+      "turnId": "t_abc",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "Ship it",
+      "startedAt": 1793620000000,
+      "sendId": "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "sendIds": [
+        "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+        "s_2"
+      ],
+      "rev": 43
+    },
+    {
+      "seq": 32,
+      "ts": 1793620000000,
+      "type": "turn.done",
+      "turn": {
+        "id": "t_abc",
+        "sessionId": "4375b77a-1111-2222-3333-444455556666",
+        "prompt": "Fix the cart total",
+        "summary": "Fixed the rounding. …",
+        "fullLength": 1840,
+        "truncated": true,
+        "stats": {
+          "durationMs": 241000,
+          "toolCalls": 14,
+          "filesEdited": [
+            "/src/cart.ts",
+            "/src/money.ts"
+          ]
+        },
+        "failed": false,
+        "startedAt": 1793619759000,
+        "endedAt": 1793620000000,
+        "sendIds": [
+          "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+          "s_2"
+        ]
+      },
+      "rev": 44
+    },
+    {
+      "seq": 33,
+      "ts": 1793620000000,
+      "type": "session.notice",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "level": "info",
+      "text": "Done",
+      "rev": 45
+    }
+  ],
+  "turnWithSendIds": {
+    "id": "t_abc",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "prompt": "Fix the cart total",
+    "summary": "Fixed the rounding. …",
+    "fullLength": 1840,
+    "truncated": true,
+    "stats": {
+      "durationMs": 241000,
+      "toolCalls": 14,
+      "filesEdited": [
+        "/src/cart.ts",
+        "/src/money.ts"
+      ]
+    },
+    "failed": false,
+    "startedAt": 1793619759000,
+    "endedAt": 1793620000000,
+    "sendIds": [
+      "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a",
+      "s_2"
+    ]
+  },
+  "turnsWithLive": {
+    "turns": [
+      {
+        "id": "t_abc",
+        "sessionId": "4375b77a-1111-2222-3333-444455556666",
+        "prompt": "Fix the cart total",
+        "summary": "Fixed the rounding. …",
+        "fullLength": 1840,
+        "truncated": true,
+        "stats": {
+          "durationMs": 241000,
+          "toolCalls": 14,
+          "filesEdited": [
+            "/src/cart.ts",
+            "/src/money.ts"
+          ]
+        },
+        "failed": false,
+        "startedAt": 1793619759000,
+        "endedAt": 1793620000000,
+        "sendIds": [
+          "8f14e45f-ceea-467a-9575-6d0f5e1c3b2a"
+        ]
+      }
+    ],
+    "live": {
+      "turnId": "t_live",
+      "prompt": "Fix the cart total",
+      "startedAt": 1793619970000,
+      "step": {
+        "kind": "read",
+        "label": "Reading src/cart.ts",
+        "at": 1793619980000
+      },
+      "rev": 42,
+      "sendIds": [
+        "s_2"
+      ]
+    },
+    "rev": 42
+  },
+  "idleTurns": {
+    "turns": [
+      {
+        "id": "t_abc",
+        "sessionId": "4375b77a-1111-2222-3333-444455556666",
+        "prompt": "Fix the cart total",
+        "summary": "Fixed the rounding. …",
+        "fullLength": 1840,
+        "truncated": true,
+        "stats": {
+          "durationMs": 241000,
+          "toolCalls": 14,
+          "filesEdited": [
+            "/src/cart.ts",
+            "/src/money.ts"
+          ]
+        },
+        "failed": false,
+        "startedAt": 1793619759000,
+        "endedAt": 1793620000000
+      }
+    ],
+    "live": null,
+    "rev": 42
+  },
+  "sessionChannel": {
+    "id": "4375b77a-1111-2222-3333-444455556666",
+    "name": "web-shop",
+    "cwd": "/Users/me/Projects/web-shop",
+    "project": "web-shop",
+    "branch": "fix/cart-total",
+    "kind": "interactive",
+    "status": "waiting",
+    "title": "The cart total is off by a cent sometimes",
+    "terminal": "iTerm.app",
+    "canReceive": true,
+    "replyRoute": "typed",
+    "channel": {
+      "kind": "pty"
+    },
+    "startedAt": 1793619400000,
+    "updatedAt": 1793620000000,
+    "lastSummary": "Fixed the rounding. Totals are now summed in cents."
+  },
+  "sessionChannelLimited": {
+    "id": "4375b77a-1111-2222-3333-444455556666",
+    "name": "web-shop",
+    "cwd": "/Users/me/Projects/web-shop",
+    "project": "web-shop",
+    "branch": "fix/cart-total",
+    "kind": "interactive",
+    "status": "waiting",
+    "title": "The cart total is off by a cent sometimes",
+    "terminal": "iTerm.app",
+    "canReceive": true,
+    "replyRoute": "typed",
+    "channel": {
+      "kind": "tmux",
+      "limited": true
+    },
+    "startedAt": 1793619400000,
+    "updatedAt": 1793620000000,
+    "lastSummary": "Fixed the rounding. Totals are now summed in cents."
+  }
+}

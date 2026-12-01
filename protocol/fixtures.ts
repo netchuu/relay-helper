@@ -16,6 +16,7 @@ import {
   BackgroundTask,
   ChatList,
   ChatOpened,
+  CommandStatus,
   DeliveryCheck,
   DialogResult,
   HelloParams,
@@ -26,6 +27,7 @@ import {
   Presence,
   Prompt,
   RelayEvent,
+  ResumeResult,
   RpcSchemas,
   SendResult,
   Session,
@@ -1754,6 +1756,111 @@ write("moved.json", moved);
 write("recorded.json", recorded);
 write("queued-prompts.json", queuedPrompts);
 write("queued-stop.json", queuedStop);
+
+// The ledger contract: every field is optional, so a message without them is the old one.
+const rev = 42;
+const ledger = {
+  // The phone lists what it knows, the helper what it does; a name the other side doesn't know is ignored.
+  hello: HelloParams.parse({ token: "t", capabilities: ["promptIdTurns", "rev", "ledger", "resume"] }),
+  host: HostInfo.parse({
+    os: "macos",
+    name: "Ana's MacBook Pro",
+    capabilities: ["promptIdTurns", "rev", "ledger", "resume", "somethingNewer"],
+  }),
+  // A send names itself twice: cmdId is the same value as sendId.
+  sendParams: RpcSchemas["session.send"].parse({
+    sessionId: session.id,
+    text: "Ship it",
+    sendId,
+    cmdId: sendId,
+  }),
+  renameParams: RpcSchemas["session.rename"].parse({
+    sessionId: session.id,
+    name: "Cart bug",
+    cmdId: "c_rename_1",
+  }),
+  pinParams: RpcSchemas["session.pin"].parse({ sessionId: session.id, pinned: true, cmdId: "c_pin_1" }),
+  resumeParams: RpcSchemas.resume.parse({ eventCursor: 10, pendingCmdIds: [sendId, "c_pin_1", "c_gone"] }),
+  resumeResult: ResumeResult.parse({
+    events: [
+      {
+        seq: 11,
+        ts: now,
+        type: "message.state",
+        sessionId: session.id,
+        sendId,
+        state: "typed",
+        rev: rev - 1,
+      },
+    ],
+    latestSeq: 11,
+    eventLogId: "3f9a1c07b2d84e65",
+    commands: [
+      { cmdId: sendId, state: "done", result: { via: "tmux" } },
+      { cmdId: "c_pin_1", state: "pending" },
+      { cmdId: "c_gone", state: "unknown" },
+    ],
+  }),
+  commandStatuses: z.array(CommandStatus).parse([
+    { cmdId: "a", state: "pending" },
+    { cmdId: "b", state: "done", result: { pinned: true } },
+    { cmdId: "c", state: "failed", result: { code: "conflict", message: "nothing running" } },
+    { cmdId: "d", state: "unknown" },
+  ]),
+  // One event per state; a state the phone doesn't know is ignored.
+  messageStates: z.array(RelayEvent).parse(
+    ["accepted", "queued", "held", "typed", "started", "ended", "dropped", "failed"].map((state, i) => ({
+      seq: 20 + i,
+      ts: now,
+      type: "message.state",
+      sessionId: session.id,
+      sendId,
+      state,
+      ...(state === "started" || state === "ended" ? { turnId: "t_abc" } : {}),
+      ...(state === "dropped" || state === "failed"
+        ? { reason: "Claude Code never started the message" }
+        : {}),
+      rev: rev + i,
+    })),
+  ),
+  // Session events carry the session's rev; the higher one is newer.
+  revEvents: z.array(RelayEvent).parse([
+    { seq: 30, ts: now, type: "session.upsert", session, rev },
+    {
+      seq: 31,
+      ts: now,
+      type: "turn.started",
+      turnId: "t_abc",
+      sessionId: session.id,
+      prompt: "Ship it",
+      startedAt: now,
+      sendId,
+      sendIds: [sendId, "s_2"],
+      rev: rev + 1,
+    },
+    { seq: 32, ts: now, type: "turn.done", turn: { ...turn, sendIds: [sendId, "s_2"] }, rev: rev + 2 },
+    {
+      seq: 33,
+      ts: now,
+      type: "session.notice",
+      sessionId: session.id,
+      level: "info",
+      text: "Done",
+      rev: rev + 3,
+    },
+  ]),
+  turnWithSendIds: Turn.parse({ ...turn, sendIds: [sendId, "s_2"] }),
+  turnsWithLive: TurnsWithLive.parse({
+    turns: [{ ...turn, sendIds: [sendId] }],
+    live: { ...steps.live, rev, sendIds: ["s_2"] },
+    rev,
+  }),
+  idleTurns: TurnsWithLive.parse({ turns: [turn], live: null, rev }),
+  // The route the helper reaches the session by; `limited` when it can't do everything.
+  sessionChannel: Session.parse({ ...session, channel: { kind: "pty" } }),
+  sessionChannelLimited: Session.parse({ ...session, channel: { kind: "tmux", limited: true } }),
+};
+write("ledger.json", ledger);
 console.log(`wrote fixtures to ${dir}`);
 
 // Rows of `claude agents --json --all` as Claude Code 2.1.333 prints them (not a daemon message).

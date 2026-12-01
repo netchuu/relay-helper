@@ -12,6 +12,8 @@ export function formatEvent(e: RelayEvent): string {
       return `${t} #${e.seq} ⏳ ${e.sessionId.slice(0, 8)} ${e.reason ? `waiting: ${e.reason}` : "nothing waiting"}`;
     case "reply.outcome":
       return `${t} #${e.seq} ⏳ ${e.sessionId.slice(0, 8)} message ${e.outcome}`;
+    case "message.state":
+      return `${t} #${e.seq} ⏳ ${e.sessionId.slice(0, 8)} message ${e.state}`;
     case "reply.held":
       return `${t} #${e.seq} ⏳ ${e.sessionId.slice(0, 8)} ${e.stop ? "stop" : "reply"} ${e.state === "waiting" ? "held at the Mac" : e.state}`;
     case "session.removed":
