@@ -25,9 +25,10 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), "relay-late-ended-"));
   dirs.push(dir);
   const bin = join(dir, "claude");
+  const gate = join(dir, "gate");
   writeFileSync(
     bin,
-    `#!/bin/sh\nsleep 0.4\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"idle"}]'\n`,
+    `#!/bin/sh\nwhile [ ! -f '${gate}' ]; do sleep 0.02; done\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"idle"}]'\n`,
   );
   chmodSync(bin, 0o755);
   const db = openDb(":memory:");
@@ -53,16 +54,17 @@ function setup() {
       { payload: { hook_event_name: event, session_id: id, cwd: "/Users/me/project", ...fields }, env: {} },
       new AbortController().signal,
     );
-  return { bin, registry, hook, events };
+  const release = () => writeFileSync(gate, "");
+  return { bin, registry, hook, events, release };
 }
 
 test("a session started while the check ran is not ended by that check", async () => {
   const t = setup();
   await t.hook("s1", "SessionStart");
   const reconciling = t.registry.reconcile(t.bin);
-  await Bun.sleep(150);
   await t.hook("s2", "SessionStart");
   await t.hook("s2", "UserPromptSubmit", { prompt: "go" });
+  t.release();
   await reconciling;
   expect(t.registry.get("s2")?.status).toBe("working");
   await t.hook("s2", "PreToolUse", {
@@ -79,11 +81,12 @@ test("a resumed session whose prompt arrives during the check is not ended again
   const t = setup();
   await t.hook("s1", "SessionStart");
   await t.hook("s2", "SessionStart");
+  t.release();
   await t.registry.reconcile(t.bin);
   expect(t.registry.get("s2")?.status).toBe("ended");
   const reconciling = t.registry.reconcile(t.bin);
-  await Bun.sleep(150);
   await t.hook("s2", "UserPromptSubmit", { prompt: "again" });
+  t.release();
   await reconciling;
   expect(t.registry.get("s2")?.status).toBe("working");
 });
@@ -92,6 +95,7 @@ test("a session not touched since the check began and missing from its list is e
   const t = setup();
   await t.hook("s1", "SessionStart");
   await t.hook("s2", "SessionStart");
+  t.release();
   await t.registry.reconcile(t.bin);
   expect(t.registry.get("s1")?.status).toBe("idle");
   expect(t.registry.get("s2")?.status).toBe("ended");

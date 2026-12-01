@@ -325,8 +325,8 @@ interface TurnState {
   current: TurnStep;
   lastSent: string | null;
   lastSentAt: number;
-  trailing: ReturnType<typeof setTimeout> | null;
-  thinking: ReturnType<typeof setTimeout> | null;
+  trailing: unknown;
+  thinking: unknown;
   /** Finished steps as the hooks saw them: the list when there's no transcript. */
   done: TurnStep[];
   /** The label of a note the screen or a hook put as the live step (a limit wait, a retry, compacting). */
@@ -340,7 +340,21 @@ interface TurnState {
 /** How many replaced turns keep their steps for a late Stop. */
 const SUPERSEDED_KEPT = 32;
 
+/** Time and timers, injectable so tests move them by hand. */
+export interface StepClock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const realClock: StepClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
 export class StepTracker {
+  private readonly clock: StepClock;
   private readonly turns = new Map<string, TurnState>();
   /** Steps of turns a new prompt replaced before their Stop, by turn id; only a few are kept. */
   private readonly superseded = new Map<string, TurnStep[]>();
@@ -349,8 +363,9 @@ export class StepTracker {
 
   constructor(
     private readonly events: EventLog,
-    opts: { throttleMs?: number; thinkingDelayMs?: number } = {},
+    opts: { throttleMs?: number; thinkingDelayMs?: number; clock?: StepClock } = {},
   ) {
+    this.clock = opts.clock ?? realClock;
     this.throttleMs = opts.throttleMs ?? 1000;
     this.thinkingDelayMs = opts.thinkingDelayMs ?? 1500;
     // Going idle or ending without a Stop (the reconcile's stale check, an interrupt): the turn is over.
@@ -379,7 +394,7 @@ export class StepTracker {
       pendingPrompts: new Map(),
       ended: new Set(),
       sawPre: false,
-      current: { kind: "thinking", label: THINKING_LABEL, at: Date.now() },
+      current: { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() },
       lastSent: null,
       lastSentAt: 0,
       trailing: null,
@@ -398,7 +413,7 @@ export class StepTracker {
     if (!state || state.current.label === fitted) return;
     this.cancelThinking(state);
     state.note = fitted;
-    this.show(sessionId, state, { kind: "other", label: fitted, at: Date.now() });
+    this.show(sessionId, state, { kind: "other", label: fitted, at: this.clock.now() });
   }
 
   waitEnded(sessionId: string): void {
@@ -406,14 +421,14 @@ export class StepTracker {
     if (!state || state.note === null || state.current.label !== state.note) return;
     state.note = null;
     const running = [...state.running.values()].at(-1);
-    this.show(sessionId, state, running ?? { kind: "thinking", label: THINKING_LABEL, at: Date.now() });
+    this.show(sessionId, state, running ?? { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() });
   }
 
   toolStarted(sessionId: string, call: ToolCall): void {
     const state = this.turns.get(sessionId);
     if (!state || call.agentId) return;
     state.sawPre = true;
-    const id = call.toolUseId ?? `anon-${Date.now()}-${Math.random()}`;
+    const id = call.toolUseId ?? `anon-${this.clock.now()}-${Math.random()}`;
     if (state.ended.has(id)) return;
     // Prompts come one tool at a time: a new tool starting means the terminal-closed one was answered (a No sends no end hook).
     for (const stale of state.unresolved) {
@@ -426,7 +441,7 @@ export class StepTracker {
       ...stepFor(call.toolName, call.input, call.cwd, "live"),
       tool,
       ...(title && call.toolName === "Bash" ? { title } : {}),
-      at: Date.now(),
+      at: this.clock.now(),
     };
     // A prompt opened before this PreToolUse arrived: tie it to this tool now.
     const pending = [...state.pendingPrompts.values()].find((p) => !p.toolId && p.label === step.label);
@@ -519,7 +534,7 @@ export class StepTracker {
       // A failed edit changed nothing.
       ...(!failed && added !== undefined ? { added } : {}),
       ...(!failed && removed !== undefined ? { removed } : {}),
-      at: started?.at ?? Date.now(),
+      at: started?.at ?? this.clock.now(),
       ...(failed ? { failed: true } : {}),
     };
     state.done.push(doneStep);
@@ -577,7 +592,7 @@ export class StepTracker {
   }
 
   private end(sessionId: string, state: TurnState): void {
-    if (state.trailing) clearTimeout(state.trailing);
+    if (state.trailing) this.clock.clearTimeout(state.trailing);
     this.cancelThinking(state);
     this.turns.delete(sessionId);
     if (current.get(sessionId)?.turnId === state.turnId) current.delete(sessionId);
@@ -585,26 +600,26 @@ export class StepTracker {
   }
 
   private cancelThinking(state: TurnState): void {
-    if (state.thinking) clearTimeout(state.thinking);
+    if (state.thinking) this.clock.clearTimeout(state.thinking);
     state.thinking = null;
   }
 
   private scheduleThinking(sessionId: string, state: TurnState): void {
     this.cancelThinking(state);
-    state.thinking = setTimeout(() => {
+    state.thinking = this.clock.setTimeout(() => {
       state.thinking = null;
       if (this.turns.get(sessionId) !== state || state.running.size > 0) return;
-      this.show(sessionId, state, { kind: "thinking", label: THINKING_LABEL, at: Date.now() });
+      this.show(sessionId, state, { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() });
     }, this.thinkingDelayMs);
   }
 
   private show(sessionId: string, state: TurnState, step: TurnStep): void {
     state.current = step;
     current.set(sessionId, { turnId: state.turnId, step });
-    const wait = state.lastSentAt + this.throttleMs - Date.now();
+    const wait = state.lastSentAt + this.throttleMs - this.clock.now();
     if (wait <= 0) this.send(sessionId, state);
     else if (!state.trailing)
-      state.trailing = setTimeout(() => {
+      state.trailing = this.clock.setTimeout(() => {
         state.trailing = null;
         if (this.turns.get(sessionId) === state) this.send(sessionId, state);
       }, wait);
@@ -614,7 +629,7 @@ export class StepTracker {
     const step = state.current;
     if (step.label === state.lastSent) return;
     state.lastSent = step.label;
-    state.lastSentAt = Date.now();
+    state.lastSentAt = this.clock.now();
     this.events.emit({ type: "turn.step", sessionId, turnId: state.turnId, step });
   }
 }

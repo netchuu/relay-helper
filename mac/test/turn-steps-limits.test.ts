@@ -14,6 +14,7 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, stepFor } from "../src/daemon/steps.ts";
+import { FakeClock } from "./support/fake-clock.ts";
 
 const CWD = "/Users/me/Projects/my-app";
 const label = (tool: string, input: Record<string, unknown>) => stepFor(tool, input, CWD, "live").label;
@@ -61,11 +62,12 @@ test("a path that climbs out of the project with .. shows only the file name", (
 
 function setup() {
   resetLiveSteps();
+  const clock = new FakeClock();
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
-  const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 30 });
+  const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 30, clock });
   const presence = { noteLocalActivity() {} } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps });
@@ -77,7 +79,7 @@ function setup() {
       { payload: { hook_event_name: event, session_id: "s1", cwd: CWD, ...fields }, env: {} },
       new AbortController().signal,
     );
-  return { db, registry, rpc, seen, hook };
+  return { db, registry, rpc, seen, hook, clock };
 }
 afterEach(() => resetLiveSteps());
 
@@ -96,7 +98,7 @@ test("a session the reconcile marks idle (no Stop) loses its live step everywher
   });
   t.registry.setStatus("s1", "idle", { keepUpdatedAt: true }); // what sweep()/reconcile() do
   const n = t.seen.length;
-  await Bun.sleep(80);
+  t.clock.advance(80);
   expect(t.seen.slice(n).filter((e) => e.type === "turn.step")).toEqual([]);
   const res = await t.rpc("session.live" as never, { sessionId: "s1" } as never, "device:x");
   const live = "result" in res ? (res.result as { step?: TurnStep } | null) : null;

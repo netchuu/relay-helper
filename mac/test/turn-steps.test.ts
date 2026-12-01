@@ -24,6 +24,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, stepFor } from "../src/daemon/steps.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { countHooks, mergeHooks, relayHooks } from "../src/install.ts";
+import { FakeClock } from "./support/fake-clock.ts";
 import { waitFor } from "./support/wait.ts";
 
 // Turn steps, case by case: the words for every tool, files, commands, the 80-character limit, what is never sent,
@@ -329,15 +330,17 @@ describe("never sent", () => {
 
 function setup(opts: { throttleMs?: number; thinkingDelayMs?: number; defaults?: boolean } = {}) {
   resetLiveSteps();
+  const clock = new FakeClock();
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
   const steps = opts.defaults
-    ? new StepTracker(events)
+    ? new StepTracker(events, { clock })
     : new StepTracker(events, {
         throttleMs: opts.throttleMs ?? 0,
         thinkingDelayMs: opts.thinkingDelayMs ?? 30,
+        clock,
       });
   const presence = {
     noteLocalActivity() {},
@@ -347,7 +350,7 @@ function setup(opts: { throttleMs?: number; thinkingDelayMs?: number; defaults?:
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps });
   const rpc = createRpc({ db, events, registry, broker, presence, config } as unknown as RpcDeps);
   const seen: { at: number; e: RelayEvent }[] = [];
-  events.subscribe((e) => seen.push({ at: Date.now(), e }));
+  events.subscribe((e) => seen.push({ at: clock.now(), e }));
   const signal = new AbortController().signal;
   const hook = (event: string, fields: Record<string, unknown> = {}, sid = "s1") =>
     hooks.handle(
@@ -381,6 +384,7 @@ function setup(opts: { throttleMs?: number; thinkingDelayMs?: number; defaults?:
     return found.turn;
   };
   return {
+    clock,
     db,
     events,
     registry,
@@ -407,9 +411,9 @@ describe("Thinking and live steps", () => {
     expect(t.session().step?.kind).toBe("thinking");
     await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Reading a.ts");
-    await Bun.sleep(150);
+    t.clock.advance(150);
     expect(t.session().step).toMatchObject({ kind: "thinking", label: "Thinking" });
     expect(t.labels()).toEqual(["Thinking", "Reading a.ts", "Thinking"]);
   });
@@ -437,11 +441,11 @@ describe("Thinking and live steps", () => {
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PreToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PostToolUse", "a", "Bash", { command: "bun test" });
-    const ended = Date.now();
-    await Bun.sleep(1200);
+    const ended = t.clock.now();
+    t.clock.advance(1200);
     expect(t.labels()).toEqual(["Thinking", "Running bun test"]);
     // Thinking is due at 1.5 s, and the throttle holds it to a second after "Running bun test" (sent at 1 s).
-    await Bun.sleep(1000);
+    t.clock.advance(1000);
     expect(t.labels()).toEqual(["Thinking", "Running bun test", "Thinking"]);
     const thinkingAt = t.stepEvents().at(-1)?.at ?? 0;
     expect(thinkingAt - ended).toBeGreaterThanOrEqual(1450);
@@ -455,10 +459,10 @@ describe("Thinking and live steps", () => {
     for (let i = 0; i < 5; i++) {
       await t.tool("PreToolUse", `r${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
       await t.tool("PostToolUse", `r${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
-      await Bun.sleep(20);
+      t.clock.advance(20);
     }
     expect(t.labels().slice(1)).not.toContain("Thinking");
-    await Bun.sleep(120);
+    t.clock.advance(120);
     expect(t.labels().at(-1)).toBe("Thinking");
   });
 
@@ -468,7 +472,7 @@ describe("Thinking and live steps", () => {
     await t.tool("PreToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PreToolUse", "b", "Read", { file_path: `${CWD}/b.ts` });
     await t.tool("PostToolUse", "b", "Read", { file_path: `${CWD}/b.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Running bun test");
   });
 
@@ -477,7 +481,7 @@ describe("Thinking and live steps", () => {
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PreToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PostToolUseFailure", "a", "Bash", { command: "bun test" }, { error: "exit 1" });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -513,14 +517,14 @@ describe("Thinking and live steps", () => {
   test("200 tool calls in a burst: at most one event a second, the newest wins", async () => {
     const t = setup({ throttleMs: 300, thinkingDelayMs: 10_000 });
     await t.hook("UserPromptSubmit", { prompt: "go" });
-    const start = Date.now();
+    const start = t.clock.now();
     for (let i = 0; i < 200; i++) {
       await t.tool("PreToolUse", `t${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
       await t.tool("PostToolUse", `t${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
-      if (i % 40 === 0) await Bun.sleep(100);
+      if (i % 40 === 0) t.clock.advance(100);
     }
-    await Bun.sleep(400);
-    const elapsed = Date.now() - start;
+    t.clock.advance(400);
+    const elapsed = t.clock.now() - start;
     const ev = t.stepEvents();
     expect(ev.length).toBeLessThanOrEqual(Math.ceil(elapsed / 300) + 1);
     for (let i = 1; i < ev.length; i++)
@@ -536,9 +540,9 @@ describe("Thinking and live steps", () => {
     await t.tool("PreToolUse", "b", "Bash", { command: "bun test" });
     await t.tool("PostToolUse", "b", "Bash", { command: "bun test" });
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(50);
+    t.clock.advance(50);
     await t.tool("PreToolUse", "b", "Bash", { command: "bun test" });
-    await Bun.sleep(50);
+    t.clock.advance(50);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -559,7 +563,7 @@ describe("Thinking and live steps", () => {
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.hook("Stop", { last_assistant_message: "Done." });
-    await Bun.sleep(1100);
+    t.clock.advance(1100);
     const types = t.seen.map(({ e }) => e.type);
     expect(types.lastIndexOf("turn.step")).toBeLessThan(types.indexOf("turn.done"));
     expect(t.storedSteps()).toBe(0);
@@ -577,7 +581,7 @@ describe("Thinking and live steps", () => {
     await t.tool("PostToolUse", "ag", "Agent", { description: "Survey the store" });
     // The subagent's last tool's PostToolUse arrives after the Agent's own.
     await t.tool("PostToolUse", "i2", "Bash", { command: "ls" }, sub);
-    await Bun.sleep(50);
+    t.clock.advance(50);
     expect(t.labels()).not.toContain("Reading x.ts");
     expect(t.labels()).not.toContain("Running ls");
     await t.hook("Stop", { last_assistant_message: "Done." });
@@ -589,9 +593,9 @@ describe("Thinking and live steps", () => {
     const t = setup({ thinkingDelayMs: 10 });
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PostToolUse", "a", "Grep", { pattern: "foo" });
-    await Bun.sleep(30);
+    t.clock.advance(30);
     await t.tool("PostToolUse", "b", "Edit", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(30);
+    t.clock.advance(30);
     expect(t.labels()).toEqual(["Thinking", "Searching for “foo”", "Editing a.ts"]);
   });
 
@@ -1126,7 +1130,6 @@ describe("end to end over the hook socket", () => {
       tool_input: pre.tool_input,
       tool_response: { file: "CONTENTX" },
     });
-    await Bun.sleep(1100);
     const bash = {
       command:
         "cd /Users/me/secret && API_TOKEN=xyz123456 curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz' https://x",
@@ -1288,7 +1291,7 @@ describe("secrets cut at a limit, paths, wide characters, ending mid-step", () =
     const n = t.stepEvents().length;
     await t.tool("PostToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PreToolUse", "c", "Read", { file_path: `${CWD}/c.ts` });
-    await Bun.sleep(80);
+    t.clock.advance(80);
     expect(t.stepEvents().length).toBe(n);
     expect("step" in t.session()).toBe(false);
     const res = await t.call<{ step?: TurnStep } | null>("session.live", { sessionId: "s1" });
@@ -1303,7 +1306,7 @@ describe("secrets cut at a limit, paths, wide characters, ending mid-step", () =
       await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
       expect(t.labels()).toEqual(["Thinking"]);
       t.registry.setStatus("s1", status);
-      await Bun.sleep(400);
+      t.clock.advance(400);
       expect(t.labels()).toEqual(["Thinking"]);
       expect(t.storedSteps()).toBe(0);
     }

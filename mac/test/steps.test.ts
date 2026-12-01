@@ -15,6 +15,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, shortCommand, shortPath, stepFor } from "../src/daemon/steps.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { relayHooks } from "../src/install.ts";
+import { FakeClock } from "./support/fake-clock.ts";
 
 // Turn steps: the words the phones show for what Claude is doing, live and in the finished turn.
 
@@ -159,6 +160,7 @@ describe("step words", () => {
 
 function setup(opts: { throttleMs?: number; thinkingDelayMs?: number } = {}) {
   resetLiveSteps();
+  const clock = new FakeClock();
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
@@ -166,6 +168,7 @@ function setup(opts: { throttleMs?: number; thinkingDelayMs?: number } = {}) {
   const steps = new StepTracker(events, {
     throttleMs: opts.throttleMs ?? 0,
     thinkingDelayMs: opts.thinkingDelayMs ?? 30,
+    clock,
   });
   const presence = { noteLocalActivity() {} } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
@@ -183,7 +186,7 @@ function setup(opts: { throttleMs?: number; thinkingDelayMs?: number } = {}) {
     hook(event, { tool_use_id: id, tool_name: name, tool_input: input, ...extra });
   const labels = () => seen.flatMap((e) => (e.type === "turn.step" ? [e.step.label] : []));
   const session = () => publicSession(registry.get("s1") as SessionRecord);
-  return { db, events, registry, rpc, seen, hook, tool, labels, session };
+  return { clock, db, events, registry, rpc, seen, hook, tool, labels, session };
 }
 
 afterEach(() => resetLiveSteps());
@@ -199,7 +202,7 @@ describe("live steps", () => {
     expect(t.session().step?.label).toBe("Reading protocol/index.ts");
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/protocol/index.ts` });
     expect(t.labels().at(-1)).toBe("Reading protocol/index.ts");
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.labels().at(-1)).toBe("Thinking");
     // turn.step order: after turn.started, before the working upsert.
     const types = t.seen.map((e) => e.type);
@@ -211,9 +214,9 @@ describe("live steps", () => {
     await t.hook("UserPromptSubmit", { prompt: "Fix it" });
     await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(20);
+    t.clock.advance(20);
     await t.tool("PreToolUse", "b", "Bash", { command: "bun test" });
-    await Bun.sleep(150);
+    t.clock.advance(150);
     expect(t.labels()).toEqual(["Thinking", "Reading a.ts", "Running bun test"]);
   });
 
@@ -243,7 +246,7 @@ describe("live steps", () => {
     expect(t.session().status).toBe("working");
     expect(t.session().step?.label).toBe("Reading a.ts");
     await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
     expect(t.session().status).toBe("working");
   });
@@ -265,7 +268,7 @@ describe("live steps", () => {
     await t.tool("PostToolUse", "d2", "Bash", bash);
     await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -284,7 +287,7 @@ describe("live steps", () => {
     await t.tool("PostToolUse", "d1", "Bash", bash);
     await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
     dialog1.abort();
     await p1;
@@ -303,7 +306,7 @@ describe("live steps", () => {
     await t.tool("PostToolUse", "d1", "Bash", bash);
     await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -317,7 +320,7 @@ describe("live steps", () => {
     dialog.abort();
     await prompt;
     await t.tool("PostToolUse", "yes", "Bash", bash);
-    await Bun.sleep(60);
+    t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -327,10 +330,10 @@ describe("live steps", () => {
     for (let i = 0; i < 20; i++)
       await t.tool("PreToolUse", `r${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
     expect(t.labels()).toEqual(["Thinking"]);
-    await Bun.sleep(260);
+    t.clock.advance(260);
     expect(t.labels()).toEqual(["Thinking", "Reading f19.ts"]);
     await t.tool("PreToolUse", "again", "Read", { file_path: `${CWD}/f19.ts` });
-    await Bun.sleep(260);
+    t.clock.advance(260);
     expect(t.labels()).toEqual(["Thinking", "Reading f19.ts"]);
   });
 
@@ -341,7 +344,7 @@ describe("live steps", () => {
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "b", "Bash", { command: "ls" });
     await t.tool("PreToolUse", "b", "Bash", { command: "ls" });
-    await Bun.sleep(50);
+    t.clock.advance(50);
     expect(t.session().step?.label).toBe("Thinking");
   });
 
@@ -365,7 +368,7 @@ describe("live steps", () => {
     await t.hook("UserPromptSubmit", { prompt: "x" });
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "b", "Bash", { command: "bun test" });
-    await Bun.sleep(40);
+    t.clock.advance(40);
     expect(t.labels()).toEqual(["Thinking", "Reading a.ts", "Running bun test"]);
   });
 

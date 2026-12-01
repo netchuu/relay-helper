@@ -22,9 +22,10 @@ function setup(status: string) {
   const dir = mkdtempSync(join(tmpdir(), "relay-late-revive-"));
   dirs.push(dir);
   const bin = join(dir, "claude");
+  const gate = join(dir, "gate");
   writeFileSync(
     bin,
-    `#!/bin/sh\nsleep 0.4\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"${status}"}]'\n`,
+    `#!/bin/sh\nwhile [ ! -f '${gate}' ]; do sleep 0.02; done\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"${status}"}]'\n`,
   );
   chmodSync(bin, 0o755);
   const db = openDb(":memory:");
@@ -55,7 +56,8 @@ function setup(status: string) {
   const endedAt = () =>
     (db.query("SELECT ended_at FROM sessions WHERE id = ?").get("s1") as { ended_at: number | null })
       .ended_at;
-  return { bin, registry, hook, upserts, endedAt };
+  const release = () => writeFileSync(gate, "");
+  return { bin, registry, hook, upserts, endedAt, release };
 }
 
 test("a busy report taken before the session ended does not show it working again", async () => {
@@ -63,9 +65,9 @@ test("a busy report taken before the session ended does not show it working agai
   await t.hook("SessionStart");
   await t.hook("UserPromptSubmit", { prompt: "go" });
   const check = t.registry.reconcile(t.bin);
-  await Bun.sleep(150);
   await t.hook("SessionEnd");
   const sent = t.upserts().length;
+  t.release();
   await check;
   expect(t.registry.get("s1")?.status).toBe("ended");
   expect(t.endedAt()).toBeTruthy();
@@ -77,9 +79,9 @@ test("an idle report taken before the session ended does not make it live again"
   const t = setup("idle");
   await t.hook("SessionStart");
   const check = t.registry.reconcile(t.bin);
-  await Bun.sleep(150);
   await t.hook("SessionEnd");
   const sent = t.upserts().length;
+  t.release();
   await check;
   expect(t.registry.get("s1")?.status).toBe("ended");
   expect(t.endedAt()).toBeTruthy();
@@ -90,10 +92,9 @@ test("a session ended and then resumed while the check ran is live", async () =>
   const t = setup("idle");
   await t.hook("SessionStart");
   const check = t.registry.reconcile(t.bin);
-  await Bun.sleep(100);
   await t.hook("SessionEnd");
-  await Bun.sleep(50);
   await t.hook("SessionStart");
+  t.release();
   await check;
   expect(t.registry.get("s1")?.status).not.toBe("ended");
 });

@@ -25,9 +25,10 @@ function setup(status: string) {
   const dir = mkdtempSync(join(tmpdir(), "relay-late-"));
   dirs.push(dir);
   const bin = join(dir, "claude");
+  const gate = join(dir, "gate");
   writeFileSync(
     bin,
-    `#!/bin/sh\nsleep 0.4\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"${status}"}]'\n`,
+    `#!/bin/sh\nwhile [ ! -f '${gate}' ]; do sleep 0.02; done\necho '[{"sessionId":"s1","cwd":"/Users/me/project","status":"${status}"}]'\n`,
   );
   chmodSync(bin, 0o755);
   const db = openDb(":memory:");
@@ -54,15 +55,16 @@ function setup(status: string) {
       new AbortController().signal,
     );
   const session = () => registry.get("s1");
-  return { bin, registry, hook, session, events };
+  const release = () => writeFileSync(gate, "");
+  return { bin, registry, hook, session, events, release };
 }
 
 test("an idle report taken before the latest prompt leaves the turn working, with its live steps", async () => {
   const t = setup("idle");
   await t.hook("SessionStart");
   const reconciling = t.registry.reconcile(t.bin);
-  await Bun.sleep(150);
   await t.hook("UserPromptSubmit", { prompt: "go" });
+  t.release();
   await reconciling;
   expect(t.session()?.status).toBe("working");
   await t.hook("PreToolUse", {
@@ -80,6 +82,7 @@ test("a session that really went idle is still set idle by the next check", asyn
   const t = setup("idle");
   await t.hook("UserPromptSubmit", { prompt: "go" });
   expect(t.session()?.status).toBe("working");
+  t.release();
   await t.registry.reconcile(t.bin);
   expect(t.session()?.status).toBe("idle");
 });
