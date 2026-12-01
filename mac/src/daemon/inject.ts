@@ -174,6 +174,10 @@ export interface TypeOps {
   arrow?(route: TypingRoute, tty: string, key: "up" | "down"): Promise<boolean>;
   /** Shift+Tab, which cycles Claude Code's permission mode. Absent: the mode can't be switched. */
   ptyShiftTab?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
+  /** Ctrl+C, for a prompt Claude Code put back after a Stop. */
+  ptyClear?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
+  /** Ctrl+S, to set a draft aside on the pty route. */
+  ptyStash?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   /** Esc, to close a dialog. Absent: the route can't close one. */
   ptyEscape?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   tmuxEscape?(socket: string, pane: string): Promise<void>;
@@ -265,6 +269,8 @@ export const defaultTypeOps: TypeOps = {
   tmuxX,
   paneX,
   ptyEscape: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "escape" }),
+  ptyClear: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "clear" }),
+  ptyStash: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "stash" }),
   ptyShiftTab: (socketPath, token, pid) => requestPty(socketPath, { token, pid, key: "shiftTab" }),
   tmuxEscape,
   paneEscape,
@@ -551,7 +557,7 @@ async function typeIntoTerminal(
     if (seen !== null && seen.trim() !== "" && promptTextRead(seen) === undefined) {
       throw new DialogOpen("Claude Code's prompt isn't showing");
     }
-    const draft = ready.screen === null ? null : promptDraft(ready.screen, plainOpts(session.id, route, ops));
+    const draft = seen === null ? null : promptDraft(seen, plainOpts(session.id, route, ops));
     // The same message sent again while its unsent copy sits there: press Enter for that copy, don't type another.
     // On a plain-text tab only text we left counts: Enter doesn't submit Claude's suggestion.
     const shown = route.plainText
@@ -568,15 +574,12 @@ async function typeIntoTerminal(
     let body = text;
     // Claude Code's own put-back prompt is cleared, not stashed: a stash would bring it back after every message.
     const putBackText = putBack.get(session.id);
-    if (
-      draft &&
-      putBackText !== undefined &&
-      draft.replace(/\s+/g, " ").trim() === putBackText &&
-      (await emptied(session, route, ready, ops, "clear"))
-    ) {
+    const isPutBack = draft !== null && draft.replace(/\s+/g, " ").trim() === putBackText;
+    if (draft && isPutBack && (await emptied(session, route, ready, ops, "clear"))) {
       putBack.delete(session.id);
       draftKept.delete(session.id);
-    } else if (draft) {
+    } else if (draft && (route.kind !== "pty" || isPutBack)) {
+      // `relay shell` stashes a draft it saw typed by itself, but not one Claude Code drew.
       if (await emptied(session, route, ready, ops, "stash")) {
         if (route.plainText) draftKept.set(session.id, draft.replace(/\s+/g, " ").trim());
       } else body = afterBreak(text);
@@ -707,9 +710,13 @@ function typeWire(ops: TypeOps): Wire {
           ? ops.ptyArrow(socketPath, token, pid, key)
           : key === "escape" && ops.ptyEscape
             ? ops.ptyEscape(socketPath, token, pid)
-            : key === "x" && ops.ptyX
-              ? ops.ptyX(socketPath, token, pid)
-              : Promise.reject(new DeliveryError("no such key")),
+            : key === "clear" && ops.ptyClear
+              ? ops.ptyClear(socketPath, token, pid)
+              : key === "stash" && ops.ptyStash
+                ? ops.ptyStash(socketPath, token, pid)
+                : key === "x" && ops.ptyX
+                  ? ops.ptyX(socketPath, token, pid)
+                  : Promise.reject(new DeliveryError("no such key")),
     tmuxScreen: (socket, pane) => ops.tmuxScreen(socket, pane, seen),
     tmuxType: ops.tmux,
     tmuxKey: async (socket, pane, key) => {

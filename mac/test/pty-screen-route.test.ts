@@ -94,8 +94,13 @@ describe("the pty route reads its screen", () => {
 
   test("a hookless /context gets no second Enter and no unsent notice", async () => {
     let enters = 0;
+    let typed = false;
     const ops = ptyOps({
-      ptyScreen: async () => promptScreen("/context"),
+      pty: async () => {
+        typed = true;
+        return { ok: true };
+      },
+      ptyScreen: async () => promptScreen(typed ? "/context" : ""),
       enterPty: async () => {
         enters++;
         return { ok: true };
@@ -110,8 +115,13 @@ describe("the pty route reads its screen", () => {
 
   test("a plain message still sitting in the prompt gets one Enter", async () => {
     let enters = 0;
+    let typed = false;
     const ops = ptyOps({
-      ptyScreen: async () => promptScreen("hello there"),
+      pty: async () => {
+        typed = true;
+        return { ok: true };
+      },
+      ptyScreen: async () => promptScreen(typed ? "hello there" : ""),
       enterPty: async () => {
         enters++;
         return { ok: true };
