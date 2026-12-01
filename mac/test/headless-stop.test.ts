@@ -198,3 +198,48 @@ test("a turn that starts during Stop's grace keeps the session working and stopp
   expect(interrupts()).toHaveLength(2);
   headless.stopAll();
 });
+
+test("a turn that opens after Stop's grace is stoppable at once, with no turn open at the first Stop", async () => {
+  await resumed(null);
+  await call("session.interrupt", { sessionId: ID });
+  await Bun.sleep(100);
+  db.query("INSERT INTO turns (id, session_id, started_at, prompt) VALUES ('t2', ?, ?, 'B')").run(
+    ID,
+    Date.now(),
+  );
+  registry.setStatus(ID, "working");
+  const again = (await call("session.interrupt", { sessionId: ID })) as { error?: unknown };
+  expect(again.error).toBeUndefined();
+  expect(interrupts()).toHaveLength(2);
+  headless.stopAll();
+});
+
+test("a queued turn that opens after Stop's grace is stoppable at once", async () => {
+  await resumed(null);
+  db.query("INSERT INTO turns (id, session_id, started_at, prompt) VALUES ('t1', ?, 1000, 'A')").run(ID);
+  await call("session.interrupt", { sessionId: ID });
+  await Bun.sleep(100);
+  db.query("INSERT INTO turns (id, session_id, started_at, prompt) VALUES ('t2', ?, ?, 'B')").run(
+    ID,
+    Date.now(),
+  );
+  registry.setStatus(ID, "working");
+  const again = (await call("session.interrupt", { sessionId: ID })) as { error?: unknown };
+  expect(again.error).toBeUndefined();
+  expect(interrupts()).toHaveLength(2);
+  const t2 = db.query("SELECT stopped FROM turns WHERE id = 't2'").get() as { stopped: number };
+  expect(t2.stopped).toBe(1);
+  headless.stopAll();
+});
+
+test("a Stop after a message sent right after Stop works with no turn row yet", async () => {
+  await resumed(null);
+  db.query("INSERT INTO turns (id, session_id, started_at, prompt) VALUES ('t1', ?, 1000, 'A')").run(ID);
+  await call("session.interrupt", { sessionId: ID });
+  await call("session.send", { sessionId: ID, text: "B" });
+  expect(registry.get(ID)?.status).toBe("working");
+  const again = (await call("session.interrupt", { sessionId: ID })) as { error?: unknown };
+  expect(again.error).toBeUndefined();
+  expect(interrupts()).toHaveLength(2);
+  headless.stopAll();
+});

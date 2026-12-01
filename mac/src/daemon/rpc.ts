@@ -996,6 +996,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     // A session the helper runs itself: no terminal to wait for, the message goes straight to its process.
     if (d.headless?.has(sessionId)) {
       notePhoneTyped(sessionId, text, false, sendId, true);
+      d.stopper?.forgetStop(sessionId);
       try {
         return await deliver(
           session,

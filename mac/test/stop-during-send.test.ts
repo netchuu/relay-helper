@@ -29,6 +29,7 @@ test("session.interrupt during a slow send runs once the turn has opened", async
 
   let statusAtStop: string | undefined;
   const stopper = {
+    forgetStop: () => {},
     interrupt: async () => {
       statusAtStop = registry.get("s1")?.status;
       return { via: "tmux" };

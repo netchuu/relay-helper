@@ -188,9 +188,15 @@ export class TurnStopper {
     // Same turn still running: the first tap's answer, unless a prompt opened, which is answered (no key).
     const recent = this.lastEsc.get(sessionId);
     if (recent && Date.now() - recent.at < this.t.repeatMs) {
-      const sameTurn = recent.turnId !== null && recent.turnId === (this.openTurn(sessionId)?.id ?? null);
-      if (!sameTurn) throw new StopError("conflict", "nothing to stop: the turn already stopped");
-      if (!this.d.broker.hasOpen(sessionId)) return Promise.resolve(recent.result);
+      const open = this.openTurn(sessionId);
+      // The helper's own process takes the interrupt through a pipe, so no key can double up: a turn that opened
+      // after the Stop (a queued message, or the one just sent) is a new turn, and its Stop is its own.
+      const startedSince =
+        this.headless?.has(sessionId) === true && open !== null && open.id !== recent.turnId;
+      const sameTurn = recent.turnId !== null && recent.turnId === (open?.id ?? null);
+      if (!sameTurn && !startedSince)
+        throw new StopError("conflict", "nothing to stop: the turn already stopped");
+      if (!startedSince && !this.d.broker.hasOpen(sessionId)) return Promise.resolve(recent.result);
     }
     const p = this.run(sessionId, actor).finally(() => this.inflight.delete(sessionId));
     this.inflight.set(sessionId, p);
@@ -327,6 +333,11 @@ export class TurnStopper {
         }, this.t.graceMs);
       },
     };
+  }
+
+  /** A new message is new work: the next Stop is its own, not a repeat of the last one. */
+  forgetStop(sessionId: string): void {
+    this.lastEsc.delete(sessionId);
   }
 
   /** True right after a stop ended the session's turn, so a late Stop hook doesn't record a second turn. */
