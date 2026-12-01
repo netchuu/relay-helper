@@ -216,11 +216,10 @@ const sessionRenamed = Session.parse({
   originalName: "web-shop",
   replyRoute: "labelled",
   replyFix: "accessibility",
-  rev: 7,
 });
 
 // A session pinned to the top of the Sessions list (session.pin's reply).
-const sessionPinned = Session.parse({ ...session, pinnedAt: 1_762_250_000_000, rev: 8 });
+const sessionPinned = Session.parse({ ...session, pinnedAt: 1_762_250_000_000 });
 
 // A session with what is left of the limits (usage-left): the 5-hour and weekly limits and the context.
 const sessionUsage = Session.parse({
