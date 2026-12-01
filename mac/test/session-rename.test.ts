@@ -308,6 +308,9 @@ describe("session-rename: what every reader sees", () => {
     const s = SessionSchema.parse(reply?.result);
     expect(s.name).toBe("Cart bug");
     expect(s.originalName).toBe("web-shop");
+    expect(s.rev).toBe(7);
+    const pin = frames.find((f) => f.type === "rpc" && f.id === 5);
+    expect(SessionSchema.parse(pin?.result).rev).toBe(8);
   });
 
   test("push titles use the phone's name, then Claude Code's after a clear, then the folder", async () => {
