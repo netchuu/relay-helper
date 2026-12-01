@@ -143,11 +143,13 @@ describe("relay attach: a real host", () => {
     await waitFor(() => b.out.includes("redrawn 80x24"));
     a.type("x");
     await waitFor(() => keys(log).includes("x"));
-    // the stub doesn't echo; a redraw reaches both
+    // the newest window sets the size; an older one's resize waits until it is the newest again
     a.resize(100, 31);
-    await waitFor(() => sizes(log).includes("100x31"));
+    await Bun.sleep(200);
+    expect(sizes(log)).not.toContain("100x31");
     b.type("\x1d");
     expect(await b.result).toBe("detached");
+    expect(await waitFor(() => sizes(log).at(-1) === "100x31")).toBe(true);
     expect((await launcher.look(pane))?.exited).toBe(false);
     a.type("y");
     expect(await waitFor(() => keys(log).includes("xy"))).toBe(true);

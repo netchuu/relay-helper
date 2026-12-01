@@ -27,6 +27,7 @@ const put = (path: string, text: string) => {
 const md = (description: string, body = "Do it.") => `---\ndescription: ${description}\n---\n${body}\n`;
 
 beforeEach(() => {
+  scans = new Map();
   root = realpathSync(mkdtempSync(join(tmpdir(), "relay-slash-")));
   home = join(root, "home");
   project = join(root, "shop");
@@ -41,7 +42,11 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const find = (cwd: string, name: string) => slashCommandsFor(cwd).find((c) => c.name === name);
+let scans = new Map<string, ReturnType<typeof slashCommandsFor>>();
+const find = (cwd: string, name: string) => {
+  if (!scans.has(cwd)) scans.set(cwd, slashCommandsFor(cwd));
+  return scans.get(cwd)?.find((c) => c.name === name);
+};
 
 describe("sources", () => {
   test("built-ins, user, project and plugin entries each carry their source", () => {
@@ -252,7 +257,7 @@ describe("built-ins", () => {
 
 describe("withMenus", () => {
   const menus = (cwd = project) => slashCommandsFor(cwd, true);
-  const opens = (name: string) => menus().find((c) => c.name === name);
+  const opens = (name: string, list = menus()) => list.find((c) => c.name === name);
 
   test("without it the list has no menu commands and no opens", () => {
     const list = slashCommandsFor(project);
@@ -266,10 +271,10 @@ describe("withMenus", () => {
     const list = menus();
     expect(list.every((c) => c.opens !== undefined)).toBe(true);
     for (const name of ["config", "permissions", "mcp", "hooks", "agents", "login", "help"])
-      expect(opens(name)?.opens).toBe("menu");
-    expect(opens("ship-it")?.opens).toBe("turn");
-    expect(opens("compact")?.opens).toBe("turn");
-    expect(opens("context")?.opens).toBe("output");
+      expect(opens(name, list)?.opens).toBe("menu");
+    expect(opens("ship-it", list)?.opens).toBe("turn");
+    expect(opens("compact", list)?.opens).toBe("turn");
+    expect(opens("context", list)?.opens).toBe("output");
     expect(list.length).toBeGreaterThan(slashCommandsFor(project).length);
   });
 
@@ -321,18 +326,21 @@ describe("withMenus", () => {
       "agents",
       "login",
     ];
-    for (const name of names) expect(opens(name)?.opens, name).toBe("menu");
+    const list = menus();
+    for (const name of names) expect(list.find((c) => c.name === name)?.opens, name).toBe("menu");
   });
 
   test("/model and /effort name the phone's own control", () => {
-    expect(opens("model")).toMatchObject({ opens: "menu", phone: "model" });
-    expect(opens("effort")).toMatchObject({ opens: "menu", phone: "effort" });
-    expect(opens("config")).not.toHaveProperty("phone");
+    const list = menus();
+    expect(opens("model", list)).toMatchObject({ opens: "menu", phone: "model" });
+    expect(opens("effort", list)).toMatchObject({ opens: "menu", phone: "effort" });
+    expect(opens("config", list)).not.toHaveProperty("phone");
   });
 
   test("/exit, /quit and /logout end the chat; /clear and /resume replace it", () => {
-    for (const name of ["exit", "quit", "logout"]) expect(opens(name)?.opens).toBe("ends");
-    for (const name of ["clear", "resume"]) expect(opens(name)?.opens).toBe("replaces");
+    const list = menus();
+    for (const name of ["exit", "quit", "logout"]) expect(opens(name, list)?.opens).toBe("ends");
+    for (const name of ["clear", "resume"]) expect(opens(name, list)?.opens).toBe("replaces");
   });
 
   test("a user command of a menu built-in's name still wins", () => {
