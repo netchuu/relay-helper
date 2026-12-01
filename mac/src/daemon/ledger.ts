@@ -81,6 +81,14 @@ export class SessionLedger {
     return [...this.sessions.keys()];
   }
 
+  /** Starts tracking a session the helper already knows, with the status it has and whether a turn is open (null: no turn recorded); the next snapshot corrects it. */
+  seed(id: string, status: SessionStatus, turnOpen: boolean | null, at: number = this.now()): void {
+    if (this.sessions.has(id)) return;
+    const e = this.entry(id, at);
+    e.status = status;
+    e.turnOpen = turnOpen;
+  }
+
   /** One hook, at the time it arrived (or `at`). */
   hook(id: string, event: string, payload: Record<string, unknown> = {}, at: number = this.now()): void {
     const e = this.entry(id, at);

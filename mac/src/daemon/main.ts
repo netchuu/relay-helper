@@ -10,6 +10,7 @@ import { startAppServer, startLocalServer } from "./api.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { BackgroundTracker } from "./background.ts";
 import { Broker } from "./broker.ts";
+import { atLedgerFloor, readClaudeVersion } from "./claudeFloor.ts";
 import { getSetting, openDb, setSetting } from "./db.ts";
 import { DialogWatcher } from "./dialogWatch.ts";
 import { loadOrCreateIdentity } from "./e2e.ts";
@@ -240,6 +241,9 @@ export async function runDaemon(): Promise<void> {
     setInterval(() => stopper.sweepInterrupted(), 2_000),
   ];
   if (claudeBin) {
+    const version = await readClaudeVersion(claudeBin);
+    if (version && atLedgerFloor(version)) registry.useLedger(ledger);
+    else log.info("claude below the ledger floor: the registry keeps its own status logic", { version });
     const reconcile = () =>
       registry
         .reconcile(claudeBin)
@@ -258,6 +262,7 @@ export async function runDaemon(): Promise<void> {
         void takeSnapshot(ledger, () => listAgents(claudeBin))
           .then((ok) => {
             if (!ok) return;
+            registry.followLedger();
             shadow.check(registry.list(true));
             stopper.sweep(
               ledger

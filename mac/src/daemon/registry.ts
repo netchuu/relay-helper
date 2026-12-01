@@ -29,7 +29,7 @@ import { atMacOfSession } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import { heldField, permissionModeField } from "./held.ts";
 import { inboxUsable, terminalRoutesOf } from "./inject.ts";
-import { agentRowEnded } from "./ledger.ts";
+import { type AgentRow, agentRowEnded, type SessionLedger } from "./ledger.ts";
 import { sessionModels } from "./model.ts";
 import { paneTargetOf } from "./paneTerminals.ts";
 import { pendingPicks } from "./pendingPick.ts";
@@ -400,6 +400,50 @@ export class Registry {
   private readonly workingAt = new Map<string, number>();
   /** Ticks when a hook last touched a session: a check that began earlier can't say the session is gone. */
   private readonly touchedAt = new Map<string, number>();
+  private ledger: SessionLedger | null = null;
+
+  /** From now on the ledger decides the status and kind of sessions the helper doesn't run itself. */
+  useLedger(ledger: SessionLedger): void {
+    this.ledger = ledger;
+    // Seeded now: a snapshot would otherwise enter the live sessions with no turn history.
+    this.followLedger();
+  }
+
+  /** Whether the ledger decides this session's status; the helper's own prompt bookkeeping then stays out of it. */
+  ledgerDecides(id: string): boolean {
+    return this.governed(this.get(id));
+  }
+
+  /** Whether the ledger, not a hook handler or reconcile, says what this session is doing. */
+  private governed(s: SessionRecord | null): s is SessionRecord {
+    return this.ledger !== null && s !== null && !s.idleStopped && !this.parked.has(s.id);
+  }
+
+  /**
+   * Writes the ledger's status and kind for these sessions (all live ones by default) into their rows. A session
+   * the ledger has not heard of yet starts from the status the row has. A hook's change counts as activity.
+   */
+  followLedger(ids?: string[], activity = false): void {
+    const ledger = this.ledger;
+    if (!ledger) return;
+    const all = ids ?? [...new Set([...this.list().map((s) => s.id), ...ledger.ids()])];
+    for (const s of all.map((id) => this.get(id))) {
+      if (!this.governed(s)) continue;
+      ledger.seed(s.id, s.status, this.hasOpenTurn(s.id) ? true : this.turnsAllEnded(s.id) ? false : null);
+      const entry = ledger.get(s.id);
+      if (!entry) continue;
+      // A session that hooks ended keeps the reason they gave; only a snapshot's end is news here.
+      if (entry.status === "ended") {
+        if (s.status !== "ended" && entry.source === "snapshot") this.endDead(s);
+        continue;
+      }
+      if (entry.kind && entry.kind !== s.kind) {
+        this.db.query("UPDATE sessions SET kind = ? WHERE id = ?").run(entry.kind, s.id);
+        this.publish(s.id);
+      }
+      if (entry.status !== s.status) this.setStatus(s.id, entry.status, { keepUpdatedAt: !activity });
+    }
+  }
 
   get(id: string): SessionRecord | null {
     const row = this.db.query(`${SELECT_SESSIONS} WHERE s.id = ?`).get(id) as SessionRow | null;
@@ -595,7 +639,12 @@ export class Registry {
         continue;
       }
       const { changed, lastActivity } = this.correctTimes(s, undefined);
-      if (s.status === "working" && lastActivity !== null && Date.now() - lastActivity > STALE_MS)
+      if (
+        !this.ledger &&
+        s.status === "working" &&
+        lastActivity !== null &&
+        Date.now() - lastActivity > STALE_MS
+      )
         this.setStatus(s.id, "idle", { keepUpdatedAt: true });
       else if (changed) this.publish(s.id);
     }
@@ -632,6 +681,14 @@ export class Registry {
     extra?: { title?: string; lastSummary?: string; keepUpdatedAt?: boolean; endReason?: EndReason },
   ): void {
     const now = Date.now();
+    // Hook handlers and the phone's actions still say what they saw; for a governed session the ledger has the final word.
+    if (status !== "ended" && this.ledger) {
+      const fact = this.ledger.get(id);
+      if (fact && fact.status !== "ended" && this.governed(this.get(id))) status = fact.status;
+    }
+    // An end the helper decided (closed, stopped) is a fact the ledger must not undo with an older row.
+    if (status === "ended" && this.ledger && this.ledger.status(id) !== "ended")
+      this.ledger.hook(id, "SessionEnd");
     if (status === "working") this.workingAt.set(id, ++this.tick);
     if (status === "ended") this.clearKeptOpen(id);
     this.db
@@ -757,6 +814,8 @@ export class Registry {
    */
   async reconcile(claudeBin: string): Promise<void> {
     const askedAt = ++this.tick;
+    const lookStartedAt = Date.now();
+    let looked: AgentRow[] = [];
     let live: {
       sessionId: string;
       pid?: number;
@@ -769,10 +828,18 @@ export class Registry {
     }[];
     try {
       const rows = JSON.parse(await run([claudeBin, "agents", "--json", "--all"], 15_000)) as typeof live;
+      looked = rows;
       live = rows.filter((r) => !agentRowEnded(r));
     } catch (err) {
       log.warn("reconcile: claude agents --json --all failed", { err: errMessage(err) });
       this.sweep();
+      return;
+    }
+    if (this.ledger) {
+      // This look counts as a snapshot, so it can undo an end the 2 s snapshots decided wrongly.
+      this.ledger.snapshot(looked, lookStartedAt);
+      this.followLedger();
+      this.discover(live);
       return;
     }
     const liveIds = new Set(live.map((s) => s.sessionId));
@@ -816,6 +883,36 @@ export class Registry {
       // Started or resumed while the check ran: the list is older than the session.
       if (Math.max(this.touchedAt.get(s.id) ?? 0, this.workingAt.get(s.id) ?? 0) > askedAt) continue;
       this.endDead(s);
+    }
+  }
+
+  /** With the ledger: adds sessions the hooks never reported and fixes their times; status and ends come from the ledger. */
+  private discover(
+    live: {
+      sessionId: string;
+      pid?: number;
+      cwd: string;
+      kind?: string;
+      name?: string;
+      startedAt?: number;
+    }[],
+  ): void {
+    for (const s of live) {
+      // An ended chat comes back through the ledger when a snapshot lists it again, not through this older list.
+      if (this.get(s.sessionId)?.status === "ended") continue;
+      const { session, created } = this.touch(
+        s.sessionId,
+        {
+          cwd: s.cwd,
+          name: s.name ?? null,
+          kind: s.kind === "background" ? "background" : "interactive",
+          env: { claudePid: s.pid ?? null },
+        },
+        false,
+      );
+      const times = this.correctTimes(session, s.startedAt);
+      if (created) this.followLedger([s.sessionId]);
+      else if (times.changed) this.publish(s.sessionId);
     }
   }
 

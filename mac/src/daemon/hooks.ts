@@ -401,7 +401,10 @@ export class HookHandler {
       name: str("session_title") ?? null,
       keepSuccessor: event === "SessionEnd",
     });
-    this.d.ledger?.hook(sessionId, event, p);
+    if (this.d.ledger) {
+      this.d.ledger.hook(sessionId, event, p);
+      this.d.registry.followLedger([sessionId], true);
+    }
     if (event === "SessionStart") this.linkSuccessor(sessionId, str("source"), envelope.env);
     // The permission mode rides on every hook: the phone can be told beforehand that replies need approval.
     const modeChanged = notePermissionMode(sessionId, p.permission_mode);
