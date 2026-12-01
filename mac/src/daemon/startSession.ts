@@ -259,6 +259,10 @@ async function watchParked(
       }
       if (promptTextRead(seen.screen) !== undefined) {
         await terminal.release(pane).catch(() => {});
+        // An empty chat has no turn to move it on from the waiting it was parked with.
+        const status = registry.get(sessionId)?.status;
+        if (opts.text === undefined && (status === "waiting" || status === "working"))
+          registry.setStatus(sessionId, "idle");
         return;
       }
       if (now() >= until) {

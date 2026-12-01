@@ -150,7 +150,17 @@ describe("a new chat in a folder Claude Code doesn't trust", () => {
     t.h.show(PROMPT);
     await settle(() => t.h.released() === 1);
     expect(t.h.released()).toBe(1);
-    expect(t.registry.get(t.sessionId)?.status).toBe("waiting");
+    await settle(() => t.registry.get(t.sessionId)?.status === "idle");
+    expect(t.registry.get(t.sessionId)?.status).toBe("idle");
+    t.done();
+  });
+
+  test("a trust question closing as working still ends idle for an empty chat", async () => {
+    const t = await parked();
+    t.registry.setStatus(t.sessionId, "working");
+    t.h.show(PROMPT);
+    await settle(() => t.registry.get(t.sessionId)?.status === "idle");
+    expect(t.registry.get(t.sessionId)?.status).toBe("idle");
     t.done();
   });
 });
