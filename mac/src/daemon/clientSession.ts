@@ -1,5 +1,5 @@
 import type { RelayEvent } from "../../../protocol/index.ts";
-import { RELAY_FRAME_BYTES, RpcRequest } from "../../../protocol/index.ts";
+import { HelloParams, PieceAck, RELAY_FRAME_BYTES, RpcRequest } from "../../../protocol/index.ts";
 import { log } from "../log.ts";
 import { hostInfo } from "../platform/index.ts";
 import {
@@ -13,6 +13,7 @@ import {
 import type { DB } from "./db.ts";
 import type { EventLog } from "./events.ts";
 import type { Phones } from "./phones.ts";
+import type { OutPiece, PieceOutbox } from "./pieceOutbox.ts";
 import { fitEvent } from "./promptFit.ts";
 import type { RpcOpts, RpcOutcome } from "./rpc.ts";
 
@@ -35,6 +36,8 @@ export class ClientSession {
   private revokedDuringUnpair = false;
   /** The phone said in `hello` it reassembles pieces: nothing is cut or left out for size. */
   private pieces = false;
+  /** With `acks` in `hello`: what the phone has not acked yet, and how its pieces go out. */
+  private outbox: PieceOutbox | null = null;
   /** The phone said in `hello` it knows dialogs (`HelloParams.dialogs`). */
   dialogs = false;
 
@@ -44,8 +47,16 @@ export class ClientSession {
 
   constructor(
     private readonly send: (text: string, pieces: boolean) => void,
-    private readonly deps: { rpc: Rpc; events: EventLog; db: DB; phones?: Phones },
+    private readonly deps: {
+      rpc: Rpc;
+      events: EventLog;
+      db: DB;
+      phones?: Phones;
+      /** The unacked messages of one device, which outlive its connections. */
+      outbox?: (deviceId: string) => PieceOutbox;
+    },
     private readonly onFatal: () => void,
+    private readonly sendPiece?: (piece: OutPiece) => void,
   ) {}
 
   async handle(text: string): Promise<void> {
@@ -53,7 +64,10 @@ export class ClientSession {
     if (text.length > MAX_MESSAGE) return this.fatal("message too large");
     let req: RpcRequest;
     try {
-      req = RpcRequest.parse(JSON.parse(text));
+      const raw: unknown = JSON.parse(text);
+      const ack = this.outbox ? PieceAck.safeParse(raw) : null;
+      if (ack?.success) return this.outbox?.ack(ack.data);
+      req = RpcRequest.parse(raw);
     } catch {
       return this.reply(null, { error: { code: "bad_request", message: "invalid message" } });
     }
@@ -80,8 +94,15 @@ export class ClientSession {
       const token = typeof params.token === "string" ? params.token : "";
       const device = token ? authenticate(this.deps.db, `Bearer ${token}`) : null;
       if (!device) return this.authFailed(id, "this iPhone is no longer paired");
-      this.pieces = params.pieces === true;
+      const hello = HelloParams.safeParse(params);
+      const acks = hello.success && hello.data.acks === true && this.deps.outbox && this.sendPiece;
+      this.pieces = params.pieces === true || !!acks;
       this.dialogs = params.dialogs === true;
+      if (acks && hello.success) {
+        // What the phone missed goes first, so its pieces still arrive in order.
+        this.outbox = this.deps.outbox?.(device.id) ?? null;
+        for (const piece of this.outbox?.unacked(hello.data.received ?? null) ?? []) this.sendPiece?.(piece);
+      }
       this.authenticated(device);
       return this.reply(id, { result: { ok: true, host: await hostInfo() } });
     }
@@ -106,6 +127,11 @@ export class ClientSession {
         if (this.revokedDuringUnpair) this.fatal("device revoked");
       }
     }
+  }
+
+  /** The link to the relay came back: everything still unacked goes out again, in order. */
+  resendUnacked(): void {
+    for (const piece of this.outbox?.unacked() ?? []) this.sendPiece?.(piece);
   }
 
   close(): void {
@@ -153,12 +179,21 @@ export class ClientSession {
         error: { code: "unavailable", message: "the answer was too big to send" },
       });
     }
-    this.send(text, this.pieces);
+    this.out(text, false);
+  }
+
+  /** A reply is never resent: a relaunched phone numbers its requests from 1 again and would take it for its own. */
+  private out(text: string, keep = true): void {
+    if (!this.outbox || !this.sendPiece) {
+      this.send(text, this.pieces);
+      return;
+    }
+    for (const piece of this.outbox.add(text, keep)) this.sendPiece(piece);
   }
 
   private sendEvent(event: RelayEvent): void {
     if (this.pieces) {
-      this.send(JSON.stringify({ type: "event", event }), true);
+      this.out(JSON.stringify({ type: "event", event }));
       return;
     }
     const text = JSON.stringify({ type: "event", event: fitEvent(event) });

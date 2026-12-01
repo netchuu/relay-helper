@@ -12,6 +12,7 @@ import {
   sign,
 } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { PiecePosition } from "../../../protocol/index.ts";
 
 export const HANDSHAKE_PHONE = 0x01;
 export const HANDSHAKE_MAC = 0x02;
@@ -24,6 +25,9 @@ export const PIECE_BYTES = 128 * 1024;
 export const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MORE = 1;
 const CONTINUES = 2;
+/** The piece names its message and index (8 bytes and 4 bytes, big endian) right after the flags. */
+const ACKED = 4;
+const ACKED_HEAD = 12;
 const INFO = Buffer.from("relay-e2e-v1");
 const TAG = 16;
 
@@ -173,11 +177,36 @@ export function sealPieces(
   return frames;
 }
 
-/** Opens a piece frame. Returns its counter and its flags and data. */
-function openPiece(
+/** A piece of a message the phone acks. A sender seals it again, under a fresh counter, every time it sends it. */
+export function sealAckedPiece(
   key: Uint8Array,
-  frame: Uint8Array,
-): { counter: bigint; more: boolean; continues: boolean; data: Uint8Array } {
+  counter: bigint,
+  at: PiecePosition,
+  more: boolean,
+  data: Uint8Array,
+): Uint8Array {
+  const head = Buffer.alloc(9);
+  head[0] = PIECE;
+  head.writeBigUInt64BE(counter, 1);
+  const inner = Buffer.alloc(1 + ACKED_HEAD);
+  inner[0] = ACKED | (more ? MORE : 0) | (at.index > 0 ? CONTINUES : 0);
+  inner.writeBigUInt64BE(BigInt(at.msgId), 1);
+  inner.writeUInt32BE(at.index, 9);
+  const c = createCipheriv("aes-256-gcm", key, nonce(counter), { authTagLength: TAG });
+  return Buffer.concat([head, c.update(Buffer.concat([inner, data])), c.final(), c.getAuthTag()]);
+}
+
+export interface OpenedPiece {
+  counter: bigint;
+  more: boolean;
+  continues: boolean;
+  data: Uint8Array;
+  /** Set on a piece of a message the phone acks. */
+  at?: PiecePosition;
+}
+
+/** Opens a piece frame. Returns its counter and its flags and data. */
+export function openPiece(key: Uint8Array, frame: Uint8Array): OpenedPiece {
   if (frame[0] !== PIECE || frame.length < 9 + TAG + 1) throw new E2EError("not a piece frame");
   const counter = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).readBigUInt64BE(1);
   const d = createDecipheriv("aes-256-gcm", key, nonce(counter), { authTagLength: TAG });
@@ -189,12 +218,12 @@ function openPiece(
     throw new E2EError("frame failed authentication");
   }
   const flags = plain[0] ?? 0;
-  return {
-    counter,
-    more: (flags & MORE) !== 0,
-    continues: (flags & CONTINUES) !== 0,
-    data: new Uint8Array(plain.subarray(1)),
-  };
+  const more = (flags & MORE) !== 0;
+  const continues = (flags & CONTINUES) !== 0;
+  if ((flags & ACKED) === 0) return { counter, more, continues, data: new Uint8Array(plain.subarray(1)) };
+  if (plain.length < 1 + ACKED_HEAD) throw new E2EError("not a piece frame");
+  const at = { msgId: Number(plain.readBigUInt64BE(1)), index: plain.readUInt32BE(9) };
+  return { counter, more, continues, data: new Uint8Array(plain.subarray(1 + ACKED_HEAD)), at };
 }
 
 /**
@@ -212,7 +241,10 @@ export class PieceReader {
 
   /** The message once its last piece is in; null while more follows or when it was dropped. */
   read(frame: Uint8Array, expected: bigint): { text: string | null; next: bigint } {
-    const piece = openPiece(this.key, frame);
+    return this.feed(openPiece(this.key, frame), expected);
+  }
+
+  feed(piece: OpenedPiece, expected: bigint): { text: string | null; next: bigint } {
     if (piece.counter < expected) throw new E2EError("frame out of order");
     if (piece.counter > expected) {
       this.lost += Number(piece.counter - expected);
@@ -246,6 +278,63 @@ export class PieceReader {
   private reset(): void {
     this.pending = [];
     this.pendingBytes = 0;
+  }
+}
+
+/**
+ * The phone's side of acked pieces, kept across connections: takes pieces in order, drops repeats and answers each with
+ * the position it now holds. A piece that doesn't follow is left for the sender to send again; a message that begins
+ * past what was expected (the sender dropped the one before) is taken and counted as lost.
+ */
+export class PieceInbox {
+  private next: PiecePosition | null = null;
+  private last: PiecePosition | null = null;
+  private parts: Uint8Array[] = [];
+  private bytes = 0;
+  private lost = 0;
+
+  /** What the phone holds in order: what `hello` reports after a reconnect. */
+  get received(): PiecePosition | null {
+    return this.last;
+  }
+
+  accept(piece: { at: PiecePosition; more: boolean; data: Uint8Array }): {
+    text: string | null;
+    ack: PiecePosition | null;
+  } {
+    const { at } = piece;
+    const next = this.next;
+    const inOrder = next ? at.msgId === next.msgId && at.index === next.index : at.index === 0;
+    const jump = !inOrder && at.index === 0 && next !== null && at.msgId > next.msgId;
+    if (!inOrder && !jump) return { text: null, ack: this.last };
+    if (jump) {
+      this.lost += at.msgId - (next as PiecePosition).msgId;
+      this.reset();
+    }
+    this.parts.push(piece.data);
+    this.bytes += piece.data.length;
+    if (this.bytes > MAX_MESSAGE_BYTES) throw new E2EError("message too large");
+    this.last = at;
+    if (piece.more) {
+      this.next = { msgId: at.msgId, index: at.index + 1 };
+      return { text: null, ack: at };
+    }
+    this.next = { msgId: at.msgId + 1, index: 0 };
+    const whole = Buffer.concat(this.parts);
+    this.reset();
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(whole), ack: at };
+  }
+
+  /** Messages that never arrived, since the last call. */
+  takeLost(): number {
+    const n = this.lost;
+    this.lost = 0;
+    return n;
+  }
+
+  private reset(): void {
+    this.parts = [];
+    this.bytes = 0;
   }
 }
 
@@ -286,6 +375,11 @@ export class MacChannel {
     return frame;
   }
 
+  sealAckedPiece(piece: { at: PiecePosition; more: boolean; data: Uint8Array }): Uint8Array {
+    if (!this.keys) throw new E2EError("handshake not finished");
+    return sealAckedPiece(this.keys.macToPhone, this.sendCounter++, piece.at, piece.more, piece.data);
+  }
+
   /** The frames for one message: with `pieces`, as many piece frames as it needs; without, the one old frame. */
   sealMessage(text: string, pieces: boolean, pieceBytes = PIECE_BYTES): Uint8Array[] {
     if (!pieces) return [this.seal(text)];
@@ -305,11 +399,16 @@ export class MacChannel {
 export class PhoneChannel {
   private readonly eph = generateKeyPairSync("x25519");
   private reader: PieceReader | null = null;
+  private acks: PiecePosition[] = [];
   private keys: SessionKeys | null = null;
   private recvCounter = 0n;
   private sendCounter = 0n;
 
-  constructor(private readonly macStaticPublic: Uint8Array) {}
+  constructor(
+    private readonly macStaticPublic: Uint8Array,
+    /** Held by the caller across connections, like the app's. */
+    readonly inbox = new PieceInbox(),
+  ) {}
 
   hello(): Uint8Array {
     return Buffer.concat([Buffer.from([HANDSHAKE_PHONE]), rawPublic(this.eph.publicKey)]);
@@ -339,10 +438,23 @@ export class PhoneChannel {
   openMessage(frame: Uint8Array): string | null {
     if (!this.keys) throw new E2EError("handshake not finished");
     if (frame[0] === DATA) return this.open(frame);
+    const piece = openPiece(this.keys.macToPhone, frame);
+    if (piece.at) {
+      const { text, ack } = this.inbox.accept({ at: piece.at, more: piece.more, data: piece.data });
+      if (ack) this.acks.push(ack);
+      return text;
+    }
     this.reader ??= new PieceReader(this.keys.macToPhone);
-    const { text, next } = this.reader.read(frame, this.recvCounter);
+    const { text, next } = this.reader.feed(piece, this.recvCounter);
     this.recvCounter = next;
     return text;
+  }
+
+  /** The sealed acks for the pieces opened since the last call; send them in order. */
+  takeAcks(): Uint8Array[] {
+    const acks = this.acks.map((at) => this.seal(JSON.stringify({ type: "ack", ...at })));
+    this.acks = [];
+    return acks;
   }
 
   /** Frames that never arrived, so the phone should sync again. */

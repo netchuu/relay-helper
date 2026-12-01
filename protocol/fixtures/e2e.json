@@ -25,6 +25,25 @@
       "BAAAAAAAAAAEvvlsdeJJ7hGJbW-UPReo2UUVQQqjiHh8"
     ]
   },
+  "ackedPieces": {
+    "firstCounter": 5,
+    "msgId": 1796000000000,
+    "text": "acked → 📱 pieces",
+    "frames": [
+      "BAAAAAAAAAAFK25yYqOnoPgu2O7RX1RJ6b3BNEHL9YEwKhn6Mc_0fcAR2oDy4iWY3XI",
+      "BAAAAAAAAAAG-Ry0faflUurq4McQDJT4Cvt8kPSnKtzVQZMuWaLRdwqUrGnHDsI"
+    ]
+  },
+  "phoneFrameAck": {
+    "counter": 2,
+    "text": "{\"type\":\"ack\",\"msgId\":1796000000000,\"index\":0}",
+    "frame": "A0KwpH4ou_t6t6l4YNrn-mDOqgz86MxAsncZauyNwUX0Y9ZI5NAdwmUF6JtyRd5RDIIZQgVQLTftSFUOSx7F"
+  },
+  "phoneFrameResume": {
+    "counter": 3,
+    "text": "{\"id\":3,\"method\":\"hello\",\"params\":{\"token\":\"t\",\"pieces\":true,\"acks\":true,\"received\":{\"msgId\":1796000000000,\"index\":0}}}",
+    "frame": "A-d_ULJzYvbnhgsbgYBazHGgHwXwbW8lJpniSsOC2mOVoVMRddUkYgSHt3f2-CzssAGObMR-feRrMr10hOo-opSScvLoDd_LYoiProK_I9k2JPO4lhw9fhP2Z8VA_wYVWNrFOFIDdQnsS3Ei3YSeQXZOm_YDtHdKa5Gh-yDSoQ6hM_ZIcKa1cw"
+  },
   "phoneFrame": {
     "counter": 0,
     "text": "{\"id\":1,\"method\":\"hello\",\"params\":{\"token\":\"t\"}}",

@@ -2,7 +2,15 @@
 import { createPublicKey, diffieHellman } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { b64url, deriveKeys, rawPublic, seal, sealPieces, x25519Private } from "../mac/src/daemon/e2e.ts";
+import {
+  b64url,
+  deriveKeys,
+  rawPublic,
+  seal,
+  sealAckedPiece,
+  sealPieces,
+  x25519Private,
+} from "../mac/src/daemon/e2e.ts";
 
 const fixed = (byte: number) => new Uint8Array(32).fill(byte);
 const phoneEph = x25519Private(fixed(0x11));
@@ -19,6 +27,24 @@ const keys = deriveKeys(dhStatic, dhEph, pub(macStatic));
 const text = (s: string) => new TextEncoder().encode(s);
 // Longer than one piece, with a character that a piece boundary splits in the middle.
 const pieceText = "piece one → 📱 and the rest";
+const ackedText = "acked → 📱 pieces";
+const ackedBytes = text(ackedText);
+const ackedMsgId = 1796000000000;
+const ackedFrames = [0, 12].map((at, index) =>
+  sealAckedPiece(
+    keys.macToPhone,
+    BigInt(5 + index),
+    { msgId: ackedMsgId, index },
+    at + 12 < ackedBytes.length,
+    ackedBytes.subarray(at, at + 12),
+  ),
+);
+const ackText = JSON.stringify({ type: "ack", msgId: ackedMsgId, index: 0 });
+const resumeText = JSON.stringify({
+  id: 3,
+  method: "hello",
+  params: { token: "t", pieces: true, acks: true, received: { msgId: ackedMsgId, index: 0 } },
+});
 const fixture = {
   phoneEphemeralPrivate: b64url(fixed(0x11)),
   macStaticPublic: b64url(pub(macStatic)),
@@ -39,6 +65,20 @@ const fixture = {
     firstCounter: 2,
     text: pieceText,
     frames: sealPieces(keys.macToPhone, 2n, text(pieceText), 12).map((f) => b64url(f)),
+  },
+  // One message the phone acks, after the frames above: counters 5 and 6, the second piece completing it.
+  ackedPieces: {
+    firstCounter: 5,
+    msgId: ackedMsgId,
+    text: ackedText,
+    frames: ackedFrames.map((f) => b64url(f)),
+  },
+  // Phone → Mac, counters 2 and 3: the ack for the first acked piece, and a hello that continues after it.
+  phoneFrameAck: { counter: 2, text: ackText, frame: b64url(seal(keys.phoneToMac, 2n, text(ackText))) },
+  phoneFrameResume: {
+    counter: 3,
+    text: resumeText,
+    frame: b64url(seal(keys.phoneToMac, 3n, text(resumeText))),
   },
   // Phone → Mac, counter 0: what the phone must produce byte for byte.
   phoneFrame: {

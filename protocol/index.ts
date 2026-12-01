@@ -821,6 +821,17 @@ export const BackgroundOutput = z.object({
 });
 export type BackgroundOutput = z.infer<typeof BackgroundOutput>;
 
+/** One piece of an acked message: `msgId` rises by one per message, `index` counts its pieces from 0. */
+export const PiecePosition = z.object({
+  msgId: z.number().int().nonnegative(),
+  index: z.number().int().nonnegative(),
+});
+export type PiecePosition = z.infer<typeof PiecePosition>;
+
+/** The phone's message after each piece it takes in order: everything up to this piece has arrived. */
+export const PieceAck = PiecePosition.extend({ type: z.literal("ack") });
+export type PieceAck = z.infer<typeof PieceAck>;
+
 /** What a phone says in `hello`; unknown fields are ignored. */
 export const HelloParams = z.object({
   token: z.string().optional(),
@@ -828,6 +839,10 @@ export const HelloParams = z.object({
   pieces: z.boolean().optional(),
   /** The phone knows queued reason `dialog`, `Prompt.dialog`, `Session.atMac` and `session.dialog`. */
   dialogs: z.boolean().optional(),
+  /** The phone acknowledges pieces (`PieceAck`): the helper keeps a message until it is acked and sends it again after a reconnect. */
+  acks: z.boolean().optional(),
+  /** With `acks`: the last piece this phone holds in order, so the helper continues after it. Absent: nothing yet. */
+  received: PiecePosition.optional(),
   /** What this phone does beyond the base protocol; names as in `HostInfo.capabilities`. A helper ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });

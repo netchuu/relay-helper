@@ -5,6 +5,7 @@ import type { DB } from "./db.ts";
 import { connectProof, type Identity, MacChannel } from "./e2e.ts";
 import type { EventLog } from "./events.ts";
 import type { Phones } from "./phones.ts";
+import { PieceOutbox } from "./pieceOutbox.ts";
 import type { RpcOutcome } from "./rpc.ts";
 
 type Rpc = (method: string, params: unknown, actor: string) => Promise<RpcOutcome>;
@@ -96,6 +97,7 @@ export function backoffDelay(attempt: number, fastFail: boolean, jitter: number)
 export class RelayLink {
   private ws: WebSocket | null = null;
   private streams = new Map<number, Stream>();
+  private outboxes = new Map<string, PieceOutbox>();
   private stopped = false;
   private attempt = 0;
   private timer: unknown = null;
@@ -379,8 +381,9 @@ export class RelayLink {
           (out, pieces) => {
             for (const frame of stream.channel.sealMessage(out, pieces)) this.sendFrame(streamId, frame);
           },
-          this.deps,
+          { ...this.deps, outbox: (id) => this.outboxFor(id) },
           () => this.closeStream(streamId, true),
+          (piece) => this.sendFrame(streamId, stream.channel.sealAckedPiece(piece)),
         );
         void stream.session
           .handle(text)
@@ -391,6 +394,14 @@ export class RelayLink {
       log.warn("relay stream rejected", { err: errMessage(err) });
       this.closeStream(streamId, true);
     }
+  }
+
+  private outboxFor(deviceId: string): PieceOutbox {
+    const kept = this.outboxes.get(deviceId);
+    if (kept) return kept;
+    const outbox = new PieceOutbox();
+    this.outboxes.set(deviceId, outbox);
+    return outbox;
   }
 
   private onControl(payload: Uint8Array): void {
@@ -420,6 +431,7 @@ export class RelayLink {
       const kept = this.streams.get(streamId);
       if (kept) {
         kept.confirmed = true;
+        kept.session?.resendUnacked();
         return;
       }
       // An idle or unauthenticated stream holds one of the room's slots: drop it after 30 s.
