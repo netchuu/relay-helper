@@ -3,6 +3,16 @@ import type { TurnAgentStop } from "../../../protocol/index.ts";
 import { hostIdOf } from "../shell/ptyHost.ts";
 import { type ChannelAddress, kindOf } from "./channel.ts";
 
+/** Adds the ledger columns unless the table already has them (a database replayed from an older version keeps them). */
+function migrateMessageLedger(db: Database): void {
+  const have = new Set(
+    (db.query("PRAGMA table_info(sent_messages)").all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!have.has("state")) db.exec("ALTER TABLE sent_messages ADD COLUMN state TEXT NOT NULL DEFAULT 'typed'");
+  if (!have.has("turn_id")) db.exec("ALTER TABLE sent_messages ADD COLUMN turn_id TEXT");
+  if (!have.has("reason")) db.exec("ALTER TABLE sent_messages ADD COLUMN reason TEXT");
+}
+
 /** Turns the old route columns into channel records; a terminal in Relay's own host shape keeps its host id. */
 function migrateChannels(db: Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS session_channels (
@@ -265,6 +275,8 @@ const MIGRATIONS: (string | ((db: Database) => void))[] = [
   // 32: one channel record per session (channel.ts) in place of the route columns of `sessions`, `session_panes` and
   // `moved_sessions`, which stay for a database moved back to an older version.
   migrateChannels,
+  // 33: the message ledger: each phone message's state, the turn it started and why it failed (sentMessages.ts). Rows from before are delivered ones, so they read as typed.
+  migrateMessageLedger,
 ];
 
 /** The schema version a fully migrated database has. Tests compare with this, not a number. */

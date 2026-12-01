@@ -828,7 +828,9 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     },
   };
 
-  const sent = new SentMessages(undefined, undefined, undefined, d.db);
+  const sent = new SentMessages(undefined, undefined, undefined, d.db, (c) =>
+    d.events.emit({ type: "message.state", ...c }),
+  );
   const commands = new Commands(d.db);
 
   /** session.send without its `sendId`: checks the message, then types it in (or queues it) after earlier ones. */
