@@ -88,6 +88,15 @@ export function alertFor(event: RelayEvent, sessionName: (id: string) => string)
         threadId: event.sessionId,
         data: { sessionId: event.sessionId },
       };
+    case "reply.outcome":
+      if (event.outcome !== "lost") return null;
+      return {
+        title: sessionName(event.sessionId),
+        body: clip(event.text, 180),
+        category: Category.notice,
+        threadId: event.sessionId,
+        data: { sessionId: event.sessionId },
+      };
     default:
       return null;
   }

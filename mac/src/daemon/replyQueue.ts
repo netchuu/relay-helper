@@ -169,12 +169,19 @@ export class ReplyQueue {
     this.settled(reply);
     const session = this.registry.get(reply.sessionId);
     const name = session?.name ?? session?.project ?? "the session";
-    this.events.emit({
-      type: "session.notice",
-      sessionId: reply.sessionId,
-      level: "error",
-      text: `Your message to ${name} wasn't sent: ${reason}.`,
-    });
+    const text = `Your message to ${name} wasn't sent: ${reason}.`;
+    // The phone's bubble names the message by its id and offers Send Again; a notice would say it twice.
+    if (reply.sendId) {
+      this.events.emit({
+        type: "reply.outcome",
+        sessionId: reply.sessionId,
+        sendId: reply.sendId,
+        outcome: "lost",
+        text,
+      });
+      return;
+    }
+    this.events.emit({ type: "session.notice", sessionId: reply.sessionId, level: "error", text });
   }
 }
 

@@ -850,7 +850,7 @@ export const EventBody = z.discriminatedUnion("type", [
     /** The `sendId` of the message it is about, when the phone gave one; older helpers leave it out. */
     sendId: z.string().optional(),
   }),
-  /** A message that never ran: blocked by a UserPromptSubmit hook (`text` is its reason) or lost with its session. A dialog is no outcome: the message waits, reason `dialog`. Apps ignore an unknown `outcome`. Never pushed. */
+  /** A message that never ran: blocked by a UserPromptSubmit hook (`text` is its reason) or lost with its session. A dialog is no outcome: the message waits, reason `dialog`. Apps ignore an unknown `outcome`. A `lost` outcome is pushed like an error notice. */
   z.object({
     type: z.literal("reply.outcome"),
     sessionId: z.string(),
