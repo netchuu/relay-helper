@@ -1,16 +1,15 @@
-/** `relay shell`: runs your login shell in a pty with a private socket for typing phone replies into the tab. */
-import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { relayHome } from "../home.ts";
+/** What a typing request to a pty Relay owns says, and how it is answered. */
+import { isForeground, KEY_BYTES, type KeyName, STASH } from "./ptyKeys.ts";
 import { cleanTypedText } from "./typedText.ts";
+
+export { isForeground, KEY_BYTES };
 
 export interface TypeRequest {
   token: string;
   /** Text to type, then Enter. Absent in a key request. */
   text?: string;
   /** A key to press instead of typing. Carries no `text`, so an older `relay shell` answers `bad_request`. */
-  key?: "escape" | "enter" | "up" | "down" | "shiftTab" | "x";
+  key?: KeyName;
   /** The agent process the reply is for; Relay only types while it is in the foreground of this tab. */
   pid: number;
   /** Sent by every helper that types at once; one that omits it is from before and gets the same treatment. */
@@ -33,19 +32,6 @@ export function typedBytes(text: string, bracketedPaste: boolean): { body: strin
   // Without bracketed paste a newline would submit, so keep it on one line.
   return { body: clean.replace(/\n+/g, " "), enter: "\r" };
 }
-
-/** Ctrl+S: Claude Code puts the prompt's draft aside, and brings it back when the next message is sent. */
-const STASH = "\x13";
-
-/** What a key request writes into the tab: the key alone, no Enter. */
-export const KEY_BYTES: Record<NonNullable<TypeRequest["key"]>, string> = {
-  escape: "\x1b",
-  enter: "\r",
-  up: "\x1b[A",
-  down: "\x1b[B",
-  shiftTab: "\x1b[Z",
-  x: "x",
-};
 
 export interface RequestContext {
   token: string;
@@ -226,123 +212,4 @@ export class RequestReader {
     this.buf = "";
     return line;
   }
-}
-
-export async function runShell(args: string[]): Promise<number> {
-  const shell = userShell();
-  // Zed passes extra arguments for tasks (`-c <command>`), and a non-interactive start has no terminal:
-  // both go straight to the real shell.
-  if (args.length > 0 || !process.stdin.isTTY || !process.stdout.isTTY) return passThrough([shell, ...args]);
-  try {
-    return await runInPty(shell);
-  } catch {
-    return passThrough([shell, "-l"]);
-  }
-}
-
-async function passThrough(cmd: string[]): Promise<number> {
-  const proc = Bun.spawn(cmd, { stdio: ["inherit", "inherit", "inherit"], env: process.env });
-  return await proc.exited;
-}
-
-async function runInPty(shell: string): Promise<number> {
-  const dir = join(relayHome(), "pty");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const socketPath = join(dir, `${process.pid}.sock`);
-  rmSync(socketPath, { force: true });
-  const token = randomBytes(16).toString("hex");
-  const paste = new PasteModeTracker();
-  const draft = new DraftTracker();
-
-  const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 });
-  const proc = Bun.spawn([shell, "-l"], {
-    cwd: process.cwd(),
-    env: { ...process.env, RELAY_PTY: socketPath, RELAY_PTY_TOKEN: token },
-    terminal: {
-      ...size(),
-      data(_t: unknown, data: Uint8Array) {
-        paste.feed(data);
-        process.stdout.write(data);
-      },
-    },
-  } as Parameters<typeof Bun.spawn>[1]);
-  const term = (
-    proc as unknown as {
-      terminal: { write(d: string | Uint8Array): void; resize(c: number, r: number): void };
-    }
-  ).terminal;
-
-  process.stdin.setRawMode(true);
-  process.stdin.on("data", (d: Buffer) => {
-    draft.feed(d);
-    term.write(d);
-  });
-  process.stdin.resume();
-  process.on("SIGWINCH", () => {
-    const s = size();
-    term.resize(s.cols, s.rows);
-  });
-  // The tab closed: pass it on to the shell, which ends everything running in it.
-  for (const sig of ["SIGHUP", "SIGTERM"] as const) process.on(sig, () => proc.kill(sig));
-
-  const server = Bun.listen<{ reader: RequestReader }>({
-    unix: socketPath,
-    socket: {
-      open(sock) {
-        sock.data = { reader: new RequestReader() };
-      },
-      async data(sock, chunk) {
-        const line = sock.data.reader.push(chunk);
-        if (line === null) return;
-        if (line === "overflow") {
-          sock.end();
-          return;
-        }
-        const reply = await answerRequest(line, {
-          token,
-          shellPid: proc.pid,
-          isForeground,
-          hasDraft: () => draft.pending,
-          sentEnter: () => draft.feed("\r"),
-          stashed: () => draft.stash(),
-          pasteOn: () => paste.on,
-          write: (d) => term.write(d),
-          sleep: (ms) => Bun.sleep(ms),
-          now: () => Date.now(),
-        });
-        sock.end(`${JSON.stringify(reply)}\n`);
-      },
-    },
-  });
-  chmodSync(socketPath, 0o600);
-
-  const code = await proc.exited;
-  server.stop(true);
-  rmSync(socketPath, { force: true });
-  try {
-    process.stdin.setRawMode(false);
-  } catch {
-    // the terminal is already gone
-  }
-  return code;
-}
-
-/** True when `pid`'s process group is the foreground group of the terminal the shell runs in. */
-export async function isForeground(pid: number, shellPid: number): Promise<boolean> {
-  // Loaded here: config.ts costs more start-up time than `relay wrap` can spare.
-  const { CHILD_PATH } = await import("../config.ts");
-  const out = Bun.spawn(["ps", "-o", "pid=,pgid=,tpgid=", "-p", `${shellPid},${pid}`], {
-    stdout: "pipe",
-    stderr: "ignore",
-    env: { PATH: CHILD_PATH },
-  });
-  const text = await new Response(out.stdout).text();
-  await out.exited;
-  const rows = new Map<number, { group: number; fg: number }>();
-  for (const m of text.matchAll(/^\s*(\d+)\s+(\d+)\s+(-?\d+)\s*$/gm))
-    rows.set(Number(m[1]), { group: Number(m[2]), fg: Number(m[3]) });
-  const fg = rows.get(shellPid)?.fg;
-  const group = rows.get(pid)?.group;
-  return fg !== undefined && fg > 0 && fg === group;
 }

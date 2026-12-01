@@ -6,9 +6,9 @@ import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { relayHome } from "../home.ts";
 import { answerHostRequest, hostIdOf } from "./ptyHost.ts";
-import { answerRequest, DraftTracker, PasteModeTracker, RequestReader } from "./ptyShell.ts";
+import { RequestReader } from "./ptyShell.ts";
 import { pathWithoutRelay } from "./realClaude.ts";
-import { ScreenText } from "./screenText.ts";
+import { OwnedChannel } from "./sessionChannel.ts";
 
 // biome-ignore-start lint/suspicious/noControlCharactersInRegex: escape sequences are what these match
 const CSI_REPORT = /\x1b\[(?:[?>=]?[\d;:]*[Rcyntx]|[IO]|<[\d;]*[Mm])/g;
@@ -134,33 +134,17 @@ async function runInPty(cmd: string[]): Promise<number> {
   const socketPath = join(dir, `w-${process.pid}.sock`);
   rmSync(socketPath, { force: true });
   const token = randomBytes(16).toString("hex");
-  const paste = new PasteModeTracker();
-  const draft = new DraftTracker();
-  const modes = new TerminalModes();
-  const screen = new ScreenText(process.stdout.rows || 24);
-  // Parsed when asked for, so a long redraw isn't slowed by it; only the last PENDING_MAX bytes are kept.
-  let unread: Uint8Array[] = [];
-  let unreadBytes = 0;
-  const PENDING_MAX = 2_000_000;
-  const screenText = () => {
-    for (const chunk of unread) screen.feed(chunk);
-    unread = [];
-    unreadBytes = 0;
-    return screen.text();
-  };
-
   const size = () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 });
+  const channel = new OwnedChannel({ kind: "agent", token, ...size() });
+  const modes = new TerminalModes();
+
   const proc = Bun.spawn(cmd, {
     cwd: process.cwd(),
     env: { ...process.env, RELAY_PTY: socketPath, RELAY_PTY_TOKEN: token },
     terminal: {
       ...size(),
       data(_t: unknown, data: Uint8Array) {
-        paste.feed(data);
-        unread.push(data.slice());
-        unreadBytes += data.length;
-        while (unreadBytes > PENDING_MAX && unread.length > 1)
-          unreadBytes -= (unread.shift() as Uint8Array).length;
+        channel.output(data);
         modes.feed(data);
         process.stdout.write(data);
       },
@@ -171,6 +155,7 @@ async function runInPty(cmd: string[]): Promise<number> {
       terminal: { write(d: string | Uint8Array): void; resize(c: number, r: number): void; close(): void };
     }
   ).terminal;
+  channel.bind({ proc, term });
 
   const stdin = process.stdin;
   let restored = false;
@@ -195,11 +180,7 @@ async function runInPty(cmd: string[]): Promise<number> {
   };
   raw();
   stdin.on("data", (d: Buffer) => {
-    const typed = typedPart(d.toString("latin1"));
-    if (typed !== "") {
-      draft.feed(Buffer.from(typed, "latin1"));
-    }
-    term.write(d);
+    channel.input(d, Buffer.from(typedPart(d.toString("latin1")), "latin1"));
     if (d.includes(0x1a)) void suspendIfStopped();
   });
   stdin.resume();
@@ -208,8 +189,7 @@ async function runInPty(cmd: string[]): Promise<number> {
 
   const resize = () => {
     const s = size();
-    screen.rows = s.rows;
-    term.resize(s.cols, s.rows);
+    channel.resize(s.cols, s.rows);
   };
   process.on("SIGWINCH", resize);
   for (const sig of [...SIGNALS, "SIGTERM"] as NodeJS.Signals[])
@@ -255,26 +235,10 @@ async function runInPty(cmd: string[]): Promise<number> {
       if (line === "overflow") return void sock.end();
       const reply = await answerHostRequest(line, {
         token,
-        screen: screenText,
+        screen: () => channel.screen(),
         release: () => {},
         resize: () => {},
-        type: (req) =>
-          answerRequest(req, {
-            token,
-            shellPid: proc.pid,
-            // Nothing sits between Relay and Claude Code: it is in front while it runs.
-            isForeground: async () => proc.exitCode === null,
-            hasDraft: () => draft.pending,
-            sentEnter: () => draft.feed("\r"),
-            stashed: () => draft.stash(),
-            pasteOn: () => paste.on,
-            write: (d) => {
-              draft.feed(d);
-              term.write(d);
-            },
-            sleep: (ms) => Bun.sleep(ms),
-            now: () => Date.now(),
-          }),
+        type: (req) => channel.handle(req),
       });
       sock.end(`${JSON.stringify(reply)}\n`);
     });

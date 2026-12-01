@@ -5,7 +5,7 @@ import { EventLog } from "../src/daemon/events.ts";
 import { forgetHeld } from "../src/daemon/held.ts";
 import { defaultTypeOps, type TypeOps } from "../src/daemon/inject.ts";
 import { paneShiftTabSteps } from "../src/daemon/paneTerminals.ts";
-import { offeredModes, switchInTerminal } from "../src/daemon/permissionMode.ts";
+import { offeredModes, switchPermissionMode } from "../src/daemon/permissionMode.ts";
 import { publicSession, Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { ITERM_SHIFT_TAB_SCRIPT } from "../src/platform/darwin.ts";
@@ -55,22 +55,22 @@ const fast = { settleMs: 20, maxPresses: 6 };
 
 beforeEach(() => forgetHeld("s1"));
 
-describe("switchInTerminal (iTerm)", () => {
+describe("switchPermissionMode (iTerm)", () => {
   test("presses Shift+Tab in the tab until the footer shows the mode", async () => {
     const h = setup(["default", "acceptEdits", "plan"], "default");
-    expect(await switchInTerminal(h.record, "plan", h.ops, fast)).toBe("plan");
+    expect(await switchPermissionMode(h.record, "plan", h.ops, fast)).toBe("plan");
     expect(h.keys).toEqual(["/dev/ttys004", "/dev/ttys004"]);
   });
 
   test("already there: no key is pressed", async () => {
     const h = setup(["default", "plan"], "plan");
-    expect(await switchInTerminal(h.record, "plan", h.ops, fast)).toBe("plan");
+    expect(await switchPermissionMode(h.record, "plan", h.ops, fast)).toBe("plan");
     expect(h.keys).toEqual([]);
   });
 
   test("a mode the cycle doesn't reach: gives up after a turn and says so", async () => {
     const h = setup(["default", "acceptEdits", "plan"], "default");
-    await expect(switchInTerminal(h.record, "bypassPermissions", h.ops, fast)).rejects.toThrow(
+    await expect(switchPermissionMode(h.record, "bypassPermissions", h.ops, fast)).rejects.toThrow(
       "didn't switch to bypass permissions",
     );
     expect(h.keys.length).toBe(6);
@@ -78,13 +78,13 @@ describe("switchInTerminal (iTerm)", () => {
 
   test("a tab whose contents can't be read: gives up before pressing anything", async () => {
     const h = setup(["default", "plan"], "default", { unreadable: true });
-    await expect(switchInTerminal(h.record, "plan", h.ops, fast)).rejects.toThrow("can't be read");
+    await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow("can't be read");
     expect(h.keys).toEqual([]);
   });
 
   test("Claude Code not in front in its tab: refused with a sentence", async () => {
     const h = setup(["default", "plan"], "default", { front: false });
-    await expect(switchInTerminal(h.record, "plan", h.ops, fast)).rejects.toThrow(
+    await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow(
       "Claude Code isn't in front at the computer.",
     );
     expect(h.keys).toEqual([]);
@@ -93,14 +93,14 @@ describe("switchInTerminal (iTerm)", () => {
   test("Claude Code in front but the key fails: not the in-front sentence", async () => {
     const h = setup(["default", "plan"], "default");
     h.ops.shiftTab = async () => false;
-    await expect(switchInTerminal(h.record, "plan", h.ops, fast)).rejects.toThrow(
+    await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow(
       "This session's mode can't be changed from the phone.",
     );
   });
 
   test("modes passed on the way are noted for the menu", async () => {
     const h = setup(["default", "bypassPermissions", "acceptEdits"], "bypassPermissions");
-    await switchInTerminal(h.record, "default", h.ops, fast);
+    await switchPermissionMode(h.record, "default", h.ops, fast);
     expect(offeredModes("s1")).toEqual(["default", "acceptEdits", "plan", "bypassPermissions"]);
   });
 });
@@ -135,13 +135,13 @@ function paneSetup(cycle: string[], start: string, env: Record<string, unknown>)
   return { db, registry, record, ops, keys };
 }
 
-describe("switchInTerminal (tmux and WezTerm panes)", () => {
+describe("switchPermissionMode (tmux and WezTerm panes)", () => {
   test("a tmux pane is switched with the pane's own key", async () => {
     const h = paneSetup(["default", "acceptEdits", "plan"], "default", {
       tmux: "/tmp/tmux-1/default,123,0",
       tmuxPane: "%3",
     });
-    expect(await switchInTerminal(h.record, "plan", h.ops, fast)).toBe("plan");
+    expect(await switchPermissionMode(h.record, "plan", h.ops, fast)).toBe("plan");
     expect(h.keys.length).toBe(2);
     expect(Session.parse(publicSession(h.registry.get("s1") as never)).permissionModes).toEqual([
       "default",
@@ -152,7 +152,7 @@ describe("switchInTerminal (tmux and WezTerm panes)", () => {
 
   test("a WezTerm pane is switched with the pane's own key", async () => {
     const h = paneSetup(["default", "acceptEdits", "plan"], "default", { weztermPane: "3" });
-    expect(await switchInTerminal(h.record, "plan", h.ops, fast)).toBe("plan");
+    expect(await switchPermissionMode(h.record, "plan", h.ops, fast)).toBe("plan");
     expect(h.keys.length).toBe(2);
     expect(Session.parse(publicSession(h.registry.get("s1") as never)).permissionModes).toEqual([
       "default",
@@ -169,7 +169,7 @@ describe("switchInTerminal (tmux and WezTerm panes)", () => {
     h.ops.tmuxShiftTab = async () => {
       throw new Error("no server");
     };
-    await expect(switchInTerminal(h.record, "plan", h.ops, fast)).rejects.toThrow(
+    await expect(switchPermissionMode(h.record, "plan", h.ops, fast)).rejects.toThrow(
       "This session's mode can't be changed from the phone.",
     );
   });

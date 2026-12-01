@@ -7,6 +7,7 @@ const args = process.argv.slice(2);
 note(
   `START ${JSON.stringify(args)} PTY ${process.env.RELAY_PTY ?? ""} TOKEN ${process.env.RELAY_PTY_TOKEN ?? ""} TTY ${process.stdin.isTTY ? "yes" : "no"}`,
 );
+note(`PID ${process.pid}`);
 if (args[0] === "exit") process.exit(Number(args[1]));
 if (args[0] === "crash") {
   process.stdout.write("\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?25l\x1b[>1u");

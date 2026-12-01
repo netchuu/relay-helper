@@ -63,8 +63,8 @@ import { run } from "./platform/exec.ts";
 import { platform } from "./platform/index.ts";
 import { runAttach } from "./shell/ptyAttach.ts";
 import { runHost } from "./shell/ptyHost.ts";
-import { runShell } from "./shell/ptyShell.ts";
 import { runWrap } from "./shell/ptyWrap.ts";
+import { runShell } from "./shell/shellMain.ts";
 import {
   addShellBlocks,
   BLOCK_END,

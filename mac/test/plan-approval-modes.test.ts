@@ -21,6 +21,7 @@ const modes = (args: string | null = null) =>
   planApprovalModes({ sessionId: "s1", cwd: project(), args, home: home() });
 
 beforeEach(() => {
+  forgetHeld("s1");
   root = mkdtempSync(join(tmpdir(), "plan-modes-"));
   mkdirSync(project(), { recursive: true });
 });

@@ -36,13 +36,6 @@ export function modeFromScreen(screen: string): string | null {
 
 export class ModeSwitchError extends Error {}
 
-export interface SwitchTarget {
-  id: string;
-  ptySocket: string | null;
-  ptyToken: string | null;
-  pid: number | null;
-}
-
 export interface SwitchOptions {
   /** How long to wait for the footer to change after one press. */
   settleMs?: number;
@@ -60,29 +53,8 @@ interface Keyboard {
 
 const CANT = "This session's mode can't be changed from the phone.";
 
-/** Presses Shift+Tab until the footer shows `target`; returns the mode shown. Throws ModeSwitchError with a sentence for the phone. */
+/** Presses Shift+Tab until the footer shows `target`; returns the mode shown, or throws ModeSwitchError for the phone. */
 export async function switchPermissionMode(
-  session: SwitchTarget,
-  target: string,
-  ops: Pick<TypeOps, "ptyScreen" | "ptyShiftTab">,
-  opts: SwitchOptions = {},
-): Promise<string> {
-  const { ptySocket, ptyToken, pid } = session;
-  const { ptyScreen, ptyShiftTab } = ops;
-  if (!ptySocket || !ptyToken || !pid || !ptyScreen || !ptyShiftTab) throw new ModeSwitchError(CANT);
-  return cycleTo(
-    session.id,
-    {
-      read: () => ptyScreen(ptySocket, ptyToken),
-      press: async () => (await ptyShiftTab(ptySocket, ptyToken, pid).catch(() => null)) ?? { ok: false },
-    },
-    target,
-    opts,
-  );
-}
-
-/** The same for a session in a terminal Relay didn't start (iTerm, tmux, WezTerm, kitty): the helper reads the screen and types the key the way it types a reply. */
-export async function switchInTerminal(
   session: SessionRecord,
   target: string,
   ops: TypeOps,
@@ -90,18 +62,32 @@ export async function switchInTerminal(
 ): Promise<string> {
   return cycleTo(
     session.id,
-    {
-      read: async () => (await readScreen(session, ops)) ?? null,
-      press: async () => {
-        const res = await pressShiftTab(session, ops).catch(() => "none" as const);
-        return res === "pressed"
-          ? { ok: true }
-          : { ok: false, reason: res === "front" ? "not_foreground" : "" };
-      },
-    },
+    session.ptySocket ? ptyKeyboard(session, ops) : terminalKeyboard(session, ops),
     target,
     opts,
   );
+}
+
+function ptyKeyboard(session: SessionRecord, ops: TypeOps): Keyboard {
+  const { ptySocket, ptyToken, pid } = session;
+  const { ptyScreen, ptyShiftTab } = ops;
+  if (!ptySocket || !ptyToken || !pid || !ptyScreen || !ptyShiftTab) throw new ModeSwitchError(CANT);
+  return {
+    read: () => ptyScreen(ptySocket, ptyToken),
+    press: async () => (await ptyShiftTab(ptySocket, ptyToken, pid).catch(() => null)) ?? { ok: false },
+  };
+}
+
+function terminalKeyboard(session: SessionRecord, ops: TypeOps): Keyboard {
+  return {
+    read: async () => (await readScreen(session, ops)) ?? null,
+    press: async () => {
+      const res = await pressShiftTab(session, ops).catch(() => "none" as const);
+      return res === "pressed"
+        ? { ok: true }
+        : { ok: false, reason: res === "front" ? "not_foreground" : "" };
+    },
+  };
 }
 
 async function cycleTo(

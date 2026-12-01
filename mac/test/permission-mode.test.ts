@@ -5,7 +5,7 @@ import { EventLog } from "../src/daemon/events.ts";
 import { forgetHeld, notePermissionMode } from "../src/daemon/held.ts";
 import type { TypeOps } from "../src/daemon/inject.ts";
 import { modeFromScreen, offeredModes, switchPermissionMode } from "../src/daemon/permissionMode.ts";
-import { publicSession, Registry } from "../src/daemon/registry.ts";
+import { publicSession, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 
 // Switching the permission mode from the phone: Shift+Tab in the session's own terminal until the footer shows it.
@@ -32,10 +32,10 @@ function terminal(cycle: string[], start: string, opts: { stuck?: boolean; refus
       return { ok: true };
     },
   };
-  return { ops, presses: () => presses };
+  return { ops: ops as TypeOps, presses: () => presses };
 }
 
-const target = { id: "s1", ptySocket: "/tmp/p.sock", ptyToken: "t", pid: 77 };
+const target = { id: "s1", ptySocket: "/tmp/p.sock", ptyToken: "t", pid: 77 } as SessionRecord;
 const fast = { settleMs: 20, maxPresses: 6 };
 
 beforeEach(() => forgetHeld("s1"));
@@ -106,7 +106,9 @@ describe("switchPermissionMode", () => {
         return { ok: true };
       },
     };
-    await expect(switchPermissionMode(target, "plan", ops, fast)).rejects.toThrow("showing a question");
+    await expect(switchPermissionMode(target, "plan", ops as TypeOps, fast)).rejects.toThrow(
+      "showing a question",
+    );
     expect(presses).toBe(1);
   });
 
@@ -120,9 +122,9 @@ describe("switchPermissionMode", () => {
         return { ok: true };
       },
     };
-    await expect(switchPermissionMode(target, "plan", ops, { settleMs: 10, maxPresses: 6 })).rejects.toThrow(
-      "showing a question",
-    );
+    await expect(
+      switchPermissionMode(target, "plan", ops as TypeOps, { settleMs: 10, maxPresses: 6 }),
+    ).rejects.toThrow("showing a question");
     expect(presses).toBe(1);
   });
 
@@ -133,14 +135,16 @@ describe("switchPermissionMode", () => {
     );
   });
 
-  test("a screen that can't be read, or a session without a pty, is refused", async () => {
+  test("a screen that can't be read, or a pty without its token, is refused", async () => {
     const unreadable: Pick<TypeOps, "ptyScreen" | "ptyShiftTab"> = {
       ptyScreen: async () => "Do you trust this folder?",
       ptyShiftTab: async () => ({ ok: true }),
     };
-    await expect(switchPermissionMode(target, "plan", unreadable, fast)).rejects.toThrow("can't be read");
+    await expect(switchPermissionMode(target, "plan", unreadable as TypeOps, fast)).rejects.toThrow(
+      "can't be read",
+    );
     const t = terminal(["default", "plan"], "default");
-    await expect(switchPermissionMode({ ...target, ptySocket: null }, "plan", t.ops, fast)).rejects.toThrow(
+    await expect(switchPermissionMode({ ...target, ptyToken: null }, "plan", t.ops, fast)).rejects.toThrow(
       "can't be changed from the phone",
     );
   });

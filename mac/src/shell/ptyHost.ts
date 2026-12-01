@@ -5,8 +5,8 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomicWrite.ts";
 import { type SavedProcess, startTimeOf } from "../platform/processIdentity.ts";
-import { answerRequest, DraftTracker, PasteModeTracker, RequestReader } from "./ptyShell.ts";
-import { ScreenText } from "./screenText.ts";
+import { RequestReader } from "./ptyShell.ts";
+import { OwnedChannel } from "./sessionChannel.ts";
 
 export const HOST_COLS = 120;
 export const HOST_ROWS = 40;
@@ -137,7 +137,7 @@ export type HostReply = { ok: true; screen?: string } | { ok: false; reason: str
 
 export interface HostContext {
   token: string;
-  screen(): string;
+  screen(): string | Promise<string>;
   release(): void;
   resize(cols: number, rows: number): void;
   /** Answers a typing request. */
@@ -155,7 +155,7 @@ export async function answerHostRequest(line: string, ctx: HostContext): Promise
   if (!req || typeof req !== "object") return { ok: false, reason: "bad_request" };
   if (req.op === undefined) return ctx.type(line);
   if (req.token !== ctx.token) return { ok: false, reason: "auth" };
-  if (req.op === "screen") return { ok: true, screen: ctx.screen() };
+  if (req.op === "screen") return { ok: true, screen: await ctx.screen() };
   if (req.op === "release") {
     ctx.release();
     return { ok: true };
@@ -193,9 +193,7 @@ export async function runHost(args: string[]): Promise<number> {
   const statePath = hostStatePath(dir, id);
   rmSync(socketPath, { force: true });
   const token = randomBytes(16).toString("hex");
-  const paste = new PasteModeTracker();
-  const draft = new DraftTracker();
-  const screen = new ScreenText(HOST_ROWS);
+  const channel = new OwnedChannel({ kind: "agent", token, cols: HOST_COLS, rows: HOST_ROWS });
   let released = false;
   const attached = new Attachers<Socket>({ cols: HOST_COLS, rows: HOST_ROWS });
 
@@ -214,8 +212,7 @@ export async function runHost(args: string[]): Promise<number> {
         cols: HOST_COLS,
         rows: HOST_ROWS,
         data(_t: unknown, data: Uint8Array) {
-          paste.feed(data);
-          screen.feed(data);
+          channel.output(data);
           for (const sock of attached.keys()) {
             if (sock.writableLength > MAX_BACKLOG) sock.destroy();
             else sock.write(data);
@@ -236,6 +233,7 @@ export async function runHost(args: string[]): Promise<number> {
     return 127;
   }
   const term = (proc as unknown as { terminal: Terminal }).terminal;
+  channel.bind({ proc, term });
 
   function writeState(state: HostState): void {
     writeFileAtomic(statePath, JSON.stringify(state), 0o600);
@@ -246,16 +244,15 @@ export async function runHost(args: string[]): Promise<number> {
   function applySize(cols: number, rows: number, nudge = false): void {
     const same = cols === size.cols && rows === size.rows;
     size = { cols, rows };
-    screen.rows = rows;
     if (nudge && same) {
-      term.resize(cols, rows - 1);
-      setTimeout(() => term.resize(size.cols, size.rows), 50);
-    } else term.resize(cols, rows);
+      channel.resize(cols, rows - 1);
+      setTimeout(() => channel.resize(size.cols, size.rows), 50);
+    } else channel.resize(cols, rows);
   }
 
   const ctx: HostContext = {
     token,
-    screen: () => screen.text(),
+    screen: () => channel.screen(),
     release: () => {
       released = true;
     },
@@ -263,23 +260,7 @@ export async function runHost(args: string[]): Promise<number> {
       applySize(cols, rows);
       attached.setBase(cols, rows);
     },
-    type: (line) =>
-      answerRequest(line, {
-        token,
-        shellPid: proc.pid,
-        // Nothing sits between Relay and Claude Code here: there is no shell prompt to type into by mistake.
-        isForeground: async () => proc.exitCode === null,
-        hasDraft: () => draft.pending,
-        sentEnter: () => draft.feed("\r"),
-        stashed: () => draft.stash(),
-        pasteOn: () => paste.on,
-        write: (d) => {
-          draft.feed(d);
-          term.write(d);
-        },
-        sleep: (ms) => Bun.sleep(ms),
-        now: () => Date.now(),
-      }),
+    type: (line) => channel.handle(line),
   };
 
   const server: Server = createServer((sock: Socket) => {
@@ -301,9 +282,7 @@ export async function runHost(args: string[]): Promise<number> {
         }
         keys = keys.replace(RESIZE_OSC, "");
         if (keys === "") return;
-        const bytes = Buffer.from(keys, "latin1");
-        draft.feed(bytes);
-        term.write(bytes);
+        channel.write(Buffer.from(keys, "latin1"));
         return;
       }
       const line = reader.push(chunk);
@@ -341,7 +320,7 @@ export async function runHost(args: string[]): Promise<number> {
     });
 
   const code = await proc.exited;
-  const last = screen.text();
+  const last = await channel.screen();
   server.close();
   rmSync(socketPath, { force: true });
   term.close();
