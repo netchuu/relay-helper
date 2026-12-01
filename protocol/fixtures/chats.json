@@ -1,0 +1,86 @@
+{
+  "params": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "offset": 0,
+    "limit": 20
+  },
+  "result": {
+    "chats": [
+      {
+        "id": "9a3f1c52-6b7d-4e08-8c14-2d5e7f90a1b3",
+        "title": "Fix the coupon rounding",
+        "updatedAt": 1793616400000,
+        "messages": 14,
+        "open": true
+      },
+      {
+        "id": "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68",
+        "title": "Add a dark mode to the cart page",
+        "updatedAt": 1793447200000,
+        "messages": 6
+      }
+    ],
+    "more": true
+  },
+  "paramsSearch": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "query": "dark",
+    "offset": 0,
+    "limit": 20
+  },
+  "paramsNextPage": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "offset": 20,
+    "limit": 20
+  },
+  "resultLast": {
+    "chats": [
+      {
+        "id": "5b2d9e83-1f4a-4c70-a6d2-8e3f1b0c7a94",
+        "title": "Rename the checkout button",
+        "updatedAt": 1791028000000,
+        "messages": 2
+      }
+    ]
+  },
+  "resultEmpty": {
+    "chats": []
+  },
+  "openParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "chatId": "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68"
+  },
+  "opened": {
+    "sessionId": "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68"
+  },
+  "openedAlready": {
+    "sessionId": "9a3f1c52-6b7d-4e08-8c14-2d5e7f90a1b3",
+    "alreadyOpen": true
+  },
+  "errors": [
+    {
+      "type": "rpc",
+      "id": 90,
+      "error": {
+        "code": "not_found",
+        "message": "That chat isn't in this folder any more."
+      }
+    },
+    {
+      "type": "rpc",
+      "id": 91,
+      "error": {
+        "code": "not_found",
+        "message": "That chat isn't open any more."
+      }
+    },
+    {
+      "type": "rpc",
+      "id": 92,
+      "error": {
+        "code": "unavailable",
+        "message": "Claude Code couldn't start: No conversation found"
+      }
+    }
+  ]
+}

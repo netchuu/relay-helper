@@ -5,7 +5,8 @@
     "canStartSessions": true,
     "canStartEmpty": true,
     "canStopBackground": true,
-    "canStopBackgroundAgents": true
+    "canStopBackgroundAgents": true,
+    "canResumeChats": true
   },
   "hostOlder": {
     "os": "macos",

@@ -18,7 +18,7 @@ export async function hostInfo(): Promise<HostInfo> {
   const host = await cachedHost;
   const stops = platform.name === "linux" ? {} : { canStopBackground: true, canStopBackgroundAgents: true };
   return canStartSessions
-    ? { ...host, ...stops, canStartSessions: true, canStartEmpty: true }
+    ? { ...host, ...stops, canStartSessions: true, canStartEmpty: true, canResumeChats: true }
     : { ...host, ...stops };
 }
 

@@ -1,6 +1,8 @@
 import type { z } from "zod";
 import {
   type BackgroundStopResult,
+  type ChatList,
+  type ChatOpened,
   type DeliveryCheck,
   type ModelResult,
   type PermissionModeResult,
@@ -35,6 +37,7 @@ import {
 import { ensurePushKey, revokeDevice } from "./auth.ts";
 import { type BackgroundTracker, backgroundOf } from "./background.ts";
 import type { Broker } from "./broker.ts";
+import { listChats } from "./chats.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
@@ -74,7 +77,7 @@ import { withoutIdeContext } from "./render.ts";
 import type { ReplyQueue } from "./replyQueue.ts";
 import { SentMessages } from "./sentMessages.ts";
 import { slashCommandsFor } from "./slashCommands.ts";
-import { StartError, sessionDirectories, startSession } from "./startSession.ts";
+import { openChat, StartError, sessionDirectories, startSession } from "./startSession.ts";
 import { liveStep, parseStepsJson } from "./steps.ts";
 import { StopError, type TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
@@ -438,6 +441,42 @@ export function createRpc(d: RpcDeps): DaemonRpc {
             });
           throw new RpcFailure(err.code, err.message);
         }
+        throw err;
+      }
+    },
+
+    "session.chats": ({ sessionId, query, offset, limit }) => {
+      const session = d.registry.get(sessionId);
+      if (!session) throw new RpcFailure("not_found", "session not found");
+      const { chats, more } = listChats(session.cwd, {
+        ...(query ? { query } : {}),
+        offset,
+        limit,
+        isOpen: (id) => {
+          const s = d.registry.get(id);
+          return Boolean(s && s.status !== "ended");
+        },
+      });
+      return (more ? { chats, more } : { chats }) satisfies ChatList;
+    },
+
+    "session.openChat": async ({ sessionId, chatId }, actor) => {
+      try {
+        const opened = await openChat({
+          registry: d.registry,
+          claudeBin: d.claudeBin,
+          terminal: d.terminal,
+          sessionId,
+          chatId,
+        });
+        audit(d.db, actor, "session.openChat", {
+          sessionId,
+          chatId,
+          alreadyOpen: Boolean(opened.alreadyOpen),
+        });
+        return opened satisfies ChatOpened;
+      } catch (err) {
+        if (err instanceof StartError) throw new RpcFailure(err.code, err.message);
         throw err;
       }
     },

@@ -122,6 +122,13 @@
         "opens": "replaces"
       },
       {
+        "name": "resume",
+        "description": "Continue an earlier conversation",
+        "source": "builtin",
+        "opens": "replaces",
+        "phone": "resume"
+      },
+      {
         "name": "ship-it",
         "description": "Run the checks, then push the branch",
         "source": "project",

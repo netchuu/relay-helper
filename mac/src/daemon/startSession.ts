@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import type { SessionDirectory } from "../../../protocol/index.ts";
 import { CHILD_PATH } from "../config.ts";
 import { errMessage, log } from "../log.ts";
+import { chatFile } from "./chats.ts";
 import type { DB } from "./db.ts";
 import { detectDialog } from "./dialogs.ts";
 import { notePhoneLaunch } from "./hooks.ts";
@@ -144,22 +145,29 @@ export function terminalCommand(claudeBin: string, sessionId: string, text?: str
     : [claudeBin, "--session-id", sessionId, "--", text];
 }
 
+/** The command for continuing a past chat in a terminal: Claude Code keeps its id and its transcript. */
+export function resumeCommand(claudeBin: string, chatId: string): string[] {
+  return [claudeBin, "--resume", chatId];
+}
+
 /**
  * Starts the session in a terminal of Relay's own, which the helper can type into, so the phone's messages arrive as typed input. Returns
  * once the prompt is showing, so the first message from the phone never meets a session that isn't ready.
  */
 async function startInTerminal(
-  opts: StartOptions,
+  opts: Omit<StartOptions, "db">,
   terminal: TerminalLauncher,
   claudeBin: string,
   cwd: string,
 ): Promise<{ sessionId: string; name: string | null }> {
-  const sessionId = crypto.randomUUID();
+  const sessionId = opts.resumeId ?? crypto.randomUUID();
   const launch = opts.text === undefined ? null : notePhoneLaunch(cwd, opts.text);
   let pane: Awaited<ReturnType<TerminalLauncher["launch"]>>;
   try {
     pane = await terminal.launch(
-      terminalCommand(claudeBin, sessionId, opts.text),
+      opts.resumeId
+        ? resumeCommand(claudeBin, opts.resumeId)
+        : terminalCommand(claudeBin, sessionId, opts.text),
       cwd,
       sessionId.slice(0, 8),
     );
@@ -209,7 +217,8 @@ async function startInTerminal(
     opts.registry.park(sessionId);
     opts.registry.setStatus(sessionId, "waiting");
   }
-  if (created) opts.registry.publish(sessionId);
+  // A chat that was ended comes back as idle: the phones need the new state.
+  if (created || opts.resumeId) opts.registry.publish(sessionId);
   if (opts.name) opts.registry.rename(sessionId, opts.name);
   if (parked)
     void watchParked(opts, terminal, pane, sessionId).catch((err) =>
@@ -220,7 +229,7 @@ async function startInTerminal(
 
 /** Follows a start waiting at a dialog until it is answered, refused, closed, or too old. */
 async function watchParked(
-  opts: StartOptions,
+  opts: Omit<StartOptions, "db">,
   terminal: TerminalLauncher,
   pane: Awaited<ReturnType<TerminalLauncher["launch"]>>,
   sessionId: string,
@@ -273,6 +282,8 @@ interface StartOptions {
   text?: string;
   /** The phone's name for the session. */
   name?: string | null;
+  /** Continues this past chat (its id) instead of starting a new one; only with `terminal`. */
+  resumeId?: string;
   /** Starts the session in a terminal the helper types into; without it `claude --bg` runs it. */
   terminal?: TerminalLauncher | null;
   readyTimeoutMs?: number;
@@ -333,4 +344,51 @@ export async function startSession(opts: StartOptions): Promise<{ sessionId: str
   if (created) opts.registry.publish(found.sessionId);
   if (opts.name) opts.registry.rename(found.sessionId, opts.name);
   return found;
+}
+
+const opening = new Map<string, Promise<{ sessionId: string; alreadyOpen?: true }>>();
+
+/**
+ * `session.openChat`: continues a past chat of the folder `sessionId` runs in, in a terminal the helper types into.
+ * A chat that is open already is returned as it is; two calls for one chat share one start.
+ */
+export function openChat(opts: {
+  registry: Registry;
+  claudeBin: string | null | undefined;
+  terminal: TerminalLauncher | null | undefined;
+  sessionId: string;
+  chatId: string;
+  readyTimeoutMs?: number;
+  pollMs?: number;
+}): Promise<{ sessionId: string; alreadyOpen?: true }> {
+  const { registry, chatId } = opts;
+  const from = registry.get(opts.sessionId);
+  if (!from) return Promise.reject(new StartError("not_found", "That chat isn't open any more."));
+  if (!chatFile(from.cwd, chatId))
+    return Promise.reject(new StartError("not_found", "That chat isn't in this folder any more."));
+  const open = registry.get(chatId);
+  if (open && open.status !== "ended") return Promise.resolve({ sessionId: chatId, alreadyOpen: true });
+  const running = opening.get(chatId);
+  if (running) return running;
+  if (!opts.claudeBin || !opts.terminal)
+    return Promise.reject(new StartError("unavailable", "Claude Code wasn't found on this computer."));
+  if (!isDirectory(from.cwd))
+    return Promise.reject(new StartError("not_found", "That folder no longer exists on this computer."));
+  const start = startInTerminal(
+    {
+      registry,
+      claudeBin: opts.claudeBin,
+      directory: from.cwd,
+      resumeId: chatId,
+      readyTimeoutMs: opts.readyTimeoutMs,
+      pollMs: opts.pollMs,
+    },
+    opts.terminal,
+    opts.claudeBin,
+    from.cwd,
+  ).then(({ sessionId }) => ({ sessionId }));
+  opening.set(chatId, start);
+  const done = () => opening.delete(chatId);
+  start.then(done, done);
+  return start;
 }

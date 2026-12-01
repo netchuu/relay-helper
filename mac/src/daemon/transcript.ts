@@ -23,6 +23,17 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export const TRANSCRIPT_TURN_PREFIX = "tx:";
 
+/** The folders under ~/.claude/projects where Claude Code keeps the chats started in `cwd`. */
+export function chatFolders(cwd: string): string[] {
+  const names = new Set([cwd.replace(/[^A-Za-z0-9-]/g, "-")]);
+  try {
+    names.add(realpathSync(cwd).replace(/[^A-Za-z0-9-]/g, "-"));
+  } catch {
+    // A folder that is gone has only its own name.
+  }
+  return [...names].map((n) => join(projectsDir(), n));
+}
+
 /** Where Claude Code keeps this session's transcript; null unless it is a file under ~/.claude/projects. */
 export function transcriptPathFor(session: {
   id: string;
@@ -78,7 +89,7 @@ export function transcriptLastActivity(path: string): number | null {
   }
 }
 
-interface Entry {
+export interface Entry {
   type?: string;
   uuid?: string;
   timestamp?: string;
@@ -116,7 +127,7 @@ function parseEntry(line: string): Entry | null {
 /** The user entry Claude Code writes on interrupt ("[Request interrupted by user]", or "... for tool use"); no hook marks it. */
 const INTERRUPT_MARKER = "[Request interrupted by user";
 
-function entryText(entry: Entry): string | null {
+export function entryText(entry: Entry): string | null {
   const content = entry.message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -494,7 +505,7 @@ export function isSystemMessage(text: string): boolean {
 }
 
 /** The text of a genuine prompt you typed, or null for tool results, meta entries and slash commands. */
-function promptText(entry: Entry): string | null {
+export function promptText(entry: Entry): string | null {
   if (entry.type !== "user" || entry.isMeta || entry.isCompactSummary || entry.isSidechain) return null;
   const text = entryText(entry);
   if (!text) return null;

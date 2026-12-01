@@ -666,6 +666,8 @@ export const HostInfo = z.object({
   canStopBackground: z.boolean().optional(),
   /** True when `session.stopBackground` also stops an agent, by asking Claude to. Older helpers stop shells only. */
   canStopBackgroundAgents: z.boolean().optional(),
+  /** True when `session.chats` and `session.openChat` work here. An older helper lacks it: `/resume` keeps its warning. */
+  canResumeChats: z.boolean().optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
 
@@ -684,6 +686,29 @@ export type SessionDirectory = z.infer<typeof SessionDirectory>;
 export const SessionStarted = z.object({ sessionId: z.string() });
 export type SessionStarted = z.infer<typeof SessionStarted>;
 
+/** One past chat in a folder, as `session.chats` lists it. */
+export const ChatSummary = z.object({
+  /** The chat's id: what `session.openChat` takes, and the session id once it is open. */
+  id: z.string(),
+  /** Its name in Claude Code, else its first message; one line, redacted. */
+  title: z.string(),
+  /** When it was last used, epoch ms. */
+  updatedAt: z.number(),
+  /** The messages in it: what you wrote and what Claude answered. */
+  messages: z.number().int().nonnegative(),
+  /** Sent only when true: the chat is open on the computer now. */
+  open: z.boolean().optional(),
+});
+export type ChatSummary = z.infer<typeof ChatSummary>;
+
+/** `session.chats`'s result: newest first; `more` is sent only when another page follows. */
+export const ChatList = z.object({ chats: z.array(ChatSummary), more: z.boolean().optional() });
+export type ChatList = z.infer<typeof ChatList>;
+
+/** `session.openChat`'s result: the session to open (the chat's own id), and `alreadyOpen` when nothing was started. */
+export const ChatOpened = z.object({ sessionId: z.string(), alreadyOpen: z.boolean().optional() });
+export type ChatOpened = z.infer<typeof ChatOpened>;
+
 /** `session.resume`'s result: the message went to a Claude Code process the helper started (`via: "headless"`). */
 export const SessionResumed = z.object({ via: z.literal("headless") });
 export type SessionResumed = z.infer<typeof SessionResumed>;
@@ -700,7 +725,7 @@ export const SlashCommand = z.object({
   /** With `withMenus`: what the command does when run; apps treat an unknown value as `output`. */
   opens: z.enum(["turn", "output", "menu", "ends", "replaces"]).optional(),
   /** With `withMenus`: the phone has its own picker for it. */
-  phone: z.enum(["model", "effort"]).optional(),
+  phone: z.enum(["model", "effort", "resume"]).optional(),
 });
 export type SlashCommand = z.infer<typeof SlashCommand>;
 
@@ -872,6 +897,21 @@ export const RpcSchemas = {
     text: z.string().max(20_000).optional(),
     name: SessionNameInput.nullable().optional(),
   }),
+  /**
+   * The past chats in the folder of `sessionId`'s session, newest first, for `/resume`. `query` keeps those whose
+   * title or first message holds the text. Pages by `offset`. Result: ChatList. Older helpers: "unknown method".
+   */
+  "session.chats": z.object({
+    sessionId: z.string(),
+    query: z.string().max(200).optional(),
+    offset: z.number().int().nonnegative().default(0),
+    limit: z.number().int().min(1).max(50).default(20),
+  }),
+  /**
+   * Continues the past chat `chatId` of `sessionId`'s folder as `claude --resume` does, in a terminal the helper types
+   * into. A chat that is open already is not started again. Result: ChatOpened.
+   */
+  "session.openChat": z.object({ sessionId: z.string(), chatId: z.string().max(100) }),
   /** Continues a session with no live process (`claude --resume`); `conflict` if one runs. Result: SessionResumed. */
   "session.resume": z.object({
     sessionId: z.string(),

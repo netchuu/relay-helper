@@ -14,6 +14,8 @@ import {
   BackgroundOutput,
   BackgroundStopResult,
   BackgroundTask,
+  ChatList,
+  ChatOpened,
   DeliveryCheck,
   DialogResult,
   HelloParams,
@@ -883,6 +885,7 @@ const start = {
     canStartEmpty: true,
     canStopBackground: true,
     canStopBackgroundAgents: true,
+    canResumeChats: true,
   }),
   hostOlder: HostInfo.parse({ os: "macos", name: "Ana's MacBook Pro" }),
   directoriesParams: RpcSchemas["sessions.directories"].parse({}),
@@ -947,6 +950,72 @@ const start = {
 // A chat started from the phone, then resumed in the person's own terminal: the session says so, once.
 const moved = {
   session: Session.parse({ ...session, terminal: "iTerm.app", status: "idle", movedToTerminal: true }),
+};
+
+// `/resume` on the phone: the past chats of the open session's folder, then the one picked (session.chats, session.openChat).
+const chats = {
+  params: RpcSchemas["session.chats"].parse({ sessionId: session.id }),
+  // Newest first; a title is Claude Code's name for the chat, else its first message. `open` only when true.
+  result: ChatList.parse({
+    chats: [
+      {
+        id: "9a3f1c52-6b7d-4e08-8c14-2d5e7f90a1b3",
+        title: "Fix the coupon rounding",
+        updatedAt: now - 3_600_000,
+        messages: 14,
+        open: true,
+      },
+      {
+        id: "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68",
+        title: "Add a dark mode to the cart page",
+        updatedAt: now - 172_800_000,
+        messages: 6,
+      },
+    ],
+    more: true,
+  }),
+  paramsSearch: RpcSchemas["session.chats"].parse({
+    sessionId: session.id,
+    query: "dark",
+    offset: 0,
+    limit: 20,
+  }),
+  paramsNextPage: RpcSchemas["session.chats"].parse({ sessionId: session.id, offset: 20, limit: 20 }),
+  // The last page has no `more`; an empty folder is an empty list.
+  resultLast: ChatList.parse({
+    chats: [
+      {
+        id: "5b2d9e83-1f4a-4c70-a6d2-8e3f1b0c7a94",
+        title: "Rename the checkout button",
+        updatedAt: now - 2_592_000_000,
+        messages: 2,
+      },
+    ],
+  }),
+  resultEmpty: ChatList.parse({ chats: [] }),
+  openParams: RpcSchemas["session.openChat"].parse({
+    sessionId: session.id,
+    chatId: "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68",
+  }),
+  // The chat keeps its id, so the phone opens that session.
+  opened: ChatOpened.parse({ sessionId: "0c8e4d17-52a9-4b36-9f61-7e2b3a4c5d68" }),
+  openedAlready: ChatOpened.parse({
+    sessionId: "9a3f1c52-6b7d-4e08-8c14-2d5e7f90a1b3",
+    alreadyOpen: true,
+  }),
+  errors: [
+    {
+      type: "rpc",
+      id: 90,
+      error: { code: "not_found", message: "That chat isn't in this folder any more." },
+    },
+    { type: "rpc", id: 91, error: { code: "not_found", message: "That chat isn't open any more." } },
+    {
+      type: "rpc",
+      id: 92,
+      error: { code: "unavailable", message: "Claude Code couldn't start: No conversation found" },
+    },
+  ],
 };
 
 // Continuing a session whose terminal is closed (session.resume): the helper runs Claude Code for it without a
@@ -1512,6 +1581,13 @@ const commandsWithMenus = {
       { name: "exit", description: "End the chat", source: "builtin", opens: "ends" },
       { name: "clear", description: "Start a new chat", source: "builtin", opens: "replaces" },
       {
+        name: "resume",
+        description: "Continue an earlier conversation",
+        source: "builtin",
+        opens: "replaces",
+        phone: "resume",
+      },
+      {
         name: "ship-it",
         description: "Run the checks, then push the branch",
         source: "project",
@@ -1628,6 +1704,7 @@ write("session-ends.json", sessionEnds);
 write("dialogs.json", dialogs);
 write("start.json", start);
 write("resume.json", resume);
+write("chats.json", chats);
 write("moved.json", moved);
 write("recorded.json", recorded);
 write("queued-prompts.json", queuedPrompts);

@@ -34,14 +34,14 @@ export const MENU_COMMANDS: readonly {
   name: string;
   description: string;
   opens: Opens;
-  phone?: "model" | "effort";
+  phone?: "model" | "effort" | "resume";
 }[] = [
   { name: "model", description: "Switch the model", opens: "menu", phone: "model" },
   { name: "effort", description: "Set the effort level", opens: "menu", phone: "effort" },
   { name: "exit", description: "End this session", opens: "ends" },
   { name: "quit", description: "End this session", opens: "ends" },
   { name: "logout", description: "Sign out of Claude Code", opens: "ends" },
-  { name: "resume", description: "Continue an earlier conversation", opens: "replaces" },
+  { name: "resume", description: "Continue an earlier conversation", opens: "replaces", phone: "resume" },
   { name: "config", description: "Open the settings", opens: "menu" },
   { name: "permissions", description: "Manage what Claude may do", opens: "menu" },
   { name: "mcp", description: "Manage MCP servers", opens: "menu" },

@@ -46,6 +46,8 @@ export interface HostInfo {
   canStartSessions?: boolean;
   /** Present (true) when a session can also start without a first message. */
   canStartEmpty?: boolean;
+  /** Present (true) when past chats can be listed and continued from the phone. */
+  canResumeChats?: boolean;
   /** Present (true) when a background task can be stopped from the phone. */
   canStopBackground?: boolean;
   /** Present (true) when a running agent can be stopped from the phone too. */
