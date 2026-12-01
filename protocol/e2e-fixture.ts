@@ -45,6 +45,27 @@ const resumeText = JSON.stringify({
   method: "hello",
   params: { token: "t", pieces: true, acks: true, received: { msgId: ackedMsgId, index: 0 } },
 });
+const upText = "from the phone → 📱 in pieces";
+const upBytes = text(upText);
+const upMsgId = 1796000000001;
+const upFrames = [0, 12, 24].map((at, index) =>
+  sealAckedPiece(
+    keys.phoneToMac,
+    BigInt(4 + index),
+    { msgId: upMsgId, index },
+    at + 12 < upBytes.length,
+    upBytes.subarray(at, at + 12),
+  ),
+);
+const macAckText = JSON.stringify({ type: "ack", msgId: upMsgId, index: 2 });
+const helloReplyText = JSON.stringify({
+  id: 3,
+  result: {
+    ok: true,
+    host: { os: "macos", name: "Mac", capabilities: ["phonePieces"] },
+    received: { msgId: upMsgId, index: 0 },
+  },
+});
 const fixture = {
   phoneEphemeralPrivate: b64url(fixed(0x11)),
   macStaticPublic: b64url(pub(macStatic)),
@@ -79,6 +100,15 @@ const fixture = {
     counter: 3,
     text: resumeText,
     frame: b64url(seal(keys.phoneToMac, 3n, text(resumeText))),
+  },
+  // Phone → Mac, after the frames above: counters 4 to 6, the third piece completing one message.
+  phoneAckedPieces: { firstCounter: 4, msgId: upMsgId, text: upText, frames: upFrames.map((f) => b64url(f)) },
+  // Mac → phone, counters 7 and 8: the ack for the last piece, and a `hello` reply that says what the Mac holds.
+  macFrameAck: { counter: 7, text: macAckText, frame: b64url(seal(keys.macToPhone, 7n, text(macAckText))) },
+  macFrameHelloReply: {
+    counter: 8,
+    text: helloReplyText,
+    frame: b64url(seal(keys.macToPhone, 8n, text(helloReplyText))),
   },
   // Phone → Mac, counter 0: what the phone must produce byte for byte.
   phoneFrame: {

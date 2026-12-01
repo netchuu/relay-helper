@@ -177,7 +177,7 @@ export function sealPieces(
   return frames;
 }
 
-/** A piece of a message the phone acks. A sender seals it again, under a fresh counter, every time it sends it. */
+/** A piece of an acked message. A sender seals it again, under a fresh counter, every time it sends it. */
 export function sealAckedPiece(
   key: Uint8Array,
   counter: bigint,
@@ -194,6 +194,13 @@ export function sealAckedPiece(
   inner.writeUInt32BE(at.index, 9);
   const c = createCipheriv("aes-256-gcm", key, nonce(counter), { authTagLength: TAG });
   return Buffer.concat([head, c.update(Buffer.concat([inner, data])), c.final(), c.getAuthTag()]);
+}
+
+/** One piece of a message the phone acks. */
+export interface AckedPiece {
+  at: PiecePosition;
+  more: boolean;
+  data: Uint8Array;
 }
 
 export interface OpenedPiece {
@@ -282,7 +289,7 @@ export class PieceReader {
 }
 
 /**
- * The phone's side of acked pieces, kept across connections: takes pieces in order, drops repeats and answers each with
+ * The receiving side of acked pieces, kept across connections: takes pieces in order, drops repeats and answers each with
  * the position it now holds. A piece that doesn't follow is left for the sender to send again; a message that begins
  * past what was expected (the sender dropped the one before) is taken and counted as lost.
  */
@@ -293,7 +300,7 @@ export class PieceInbox {
   private bytes = 0;
   private lost = 0;
 
-  /** What the phone holds in order: what `hello` reports after a reconnect. */
+  /** What is held in order: what `hello` reports after a reconnect. */
   get received(): PiecePosition | null {
     return this.last;
   }
@@ -350,8 +357,8 @@ export class MacChannel {
     return this.keys !== null;
   }
 
-  /** Returns the handshake reply to send (if any) and the decrypted messages. */
-  receive(frame: Uint8Array): { reply?: Uint8Array; messages: string[] } {
+  /** Returns the handshake reply to send (if any), the decrypted messages and the acked pieces the phone sent. */
+  receive(frame: Uint8Array): { reply?: Uint8Array; messages: string[]; pieces: AckedPiece[] } {
     if (!this.keys) {
       if (frame[0] !== HANDSHAKE_PHONE || frame.length !== 33) throw new E2EError("expected handshake");
       const phonePub = x25519Public(frame.subarray(1));
@@ -361,11 +368,22 @@ export class MacChannel {
       );
       const dhEph = new Uint8Array(diffieHellman({ privateKey: eph.privateKey, publicKey: phonePub }));
       this.keys = deriveKeys(dhStatic, dhEph, this.identity.boxPublic);
-      return { reply: Buffer.concat([Buffer.from([HANDSHAKE_MAC]), rawPublic(eph.publicKey)]), messages: [] };
+      return {
+        reply: Buffer.concat([Buffer.from([HANDSHAKE_MAC]), rawPublic(eph.publicKey)]),
+        messages: [],
+        pieces: [],
+      };
+    }
+    if (frame[0] === PIECE) {
+      // Counters are shared with the plain frames and a resend gets a fresh one, so a frame out of place is an error.
+      const piece = openPiece(this.keys.phoneToMac, frame);
+      if (!piece.at || piece.counter !== this.recvCounter) throw new E2EError("frame out of order");
+      this.recvCounter++;
+      return { messages: [], pieces: [{ at: piece.at, more: piece.more, data: piece.data }] };
     }
     const plain = open(this.keys.phoneToMac, this.recvCounter, frame);
     this.recvCounter++;
-    return { messages: [new TextDecoder("utf-8", { fatal: true }).decode(plain)] };
+    return { messages: [new TextDecoder("utf-8", { fatal: true }).decode(plain)], pieces: [] };
   }
 
   seal(text: string): Uint8Array {
@@ -448,6 +466,12 @@ export class PhoneChannel {
     const { text, next } = this.reader.feed(piece, this.recvCounter);
     this.recvCounter = next;
     return text;
+  }
+
+  /** A piece of a message for the Mac, sealed under the next counter; a resend is sealed again. */
+  sealAckedPiece(piece: AckedPiece): Uint8Array {
+    if (!this.keys) throw new E2EError("handshake not finished");
+    return sealAckedPiece(this.keys.phoneToMac, this.sendCounter++, piece.at, piece.more, piece.data);
   }
 
   /** The sealed acks for the pieces opened since the last call; send them in order. */

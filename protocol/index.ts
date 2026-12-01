@@ -714,7 +714,7 @@ export const HostInfo = z.object({
   canStopBackgroundAgents: z.boolean().optional(),
   /** True when `session.chats` and `session.openChat` work here. An older helper lacks it: `/resume` keeps its warning. */
   canResumeChats: z.boolean().optional(),
-  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`. A phone ignores a name it doesn't know. */
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`. A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
@@ -828,9 +828,20 @@ export const PiecePosition = z.object({
 });
 export type PiecePosition = z.infer<typeof PiecePosition>;
 
-/** The phone's message after each piece it takes in order: everything up to this piece has arrived. */
+/** The receiver's message after each piece it takes in order: everything up to this piece has arrived. */
 export const PieceAck = PiecePosition.extend({ type: z.literal("ack") });
 export type PieceAck = z.infer<typeof PieceAck>;
+
+/**
+ * The result of `hello`. A helper that says `phonePieces` in its capabilities takes the phone's messages as acked
+ * pieces, answers each with a `PieceAck`, and puts the last piece it holds in order in `received` (absent: nothing).
+ */
+export const HelloResult = z.object({
+  ok: z.literal(true),
+  host: HostInfo.optional(),
+  received: PiecePosition.optional(),
+});
+export type HelloResult = z.infer<typeof HelloResult>;
 
 /** What a phone says in `hello`; unknown fields are ignored. */
 export const HelloParams = z.object({

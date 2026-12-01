@@ -2,7 +2,7 @@ import { networkInterfaces } from "node:os";
 import { errMessage, log } from "../log.ts";
 import { ClientSession } from "./clientSession.ts";
 import type { DB } from "./db.ts";
-import { connectProof, type Identity, MacChannel } from "./e2e.ts";
+import { connectProof, type Identity, MacChannel, PieceInbox } from "./e2e.ts";
 import type { EventLog } from "./events.ts";
 import type { Phones } from "./phones.ts";
 import { PieceOutbox } from "./pieceOutbox.ts";
@@ -98,6 +98,7 @@ export class RelayLink {
   private ws: WebSocket | null = null;
   private streams = new Map<number, Stream>();
   private outboxes = new Map<string, PieceOutbox>();
+  private inboxes = new Map<string, PieceInbox>();
   private stopped = false;
   private attempt = 0;
   private timer: unknown = null;
@@ -374,19 +375,18 @@ export class RelayLink {
     const stream = this.streams.get(streamId);
     if (!stream) return;
     try {
-      const { reply, messages } = stream.channel.receive(payload);
+      const { reply, messages, pieces } = stream.channel.receive(payload);
       if (reply) this.sendFrame(streamId, reply);
       for (const text of messages) {
-        stream.session ??= new ClientSession(
-          (out, pieces) => {
-            for (const frame of stream.channel.sealMessage(out, pieces)) this.sendFrame(streamId, frame);
-          },
-          { ...this.deps, outbox: (id) => this.outboxFor(id) },
-          () => this.closeStream(streamId, true),
-          (piece) => this.sendFrame(streamId, stream.channel.sealAckedPiece(piece)),
-        );
+        stream.session ??= this.newSession(streamId, stream);
         void stream.session
           .handle(text)
+          .catch((err) => log.warn("relay rpc failed", { err: errMessage(err) }));
+      }
+      for (const piece of pieces) {
+        stream.session ??= this.newSession(streamId, stream);
+        void stream.session
+          .handlePiece(piece)
           .catch((err) => log.warn("relay rpc failed", { err: errMessage(err) }));
       }
     } catch (err) {
@@ -394,6 +394,25 @@ export class RelayLink {
       log.warn("relay stream rejected", { err: errMessage(err) });
       this.closeStream(streamId, true);
     }
+  }
+
+  private newSession(streamId: number, stream: Stream): ClientSession {
+    return new ClientSession(
+      (out, pieces) => {
+        for (const frame of stream.channel.sealMessage(out, pieces)) this.sendFrame(streamId, frame);
+      },
+      { ...this.deps, outbox: (id) => this.outboxFor(id), inbox: (id) => this.inboxFor(id) },
+      () => this.closeStream(streamId, true),
+      (piece) => this.sendFrame(streamId, stream.channel.sealAckedPiece(piece)),
+    );
+  }
+
+  private inboxFor(deviceId: string): PieceInbox {
+    const kept = this.inboxes.get(deviceId);
+    if (kept) return kept;
+    const inbox = new PieceInbox();
+    this.inboxes.set(deviceId, inbox);
+    return inbox;
   }
 
   private outboxFor(deviceId: string): PieceOutbox {

@@ -44,6 +44,26 @@
     "text": "{\"id\":3,\"method\":\"hello\",\"params\":{\"token\":\"t\",\"pieces\":true,\"acks\":true,\"received\":{\"msgId\":1796000000000,\"index\":0}}}",
     "frame": "A-d_ULJzYvbnhgsbgYBazHGgHwXwbW8lJpniSsOC2mOVoVMRddUkYgSHt3f2-CzssAGObMR-feRrMr10hOo-opSScvLoDd_LYoiProK_I9k2JPO4lhw9fhP2Z8VA_wYVWNrFOFIDdQnsS3Ei3YSeQXZOm_YDtHdKa5Gh-yDSoQ6hM_ZIcKa1cw"
   },
+  "phoneAckedPieces": {
+    "firstCounter": 4,
+    "msgId": 1796000000001,
+    "text": "from the phone → 📱 in pieces",
+    "frames": [
+      "BAAAAAAAAAAEbavyyFrrOJij8qR_m6QS6uIy6JiaY8-4Eplu3aeh62mGI9bsVnj_9j8",
+      "BAAAAAAAAAAFxd4KD4pEKh41j3KyFH6JRJDnPb1v2RoVe_QaIUKfPJAcCiR2yNPFmiY",
+      "BAAAAAAAAAAGCzOXqCKrF7Fbeg1geVGAm9rs9izxeGwTemr4pRnzEmI738n0EFo"
+    ]
+  },
+  "macFrameAck": {
+    "counter": 7,
+    "text": "{\"type\":\"ack\",\"msgId\":1796000000001,\"index\":2}",
+    "frame": "AwjNv85wASlJu6dzaCVv6JMFeWD7_pz8jvjvZz5FKFWPAKuFVhcgUSMPPFCNOSv076BN1wO0OxJglDwTGztL"
+  },
+  "macFrameHelloReply": {
+    "counter": 8,
+    "text": "{\"id\":3,\"result\":{\"ok\":true,\"host\":{\"os\":\"macos\",\"name\":\"Mac\",\"capabilities\":[\"phonePieces\"]},\"received\":{\"msgId\":1796000000001,\"index\":0}}}",
+    "frame": "A-FcE4Le6JM-2b-HAXMajrDdUQN17HyUKrehtEhgvLfBSZmIMKXKaqUuwyR0MYFKASWA4ybdn2Ce6mX3YcdDHNLoV37mrvZpxeGuskwzUXQM0SG71zadi0P4o8Y0P1NwnHaFUTbByI8P_W52LwSaZG9LKa1qJmhA75js5rFFaeLxdTyN093RkyuTh3o4pvleyKqBAwHZTjZs2THzlg"
+  },
   "phoneFrame": {
     "counter": 0,
     "text": "{\"id\":1,\"method\":\"hello\",\"params\":{\"token\":\"t\"}}",

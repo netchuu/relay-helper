@@ -11,6 +11,7 @@ import {
   redeemPairingCode,
 } from "./auth.ts";
 import type { DB } from "./db.ts";
+import type { AckedPiece, PieceInbox } from "./e2e.ts";
 import type { EventLog } from "./events.ts";
 import type { Phones } from "./phones.ts";
 import type { OutPiece, PieceOutbox } from "./pieceOutbox.ts";
@@ -38,6 +39,8 @@ export class ClientSession {
   private pieces = false;
   /** With `acks` in `hello`: what the phone has not acked yet, and how its pieces go out. */
   private outbox: PieceOutbox | null = null;
+  /** Set once the phone has authenticated: it sends acked pieces only to a helper that says `phonePieces`. */
+  private inbox: PieceInbox | null = null;
   /** The phone said in `hello` it knows dialogs (`HelloParams.dialogs`). */
   dialogs = false;
 
@@ -54,6 +57,8 @@ export class ClientSession {
       phones?: Phones;
       /** The unacked messages of one device, which outlive its connections. */
       outbox?: (deviceId: string) => PieceOutbox;
+      /** The pieces taken from one device, which outlive its connections. */
+      inbox?: (deviceId: string) => PieceInbox;
     },
     private readonly onFatal: () => void,
     private readonly sendPiece?: (piece: OutPiece) => void,
@@ -103,8 +108,12 @@ export class ClientSession {
         this.outbox = this.deps.outbox?.(device.id) ?? null;
         for (const piece of this.outbox?.unacked(hello.data.received ?? null) ?? []) this.sendPiece?.(piece);
       }
+      this.inbox = this.deps.inbox?.(device.id) ?? null;
       this.authenticated(device);
-      return this.reply(id, { result: { ok: true, host: await hostInfo() } });
+      const received = this.inbox?.received;
+      return this.reply(id, {
+        result: { ok: true, host: await hostInfo(), ...(received ? { received } : {}) },
+      });
     }
 
     if (!this.device) return this.reply(id, { error: { code: "unauthorized", message: "say hello first" } });
@@ -127,6 +136,22 @@ export class ClientSession {
         if (this.revokedDuringUnpair) this.fatal("device revoked");
       }
     }
+  }
+
+  /** One piece of a message from the phone: it is acked when taken in order, and the message runs once it is whole. */
+  async handlePiece(piece: AckedPiece): Promise<void> {
+    if (this.closed) return;
+    if (!this.inbox) return this.fatal("pieces before hello");
+    let taken: ReturnType<PieceInbox["accept"]>;
+    try {
+      taken = this.inbox.accept(piece);
+    } catch {
+      return this.fatal("message too large");
+    }
+    const lost = this.inbox.takeLost();
+    if (lost > 0) log.warn("phone messages never arrived", { lost });
+    if (taken.ack) this.send(JSON.stringify({ type: "ack", ...taken.ack }), false);
+    if (taken.text !== null) await this.handle(taken.text);
   }
 
   /** The link to the relay came back: everything still unacked goes out again, in order. */
