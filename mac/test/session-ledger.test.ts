@@ -1,0 +1,234 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type AgentRow,
+  parseAgentRows,
+  SessionLedger,
+  ShadowCheck,
+  takeSnapshot,
+  worthLooking,
+} from "../src/daemon/ledger.ts";
+
+const rows = JSON.parse(
+  readFileSync(join(import.meta.dir, "../../protocol/fixtures/agents-rows.json"), "utf8"),
+) as Record<string, AgentRow>;
+const id = (row: AgentRow, over: Partial<AgentRow> = {}): AgentRow => ({ ...row, ...over, sessionId: "s1" });
+const busy = id(rows.interactiveBusy as AgentRow);
+const idle = id(rows.interactiveIdle as AgentRow);
+
+test("an idle row and a busy row set the status and the kind", () => {
+  const l = new SessionLedger();
+  l.snapshot([busy], 10);
+  expect(l.status("s1")).toBe("working");
+  expect(l.kind("s1")).toBe("interactive");
+  l.snapshot([idle], 20);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a hook that arrives while a snapshot runs wins over it", () => {
+  const l = new SessionLedger();
+  l.snapshot([idle], 10);
+  l.hook("s1", "UserPromptSubmit", {}, 150);
+  l.snapshot([idle], 100);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([busy], 200);
+  expect(l.get("s1")?.observedAt).toBe(200);
+});
+
+test("Esc without a hook: the next snapshot says idle", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.hook("s1", "PreToolUse", {}, 12);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([idle], 20);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("compacting that fires no Stop ends with the next idle snapshot", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "PreCompact", { trigger: "auto" }, 10);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([idle], 20);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a failed turn (context full) is idle, and stays idle on a busy snapshot", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.hook("s1", "StopFailure", { error: "invalid_request" }, 20);
+  expect(l.status("s1")).toBe("idle");
+  l.snapshot([busy], 30);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a busy session stays working across a long silence with no timer", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.snapshot([busy], 20);
+  l.snapshot([busy], 20 + 8 * 3_600_000);
+  expect(l.status("s1")).toBe("working");
+});
+
+test("busy only because of background shells is idle until a new turn starts", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  l.hook("s1", "Stop", { background_tasks: [{ id: "b1" }] }, 20);
+  l.snapshot([busy], 30);
+  expect(l.status("s1")).toBe("idle");
+  l.hook("s1", "UserPromptSubmit", {}, 40);
+  l.snapshot([busy], 50);
+  expect(l.status("s1")).toBe("working");
+});
+
+test("a permission request is waiting, and the next tool means it went on", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "PermissionRequest", {}, 10);
+  expect(l.status("s1")).toBe("waiting");
+  l.hook("s1", "PostToolUse", {}, 20);
+  expect(l.status("s1")).toBe("working");
+  l.hook("s1", "Notification", { notification_type: "permission_prompt" }, 30);
+  expect(l.status("s1")).toBe("waiting");
+});
+
+test("a waiting daemon row keeps what it waits for", () => {
+  const l = new SessionLedger();
+  l.snapshot([id(rows.daemonBlocked as AgentRow)], 10);
+  expect(l.get("s1")).toMatchObject({
+    status: "waiting",
+    waitingFor: "permission prompt",
+    kind: "background",
+    pid: 57646,
+  });
+  l.snapshot([id(rows.daemonWorking as AgentRow)], 20);
+  expect(l.get("s1")?.waitingFor).toBeUndefined();
+  expect(l.status("s1")).toBe("working");
+});
+
+test("done, stopped and failed daemon rows end the session, and a later hook wakes it", () => {
+  for (const key of ["daemonDone", "daemonStopped", "daemonFailed"]) {
+    const l = new SessionLedger();
+    l.snapshot([id(rows[key] as AgentRow)], 10);
+    expect(l.status("s1")).toBe("ended");
+    l.snapshot([id(rows[key] as AgentRow)], 20);
+    expect(l.status("s1")).toBe("ended");
+    l.hook("s1", "UserPromptSubmit", {}, 30);
+    expect(l.status("s1")).toBe("working");
+  }
+});
+
+test("SessionEnd ends it, and no snapshot revives it", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "SessionEnd", { reason: "other" }, 50);
+  l.snapshot([busy], 40);
+  expect(l.status("s1")).toBe("ended");
+  l.snapshot([busy], 60);
+  expect(l.status("s1")).toBe("ended");
+});
+
+test("an interactive row missing from two snapshots in a row has ended, one is not enough", () => {
+  const l = new SessionLedger();
+  l.snapshot([busy], 10);
+  l.snapshot([], 20);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([busy], 30);
+  l.snapshot([], 40);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([], 50);
+  expect(l.status("s1")).toBe("ended");
+});
+
+test("a snapshot that started before a hook does not count towards missing", () => {
+  const l = new SessionLedger();
+  l.snapshot([busy], 10);
+  l.hook("s1", "PreToolUse", {}, 100);
+  l.snapshot([], 50);
+  l.snapshot([], 60);
+  expect(l.status("s1")).toBe("working");
+});
+
+test("parseAgentRows keeps the fields and drops rows without a session id", () => {
+  const text = JSON.stringify([rows.daemonFailed, { pid: 1, kind: "interactive" }, rows.daemonBlocked]);
+  expect(parseAgentRows(text).map((r) => r.sessionId)).toEqual([
+    (rows.daemonFailed as AgentRow).sessionId,
+    (rows.daemonBlocked as AgentRow).sessionId,
+  ]);
+  expect(() => parseAgentRows("{}")).toThrow();
+});
+
+test("takeSnapshot stamps the snapshot with the time it started, not when it returned", async () => {
+  const l = new SessionLedger();
+  let t = 100;
+  const list = async () => {
+    l.hook("s1", "UserPromptSubmit", {}, 150);
+    t = 200;
+    return JSON.stringify([idle]);
+  };
+  expect(await takeSnapshot(l, list, () => t)).toBe(true);
+  expect(l.status("s1")).toBe("working");
+  expect(
+    await takeSnapshot(
+      l,
+      async () => "nope",
+      () => t,
+    ),
+  ).toBe(false);
+});
+
+test("the shadow check logs one line per disagreement that holds for two looks", () => {
+  const l = new SessionLedger();
+  const lines: string[] = [];
+  const check = new ShadowCheck(l, (line) => lines.push(line));
+  l.snapshot([idle], 10);
+  const reg = [{ id: "s1", status: "working", kind: "interactive" }];
+  expect(check.check(reg)).toEqual([]);
+  expect(check.check(reg)).toHaveLength(1);
+  expect(check.check(reg)).toEqual([]);
+  expect(lines[0]).toContain("ledger=idle registry=working");
+  expect(check.check([{ id: "s1", status: "idle", kind: "interactive" }])).toEqual([]);
+  expect(check.check([{ id: "s1", status: "idle", kind: "background" }])).toEqual([]);
+  expect(check.check([{ id: "s1", status: "idle", kind: "background" }])).toHaveLength(1);
+});
+
+test("the shadow check skips sessions the helper runs itself", () => {
+  const l = new SessionLedger();
+  const check = new ShadowCheck(l, () => {});
+  l.snapshot([idle], 10);
+  const reg = [{ id: "s1", status: "working", runsInHelper: true }];
+  check.check(reg);
+  expect(check.check(reg)).toEqual([]);
+});
+
+test("the shadow check treats an unknown registry kind as no claim", () => {
+  const l = new SessionLedger();
+  const check = new ShadowCheck(l, () => {});
+  l.snapshot([idle], 10);
+  const reg = [{ id: "s1", status: "idle", kind: "unknown" }];
+  check.check(reg);
+  expect(check.check(reg)).toEqual([]);
+});
+
+test("the shadow check logs a session the registry ended while the ledger sees it working", () => {
+  const l = new SessionLedger();
+  const check = new ShadowCheck(l, () => {});
+  l.snapshot([busy], 10);
+  const reg = [{ id: "s1", status: "ended", kind: "interactive" }];
+  check.check(reg);
+  expect(check.check(reg)[0]).toContain("ledger=working registry=ended");
+});
+
+test("a snapshot that still lists a session ended by SessionEnd does not wake it", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "SessionEnd", {}, 10);
+  l.snapshot([idle], 20);
+  expect(l.status("s1")).toBe("ended");
+  l.hook("s1", "SessionStart", {}, 30);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("snapshots are taken only while a live session runs outside the helper", () => {
+  expect(worthLooking([])).toBe(false);
+  expect(worthLooking([{ id: "a", status: "idle", runsInHelper: true }])).toBe(false);
+  expect(worthLooking([{ id: "a", status: "ended" }])).toBe(false);
+  expect(worthLooking([{ id: "a", status: "idle" }])).toBe(true);
+});

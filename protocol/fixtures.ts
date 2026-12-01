@@ -1755,3 +1755,40 @@ write("recorded.json", recorded);
 write("queued-prompts.json", queuedPrompts);
 write("queued-stop.json", queuedStop);
 console.log(`wrote fixtures to ${dir}`);
+
+// Rows of `claude agents --json --all` as Claude Code 2.1.333 prints them (not a daemon message).
+const agentRow = (n: number, more: Record<string, unknown>) => ({
+  cwd: "/Users/me/project",
+  startedAt: 1796000000000,
+  sessionId: `00000000-0000-4000-8000-00000000000${n}`,
+  name: `chat ${n}`,
+  ...more,
+});
+write("agents-rows.json", {
+  interactiveBusy: agentRow(1, { pid: 2545, kind: "interactive", status: "busy" }),
+  interactiveIdle: agentRow(2, { pid: 2578, kind: "interactive", status: "idle" }),
+  daemonWorking: agentRow(3, {
+    pid: 60627,
+    id: "00000003",
+    kind: "background",
+    status: "busy",
+    state: "working",
+  }),
+  daemonBlocked: agentRow(4, {
+    pid: 57646,
+    id: "00000004",
+    kind: "background",
+    status: "waiting",
+    waitingFor: "permission prompt",
+    state: "blocked",
+  }),
+  daemonDone: agentRow(3, {
+    pid: 60627,
+    id: "00000003",
+    kind: "background",
+    status: "idle",
+    state: "done",
+  }),
+  daemonStopped: agentRow(5, { id: "00000005", kind: "background", state: "stopped" }),
+  daemonFailed: agentRow(6, { id: "00000006", kind: "background", state: "failed" }),
+});

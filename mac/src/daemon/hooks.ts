@@ -24,6 +24,7 @@ import { failureLine, noticeFor } from "./failureWords.ts";
 import type { Handover } from "./handover.ts";
 import { type HeldReplies, notePermissionMode } from "./held.ts";
 import { clearLeftUnsent, draftSubmitted, splitAttachmentPaths } from "./inject.ts";
+import type { SessionLedger } from "./ledger.ts";
 import { finishedMessages, MessageTracker, messagesJson, turnMessageFields } from "./messages.ts";
 import { modelFromTranscript, sessionModels } from "./model.ts";
 import { type ApprovalMode, planApprovalModes, processArgs } from "./planModes.ts";
@@ -84,6 +85,8 @@ export interface HookDeps {
   held?: HeldReplies;
   /** Stops Relay's own terminal copy of a chat resumed in the person's terminal; absent in tests that don't need it. */
   handover?: Handover;
+  /** Shadow ledger of session facts with observation times; it only feeds a disagreement log. */
+  ledger?: SessionLedger;
 }
 
 const NO_OUTPUT: HookReply = { stdout: "" };
@@ -395,6 +398,7 @@ export class HookHandler {
       name: str("session_title") ?? null,
       keepSuccessor: event === "SessionEnd",
     });
+    this.d.ledger?.hook(sessionId, event, p);
     if (event === "SessionStart") this.linkSuccessor(sessionId, str("source"), envelope.env);
     // The permission mode rides on every hook: the phone can be told beforehand that replies need approval.
     const modeChanged = notePermissionMode(sessionId, p.permission_mode);

@@ -19,6 +19,7 @@ import { HeadlessSessions, IDLE_CHECK_MS } from "./headless.ts";
 import { HeldReplies } from "./held.ts";
 import { HookHandler } from "./hooks.ts";
 import { setKnownPids } from "./inject.ts";
+import { listAgents, SessionLedger, ShadowCheck, takeSnapshot, worthLooking } from "./ledger.ts";
 import { MessageTracker } from "./messages.ts";
 import { Notifier } from "./notifier.ts";
 import { Phones } from "./phones.ts";
@@ -75,6 +76,7 @@ export async function runDaemon(): Promise<void> {
         )
       : null;
   const terminal = hostLauncher();
+  const ledger = new SessionLedger();
   const baseDeps = { db, events, registry, broker, presence, config, notifier, claudeBin, terminal };
   setCanStartSessions(Boolean(claudeBin));
   const steps = new StepTracker(events);
@@ -179,8 +181,10 @@ export async function runDaemon(): Promise<void> {
     headless,
     suggestions,
     dialogs,
+    ledger,
   };
   const hooks = new HookHandler(deps);
+  const shadow = new ShadowCheck(ledger);
   hooks.resumeOpenTurns();
   const rpc = createRpc(deps);
   headless.busy = (id) => rpc.sendingNow(id) || broker.hasOpen(id) || replies.list(id).length > 0;
@@ -256,6 +260,23 @@ export async function runDaemon(): Promise<void> {
         .catch((err) => log.warn("reconcile", { err: errMessage(err) }));
     void reconcile();
     timers.push(setInterval(reconcile, 20_000));
+    // Shadow only: the ledger's view is compared with the registry's and disagreements are logged.
+    let looking = false;
+    timers.push(
+      setInterval(() => {
+        if (looking) return;
+        if (!worthLooking(registry.list())) return;
+        looking = true;
+        void takeSnapshot(ledger, () => listAgents(claudeBin))
+          .then((ok) => {
+            if (ok) shadow.check(registry.list(true));
+          })
+          .catch((err) => log.debug("ledger", { err: errMessage(err) }))
+          .finally(() => {
+            looking = false;
+          });
+      }, 2_000),
+    );
   } else {
     log.warn("claude binary not found; session list relies on hooks only");
   }
