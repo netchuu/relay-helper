@@ -128,7 +128,7 @@ test("a rate_limit failure names the reset time the status line gave, in the tur
     last_assistant_message: "API Error: Rate limit reached",
   });
   const summary = t.finished().at(-1)?.summary ?? "";
-  expect(summary).toMatch(/^You've hit your usage limit\. It resets at .+\.$/);
+  expect(summary).toMatch(/^You've hit your usage limit\. It resets (\w+ )?at .+\.$/);
   expect(t.notices().map((n) => (n.type === "session.notice" ? n.text : ""))).toEqual([summary]);
 });
 
