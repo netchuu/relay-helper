@@ -176,3 +176,13 @@ test("old route columns become one record per session", () => {
   expect(registry.get("none")).toMatchObject({ terminal: "iTerm.app", weztermPane: "5", movedAt: 99 });
   expect(registry.get("inbox")).toMatchObject({ socketPath: "/tmp/cc-socks/9.sock", socketToken: "t9" });
 });
+
+test("a terminal route is published as limited, an owned one is not", () => {
+  const { registry } = setup();
+  registry.touch("t", { env: hookEnv({ tmux: "/tmp/tmux-1/default,1,0", tmuxPane: "%3", claudePid: 10 }) });
+  registry.touch("w", { env: hookEnv({ weztermPane: "4", claudePid: 11 }) });
+  registry.touch("p", { env: hookEnv({ pty: "/h/pty/w-1a2b3c4d.sock", ptyToken: "x", claudePid: 12 }) });
+  expect(publicSession(registry.get("t") as never).channel).toEqual({ kind: "tmux", limited: true });
+  expect(publicSession(registry.get("w") as never).channel).toEqual({ kind: "wezterm", limited: true });
+  expect(publicSession(registry.get("p") as never).channel).toEqual({ kind: "pty" });
+});

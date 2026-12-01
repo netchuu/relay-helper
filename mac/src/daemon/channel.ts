@@ -93,3 +93,8 @@ export function terminalKey(a: ChannelAddress | undefined): string | null {
   if (a.tmuxPane && a.tmuxSocket) return `tmux:${a.tmuxSocket}|${a.tmuxPane}`;
   return null;
 }
+
+/** Routes the helper reaches through a terminal's own interface, not a terminal it owns: they offer fewer actions. */
+export function isResidual(kind: ChannelKind): boolean {
+  return kind === "tmux" || kind === "wezterm" || kind === "kitty" || kind === "inbox";
+}

@@ -21,6 +21,7 @@ import {
   type ChannelKind,
   type ChannelRecord,
   EMPTY_ADDRESS,
+  isResidual,
   kindOf,
   reportsRoute,
 } from "./channel.ts";
@@ -259,7 +260,12 @@ export function publicSession(s: SessionRecord): Session {
     ...(s.status === "ended" ? {} : backgroundField(s.id)),
     ...replyRouteOf(s),
     ...(s.channel && s.channel.kind !== "none" && s.status !== "ended"
-      ? { channel: { kind: s.channel.kind } }
+      ? {
+          channel: {
+            kind: s.channel.kind,
+            ...(isResidual(s.channel.kind) ? { limited: true as const } : {}),
+          },
+        }
       : {}),
     ...commandsRunField(s),
     ...(s.status === "ended" ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
