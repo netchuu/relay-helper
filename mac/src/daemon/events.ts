@@ -3,13 +3,48 @@ import type { DB } from "./db.ts";
 
 type Listener = (event: RelayEvent) => void;
 
+/** The session an event is about, for the kinds that carry a `rev`; null for the rest (prompts, presence). */
+function sessionOf(body: EventBody): string | null {
+  switch (body.type) {
+    case "session.upsert":
+      return body.session.id;
+    case "turn.done":
+      return body.turn.sessionId;
+    case "prompt.opened":
+    case "prompt.closed":
+    case "presence.changed":
+      return null;
+    default:
+      return body.sessionId;
+  }
+}
+
 /** Durable, ordered event log; old events are pruned, so clients too far behind get a snapshot (`sync` RPC). */
 export class EventLog {
   private readonly listeners = new Set<Listener>();
 
   constructor(private readonly db: DB) {}
 
-  emit(body: EventBody): RelayEvent {
+  /** The session's current `rev`: 0 before its first event. A reply reads it before it works, so a later event outranks it. */
+  rev(sessionId: string): number {
+    const row = this.db.query("SELECT rev FROM session_revs WHERE session_id = ?").get(sessionId) as {
+      rev: number;
+    } | null;
+    return row?.rev ?? 0;
+  }
+
+  private bump(sessionId: string): number {
+    const row = this.db
+      .query(
+        "INSERT INTO session_revs (session_id, rev) VALUES (?, 1) ON CONFLICT (session_id) DO UPDATE SET rev = rev + 1 RETURNING rev",
+      )
+      .get(sessionId) as { rev: number };
+    return row.rev;
+  }
+
+  emit(input: EventBody): RelayEvent {
+    const sessionId = sessionOf(input);
+    const body = sessionId ? ({ ...input, rev: this.bump(sessionId) } as EventBody) : input;
     const ts = Date.now();
     const row = this.db
       .query("INSERT INTO events (ts, type, data_json) VALUES (?, ?, ?) RETURNING seq")

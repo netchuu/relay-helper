@@ -300,6 +300,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
   /** The turn a session is working on right now, or null. */
   const liveTurn = (sessionId: string, opts: RpcOpts) => {
+    const rev = d.events.rev(sessionId);
     const shown = opts.overRelay && !opts.pieces ? withoutOutput<TurnStep> : (a: TurnStep) => ({ ...a });
     const row = d.db
       .query(
@@ -316,6 +317,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       turnId: row.id,
       prompt: row.prompt ?? "",
       startedAt: row.started_at,
+      rev,
       ...files,
       ...(step ? { step } : {}),
       ...(messages.length ? { messages } : {}),
@@ -561,9 +563,10 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         );
       };
       if (!withLive) return page(0);
+      const rev = d.events.rev(sessionId);
       // A phone that asked for it gets the running turn in the same reply, so opening a chat is one round trip.
       const live = liveTurn(sessionId, opts);
-      return { turns: page(Buffer.byteLength(JSON.stringify(live)) + 32), live };
+      return { turns: page(Buffer.byteLength(JSON.stringify(live)) + 32), live, rev };
     },
 
     "session.send": async ({ sessionId, text: message, attachments: ids, sendId }, actor, opts) => {
@@ -645,7 +648,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       const renamed = d.registry.rename(sessionId, name);
       if (!renamed) throw new RpcFailure("not_found", "session not found");
       audit(d.db, actor, "session.rename", { sessionId, chars: name ? sessionNameLength(name) : 0 });
-      return publicSession(renamed);
+      return { ...publicSession(renamed), rev: d.events.rev(sessionId) };
     },
 
     "session.interrupt": async ({ sessionId }, actor) => {
@@ -774,7 +777,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       const updated = d.registry.pin(sessionId, pinned);
       if (!updated) throw new RpcFailure("not_found", "session not found");
       audit(d.db, actor, "session.pin", { sessionId, pinned });
-      return publicSession(updated);
+      return { ...publicSession(updated), rev: d.events.rev(sessionId) };
     },
 
     "prompt.answer": async ({ promptId, answer }, actor) => {

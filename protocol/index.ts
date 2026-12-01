@@ -393,6 +393,8 @@ export const Session = z.object({
   lastSummary: z.string().nullable(),
   /** Only when renamed from a phone (`session.rename`): what `name` would be without it; `name` then holds the phone's name. */
   originalName: z.string().nullable().optional(),
+  /** The session's `rev` when a `session.rename` or `session.pin` reply was made; absent elsewhere. */
+  rev: Rev.optional(),
   /** When the session was pinned (`session.pin`), in ms since epoch; present only when pinned, newest pin first. */
   pinnedAt: z.number().nullable().optional(),
   /** What Claude is doing right now (live form), while the session works; absent otherwise. */

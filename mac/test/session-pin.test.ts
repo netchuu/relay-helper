@@ -154,11 +154,12 @@ describe("session-pin: state", () => {
     const before = publicSession(row());
     await Bun.sleep(5);
     const pinned = result(await pin("s1", true));
-    const { pinnedAt, ...rest } = pinned;
+    const { pinnedAt, rev: _rev, ...rest } = pinned;
     expect(typeof pinnedAt).toBe("number");
     expect(rest).toEqual(before);
     await Bun.sleep(5);
-    expect(result(await pin("s1", false))).toEqual(before);
+    const { rev: _unpinnedRev, ...unpinned } = result(await pin("s1", false));
+    expect(unpinned).toEqual(before);
   });
 
   test("exactly one session.upsert per successful call, matching the reply, even when nothing changed", async () => {
@@ -167,7 +168,9 @@ describe("session-pin: state", () => {
     for (const p of [true, true, false, false]) {
       replies.push(result(await pin("s1", p)));
       expect(upserts).toHaveLength(replies.length);
-      expect(upserts.at(-1)).toEqual(replies.at(-1) as Session);
+      const { rev, ...reply } = replies.at(-1) as Session;
+      expect(typeof rev).toBe("number");
+      expect(upserts.at(-1)).toEqual(reply as Session);
     }
   });
 

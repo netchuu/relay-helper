@@ -632,7 +632,7 @@ export class HookHandler {
       case "PreToolUse": {
         this.openSkippedPhoto(sessionId, session);
         const call = toolCall(p, session.cwd);
-        this.steps.toolStarted(sessionId, call);
+        if (!this.endedTurnHook(sessionId, p)) this.steps.toolStarted(sessionId, call);
         this.d.suggestions?.duringTurn(sessionId);
         this.messages.poll(sessionId);
         // A denied tool has no end hook, so the next tool starting is the first sign Claude went on.
@@ -656,7 +656,8 @@ export class HookHandler {
           toolResponse: p.tool_response,
         });
         const ended = toolCall(p, session.cwd);
-        this.steps.toolEnded(sessionId, ended, event !== "PostToolUse");
+        if (!this.endedTurnHook(sessionId, p))
+          this.steps.toolEnded(sessionId, ended, event !== "PostToolUse");
         this.d.suggestions?.duringTurn(sessionId);
         // A background agent's finished tool call is its activity too, until its next one (background-work).
         if (ended.agentId)
@@ -1319,6 +1320,13 @@ export class HookHandler {
         "SELECT id, prompt, started_at FROM turns WHERE session_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
       )
       .get(sessionId) as OpenTurn | null;
+  }
+
+  /** A tool hook that arrives late, after the turn its prompt_id names has ended: it isn't a step of the turn running now. */
+  private endedTurnHook(sessionId: string, p: Record<string, unknown>): boolean {
+    const promptId = typeof p.prompt_id === "string" ? p.prompt_id : null;
+    const known = promptId ? this.turnByPromptId(sessionId, promptId) : null;
+    return known !== null && known.ended_at !== null;
   }
 
   private turnByPromptId(

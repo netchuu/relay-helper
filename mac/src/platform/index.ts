@@ -17,7 +17,7 @@ export async function hostInfo(): Promise<HostInfo> {
     .then((name) => ({ os: platform.name === "linux" ? "linux" : "macos", name: name.slice(0, 80) }));
   const host = await cachedHost;
   const stops = platform.name === "linux" ? {} : { canStopBackground: true, canStopBackgroundAgents: true };
-  const capabilities = ["resume"];
+  const capabilities = ["promptIdTurns", "rev", "resume"];
   return canStartSessions
     ? { ...host, ...stops, capabilities, canStartSessions: true, canStartEmpty: true, canResumeChats: true }
     : { ...host, ...stops, capabilities };
