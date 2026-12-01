@@ -40,8 +40,16 @@ const WORKING_HOOKS = new Set([
   "PreCompact",
 ]);
 const WAITING_NOTIFICATIONS = new Set(["permission_prompt", "elicitation_dialog"]);
-const ENDED_STATES = new Set(["done", "stopped", "failed"]);
 const MISSING_SNAPSHOTS = 2;
+
+/**
+ * Whether a row is a session that is gone. A background session whose task finished (`done`) keeps its process and
+ * answers a new prompt, so only `stopped`, `failed`, or a row without a process means it ended.
+ */
+export function agentRowEnded(row: Pick<AgentRow, "state" | "pid">): boolean {
+  if (row.state === "stopped" || row.state === "failed") return true;
+  return row.state === "done" && !row.pid;
+}
 
 /**
  * What is true about each session, from hooks and from `claude agents --json --all` snapshots. Every fact carries
@@ -111,7 +119,7 @@ export class SessionLedger {
       if (row.state) e.state = row.state;
       else delete e.state;
       let status: SessionStatus;
-      if (row.state && ENDED_STATES.has(row.state)) status = "ended";
+      if (agentRowEnded(row)) status = "ended";
       else if (row.status === "waiting") status = "waiting";
       else if (row.status === "busy") status = e.turnOpen === false ? "idle" : "working";
       else status = "idle";
@@ -125,7 +133,6 @@ export class SessionLedger {
     }
     for (const [id, e] of this.sessions) {
       if (listed.has(id) || e.status === "ended" || startedAt <= e.observedAt) continue;
-      if (e.kind === "background" && e.state && ENDED_STATES.has(e.state)) continue;
       e.pid = null;
       if (++e.missing >= MISSING_SNAPSHOTS) {
         e.status = "ended";

@@ -105,16 +105,35 @@ test("a waiting daemon row keeps what it waits for", () => {
   expect(l.status("s1")).toBe("working");
 });
 
-test("done, stopped and failed daemon rows end the session, and a later hook wakes it", () => {
-  for (const key of ["daemonDone", "daemonStopped", "daemonFailed"]) {
+test("stopped, failed and exited daemon rows end the session, and a later hook wakes it", () => {
+  const exitedDone = { ...(rows.daemonDone as AgentRow), pid: undefined, status: undefined };
+  for (const row of [rows.daemonStopped, rows.daemonFailed, exitedDone] as AgentRow[]) {
     const l = new SessionLedger();
-    l.snapshot([id(rows[key] as AgentRow)], 10);
+    l.snapshot([id(row)], 10);
     expect(l.status("s1")).toBe("ended");
-    l.snapshot([id(rows[key] as AgentRow)], 20);
+    l.snapshot([id(row)], 20);
     expect(l.status("s1")).toBe("ended");
     l.hook("s1", "UserPromptSubmit", {}, 30);
     expect(l.status("s1")).toBe("working");
   }
+});
+
+test("a daemon session whose task is done but whose process lives is idle, not ended", () => {
+  const l = new SessionLedger();
+  l.snapshot([id(rows.daemonDone as AgentRow)], 10);
+  expect(l.status("s1")).toBe("idle");
+  expect(l.get("s1")?.pid).toBe(60627);
+  l.snapshot([id(rows.daemonDone as AgentRow)], 20);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a done daemon session that vanishes from the list ends after two snapshots", () => {
+  const l = new SessionLedger();
+  l.snapshot([id(rows.daemonDone as AgentRow)], 10);
+  l.snapshot([], 20);
+  expect(l.status("s1")).toBe("idle");
+  l.snapshot([], 30);
+  expect(l.status("s1")).toBe("ended");
 });
 
 test("SessionEnd ends it, and no snapshot revives it", () => {

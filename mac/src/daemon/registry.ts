@@ -19,7 +19,8 @@ import type { DB } from "./db.ts";
 import { atMacOfSession } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import { heldField, permissionModeField } from "./held.ts";
-import { terminalRoutesOf } from "./inject.ts";
+import { inboxUsable, terminalRoutesOf } from "./inject.ts";
+import { agentRowEnded } from "./ledger.ts";
 import { sessionModels } from "./model.ts";
 import { paneTargetOf } from "./paneTerminals.ts";
 import { pendingPicks } from "./pendingPick.ts";
@@ -277,13 +278,13 @@ export function replyRouteOf(s: SessionRecord): {
   if (s.status === "ended") return {};
   // A message to the helper's own process is an ordinary user message.
   if (s.runsInHelper || s.idleStopped) return { replyRoute: "typed" };
-  if (!typingPreferred) return s.socketPath ? { replyRoute: "labelled" } : {};
+  if (!typingPreferred) return inboxUsable(s) ? { replyRoute: "labelled" } : {};
   if (terminalRoutesOf(s, { promised: true }).length > 0) return { replyRoute: "typed" };
-  if (process.platform !== "darwin") return s.socketPath ? { replyRoute: "labelled" } : {};
+  if (process.platform !== "darwin") return inboxUsable(s) ? { replyRoute: "labelled" } : {};
   // The Claude desktop app and the editor extension: typed with Accessibility, which the phone can point to.
   const appSession = isAppSession(s);
   if (appSession && axAllowed()) return { replyRoute: "typed" };
-  if (!s.socketPath) return {};
+  if (!inboxUsable(s)) return {};
   return appSession ? { replyRoute: "labelled", replyFix: "accessibility" } : { replyRoute: "labelled" };
 }
 
@@ -296,10 +297,10 @@ export function commandRouteOf(
   if (s.runsInHelper) return "helper";
   // No process to type into: the next message continues it.
   if (s.idleStopped) return null;
-  if (!typingPreferred) return s.socketPath ? "inbox" : null;
+  if (!typingPreferred) return inboxUsable(s) ? "inbox" : null;
   if (terminalRoutesOf(s, { promised: true }).length > 0) return "terminal";
   if (process.platform === "darwin" && app.isApp(s) && app.allowed()) return "app";
-  return s.socketPath ? "inbox" : null;
+  return inboxUsable(s) ? "inbox" : null;
 }
 
 function commandsRunField(s: SessionRecord): { commandsRun?: boolean } {
@@ -758,7 +759,10 @@ export class Registry {
     }
   }
 
-  /** Reconciles with `claude agents --json`, which lists every live session, including ones from before Relay's hooks. */
+  /**
+   * Reconciles with `claude agents --json --all`, which lists every live session, including ones from before Relay's
+   * hooks and background sessions whose task is done but whose process still answers.
+   */
   async reconcile(claudeBin: string): Promise<void> {
     const askedAt = ++this.tick;
     let live: {
@@ -772,9 +776,10 @@ export class Registry {
       startedAt?: number;
     }[];
     try {
-      live = JSON.parse(await run([claudeBin, "agents", "--json"], 15_000));
+      const rows = JSON.parse(await run([claudeBin, "agents", "--json", "--all"], 15_000)) as typeof live;
+      live = rows.filter((r) => !agentRowEnded(r));
     } catch (err) {
-      log.warn("reconcile: claude agents --json failed", { err: errMessage(err) });
+      log.warn("reconcile: claude agents --json --all failed", { err: errMessage(err) });
       this.sweep();
       return;
     }

@@ -9,7 +9,7 @@ import { type Proc, snapshotProcs } from "../platform/foreground.ts";
 import { answerHostRequest } from "../shell/ptyHost.ts";
 import { RequestReader } from "../shell/ptyShell.ts";
 import { OwnedChannel } from "../shell/sessionChannel.ts";
-import { listAgents } from "./ledger.ts";
+import { agentRowEnded, listAgents } from "./ledger.ts";
 import { attachTarget, type PtyBindings, resolveAttach } from "./ptyBindings.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 
@@ -18,7 +18,6 @@ const IDLE_MS = 60_000;
 const FOLLOW_MS = 1_000;
 const DRAW_QUIET_MS = 150;
 const DRAW_MAX_MS = 3_000;
-const ENDED_STATES = new Set(["done", "stopped", "failed"]);
 const CLAUDE_COMMAND = /^(\S*\/)?claude(\s|$)/;
 const PS_TTY = /^(ttys\d+|pts\/\d+|tty\d+)$/;
 
@@ -213,8 +212,7 @@ export class HiddenAttach {
       (r) => typeof r?.sessionId === "string",
     );
     const row = rows.find((r) => r.sessionId === sessionId);
-    if (!row || row.kind !== "background" || !row.pid || (row.state && ENDED_STATES.has(row.state)))
-      return null;
+    if (!row || row.kind !== "background" || !row.pid || agentRowEnded(row)) return null;
 
     const size = await this.viewerSize(sessionId, rows, 0);
     const start = size ?? DEFAULT_SIZE;
@@ -233,7 +231,9 @@ export class HiddenAttach {
     delete env.RELAY_INTERNAL;
     delete env.RELAY_PTY;
     delete env.RELAY_PTY_TOKEN;
-    const proc = Bun.spawn([claude, "attach", sessionId], {
+    // `claude attach` knows a daemon session by its short id; the session's full id is "No session matching".
+    const target = row.id ?? sessionId;
+    const proc = Bun.spawn([claude, "attach", target], {
       cwd: row.cwd || undefined,
       env,
       terminal: {

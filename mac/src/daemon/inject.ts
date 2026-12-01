@@ -284,6 +284,14 @@ export const defaultTypeOps: TypeOps = {
 };
 
 /**
+ * Whether a message may go through the inbox socket. Claude Code's daemon holds a message from the socket as one from
+ * an unidentified session and never gives it to the model, so a background session is reached only by typing.
+ */
+export function inboxUsable(s: Pick<SessionRecord, "kind" | "socketPath">): boolean {
+  return !!s.socketPath && s.kind !== "background";
+}
+
+/**
  * Delivers free text from the phone into a session: its own terminal (at once, whatever is in the prompt), then the
  * desktop app, then the inbox socket. The text is cleaned first; Relay presses Enter itself.
  */
@@ -348,9 +356,13 @@ export async function deliver(
       }
     }
   }
-  if (!session.socketPath) {
+  if (!session.socketPath || !inboxUsable(session)) {
     if (hidden) throw new DeliveryError("Unlock your Mac to send to the Claude app");
     if (opts.preferTyping && noPanel) throw new OpenEditorPanel();
+    if (session.kind === "background")
+      throw new DeliveryError(
+        "Relay can't type into this background session right now, and Claude Code doesn't deliver messages sent any other way",
+      );
     throw new DeliveryError("this session has no inbox socket Relay can reach");
   }
   await postToInbox(session.socketPath, session.socketToken, `${PHONE_PREFIX}\n${text}`);

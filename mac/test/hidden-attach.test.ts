@@ -9,6 +9,7 @@ import { HiddenAttach, sizeToMatch } from "../src/daemon/hiddenAttach.ts";
 import {
   answerScreenDialog,
   type DeliverOptions,
+  DeliveryError,
   defaultKeyOps,
   defaultTypeOps,
   deliver,
@@ -52,6 +53,7 @@ function setup(rows: object[], opts: Partial<ConstructorParameters<typeof Hidden
 case "$1" in
   agents) cat "$FAKE_ROWS" ;;
   attach)
+    [ "$2" = "7c5dcf5d" ] || { echo "No session matching '$2'"; exit 1; }
     echo "attach $2 pid $$" >> "$FAKE_LOG"
     (last=; while true; do now=$(stty size < /dev/tty) || exit; [ "$now" != "$last" ] && echo "$now" >> "$FAKE_LOG"; last=$now; sleep 0.05; done) &
     if [ -n "$FAKE_DIALOG" ]; then printf '%s\n' "$FAKE_DIALOG"; else
@@ -108,7 +110,7 @@ describe("a hidden attach for a daemon session with no viewer", () => {
     expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
     await until(() => read().includes("key o"));
     const log = read();
-    expect(log).toContain(`attach ${UUID}`);
+    expect(log).toContain("attach 7c5dcf5d");
     expect(log).toContain("key h");
     expect(session().ptySocket).not.toBeNull();
   });
@@ -149,6 +151,29 @@ describe("a hidden attach for a daemon session with no viewer", () => {
     expect(await hidden.open(UUID)).toBeNull();
     expect(read()).not.toContain("attach");
     expect(hidden.has(UUID)).toBe(false);
+  });
+
+  test("a session whose task is done keeps its process and is typed into", async () => {
+    const done = { ...ROW, status: "idle", state: "done" };
+    const { session, read, registry, bin } = setup([done]);
+    await registry.reconcile(bin);
+    expect(session().status).toBe("idle");
+    expect(publicSession(session()).replyRoute).toBe("typed");
+    expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
+    await until(() => read().includes("key o"));
+    expect(read()).toContain("attach 7c5dcf5d");
+  });
+
+  test("a stopped session is ended by the check, and a background session never gets the inbox", async () => {
+    const { session, registry, bin } = setup([{ ...ROW, pid: undefined, state: "stopped" }]);
+    await registry.reconcile(bin);
+    expect(session().status).toBe("ended");
+    const live = setup([]);
+    live.registry.setStatus(UUID, "idle");
+    setHiddenAttach(null);
+    const s = { ...live.session(), socketPath: "/tmp/relay-no-such.sock" };
+    expect(publicSession(s).replyRoute).toBeUndefined();
+    await expect(deliver(s, "hello", opts, typeOps)).rejects.toBeInstanceOf(DeliveryError);
   });
 
   test("a session without a row is not attached", async () => {
