@@ -6,6 +6,7 @@ import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { relayHome } from "../home.ts";
 import { answerHostRequest, hostIdOf } from "./ptyHost.ts";
+import { offerPty } from "./ptyOffer.ts";
 import { RequestReader } from "./ptyShell.ts";
 import { pathWithoutRelay } from "./realClaude.ts";
 import { OwnedChannel } from "./sessionChannel.ts";
@@ -252,6 +253,8 @@ async function runInPty(cmd: string[]): Promise<number> {
     });
   });
 
+  const offer = offerPty({ socket: socketPath, token, pid: proc.pid, argv: cmd });
+
   const onCrash = () => {
     restore();
     proc.kill("SIGHUP");
@@ -268,6 +271,7 @@ async function runInPty(cmd: string[]): Promise<number> {
   });
 
   await proc.exited;
+  await offer.withdraw();
   server.close();
   rmSync(socketPath, { force: true });
   term.close();

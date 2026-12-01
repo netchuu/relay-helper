@@ -20,6 +20,7 @@ import type { DB } from "./db.ts";
 import type { EventLog } from "./events.ts";
 import type { HookEnvelope, HookHandler } from "./hooks.ts";
 import type { Phones } from "./phones.ts";
+import type { PtyBindings } from "./ptyBindings.ts";
 import type { RpcOutcome } from "./rpc.ts";
 import { wellFormedJSON } from "./text.ts";
 
@@ -36,6 +37,7 @@ export function startLocalServer(opts: {
   events: EventLog;
   db: DB;
   publicUrl: () => string | null;
+  ptys?: PtyBindings;
 }): Server<undefined> {
   const options = {
     unix: opts.socketPath,
@@ -48,6 +50,24 @@ export function startLocalServer(opts: {
         if (req.method === "POST" && url.pathname === "/hook") {
           const envelope = (await req.json()) as HookEnvelope;
           return json(await opts.hooks.handle(envelope, req.signal));
+        }
+        if (req.method === "POST" && url.pathname === "/pty/register") {
+          const b = (await req.json()) as {
+            socket?: unknown;
+            token?: unknown;
+            pid?: unknown;
+            argv?: unknown;
+          };
+          if (typeof b.socket !== "string" || typeof b.token !== "string" || !Number.isInteger(b.pid))
+            return json({ error: "bad request" }, 400);
+          const argv = Array.isArray(b.argv) ? b.argv.filter((a): a is string => typeof a === "string") : [];
+          opts.ptys?.register({ socket: b.socket, token: b.token, pid: b.pid as number, argv });
+          return json({ ok: true });
+        }
+        if (req.method === "POST" && url.pathname === "/pty/unregister") {
+          const { socket } = (await req.json()) as { socket?: unknown };
+          if (typeof socket === "string") opts.ptys?.unregister(socket);
+          return json({ ok: true });
         }
         if (req.method === "POST" && url.pathname === "/statusline") {
           opts.hooks.statusLine((await req.json()) as Record<string, unknown>);

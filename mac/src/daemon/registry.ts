@@ -723,6 +723,28 @@ export class Registry {
     if (s) this.events.emit({ type: "session.upsert", session: publicSession(s) });
   }
 
+  /** Points a session at a terminal Relay owns; false when nothing changed or the session isn't known. */
+  setPty(id: string, socket: string, token: string): boolean {
+    const r = this.db
+      .query(
+        "UPDATE sessions SET pty_socket = ?, pty_token = ? WHERE id = ? AND (pty_socket IS NOT ? OR pty_token IS NOT ?)",
+      )
+      .run(socket, token, id, socket, token);
+    return r.changes > 0;
+  }
+
+  /** Forgets a terminal that is gone; returns the sessions that used it. */
+  clearPty(socket: string): string[] {
+    const ids = this.db
+      .query("SELECT id FROM sessions WHERE pty_socket = ?")
+      .all(socket)
+      .map((r) => (r as { id: string }).id);
+    if (ids.length === 0) return [];
+    this.db.query("UPDATE sessions SET pty_socket = NULL, pty_token = NULL WHERE pty_socket = ?").run(socket);
+    for (const id of ids) this.publish(id);
+    return ids;
+  }
+
   private async refreshGit(id: string, cwd: string): Promise<void> {
     try {
       const top = await run(["git", "-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"]);

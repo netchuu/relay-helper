@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -328,5 +328,43 @@ describe("without Relay", () => {
     });
     expect(await proc.exited).toBe(127);
     expect(await new Response(proc.stderr).text()).toContain("isn't installed");
+  });
+});
+
+describe("telling the helper", () => {
+  /** A stand-in for the helper's local socket that keeps what the wrap sends it. */
+  function fakeHelper(home: string) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const calls: { path: string; body: Record<string, unknown> }[] = [];
+    const server = Bun.serve({
+      unix: join(home, "hook.sock"),
+      async fetch(req: Request) {
+        calls.push({ path: new URL(req.url).pathname, body: (await req.json()) as Record<string, unknown> });
+        return Response.json({ ok: true });
+      },
+    } as unknown as Parameters<typeof Bun.serve>[0]);
+    return { calls, stop: () => server.stop(true) };
+  }
+
+  test("a viewer's terminal is offered with its socket, token, process and command, and withdrawn at the end", async () => {
+    const t = setup();
+    const helper = fakeHelper(t.home);
+    try {
+      const w = t.start(["attach", "sess-1"]);
+      expect(await t.waitFor(() => t.route() !== null && helper.calls.length > 0)).toBe(true);
+      const route = t.route() as { socket: string; token: string };
+      const offer = helper.calls[0];
+      expect(offer?.path).toBe("/pty/register");
+      expect(offer?.body.socket).toBe(route.socket);
+      expect(offer?.body.token).toBe(route.token);
+      expect(offer?.body.argv).toEqual([t.bin, "attach", "sess-1"]);
+      const stubPid = Number(/PID (\d+)/.exec(t.log())?.[1]);
+      expect(offer?.body.pid).toBe(stubPid);
+      w.type("/exit\r");
+      await w.proc.exited;
+      expect(helper.calls.at(-1)).toEqual({ path: "/pty/unregister", body: { socket: route.socket } });
+    } finally {
+      helper.stop();
+    }
   });
 });

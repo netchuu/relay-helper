@@ -30,6 +30,7 @@ import { modelFromTranscript, sessionModels } from "./model.ts";
 import { type ApprovalMode, planApprovalModes, processArgs } from "./planModes.ts";
 import type { PresenceMonitor } from "./presence.ts";
 import { notePromptSubmitted } from "./promptLine.ts";
+import type { PtyBindings } from "./ptyBindings.ts";
 import { redact } from "./redact.ts";
 import { type EndReason, endReasonOf, type HookEnv, type Registry } from "./registry.ts";
 import { compact, turnFromTranscript, withoutIdeContext } from "./render.ts";
@@ -90,6 +91,8 @@ export interface HookDeps {
   turnShadow?: TurnShadow;
   /** Shadow ledger of session facts with observation times; it only feeds a disagreement log. */
   ledger?: SessionLedger;
+  /** `relay wrap` terminals joined to sessions; absent in tests that don't need it. */
+  ptys?: PtyBindings;
 }
 
 const NO_OUTPUT: HookReply = { stdout: "" };
@@ -397,7 +400,7 @@ export class HookHandler {
     const { session, created } = this.d.registry.touch(sessionId, {
       cwd: str("cwd"),
       transcript: str("transcript_path"),
-      env: envelope.env,
+      env: this.d.ptys ? this.d.ptys.fill(sessionId, envelope.env) : envelope.env,
       name: str("session_title") ?? null,
       keepSuccessor: event === "SessionEnd",
     });

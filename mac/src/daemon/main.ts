@@ -25,6 +25,7 @@ import { Notifier } from "./notifier.ts";
 import { Phones } from "./phones.ts";
 import { PresenceMonitor } from "./presence.ts";
 import { promptStatusSync } from "./promptStatus.ts";
+import { PtyBindings } from "./ptyBindings.ts";
 import { PushOutcomes } from "./pushOutcomes.ts";
 import { Registry, setTypingPreferred } from "./registry.ts";
 import { RelayLink } from "./relayLink.ts";
@@ -78,6 +79,7 @@ export async function runDaemon(): Promise<void> {
       : null;
   const terminal = hostLauncher();
   const ledger = new SessionLedger();
+  const ptys = new PtyBindings(registry, undefined, claudeBin ? () => listAgents(claudeBin) : undefined);
   const baseDeps = { db, events, registry, broker, presence, config, notifier, claudeBin, terminal };
   setCanStartSessions(Boolean(claudeBin));
   const steps = new StepTracker(events);
@@ -184,6 +186,7 @@ export async function runDaemon(): Promise<void> {
     dialogs,
     turnShadow: process.env.RELAY_TURN_SHADOW === "0" ? undefined : new TurnShadow(db),
     ledger,
+    ptys,
   };
   registry.onEnded = (id) => deps.turnShadow?.forget(id);
   const hooks = new HookHandler(deps);
@@ -211,6 +214,7 @@ export async function runDaemon(): Promise<void> {
     events,
     db,
     publicUrl: () => config.publicUrl,
+    ptys,
   });
   const app = startAppServer({ port: config.port, rpc, events, db, phones });
   presence.start();
