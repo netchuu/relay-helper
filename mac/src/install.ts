@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { assertWritable, writeFileAtomic } from "./atomicWrite.ts";
 import { CHILD_PATH, paths } from "./config.ts";
 import type { ServiceContext } from "./platform/index.ts";
@@ -12,6 +12,63 @@ export const RELAY_BIN = join(BIN_DIR, "relay");
 /** The program `claude` runs in new terminals: Relay's wrapper, found first in PATH. */
 export const WRAP_BIN = join(BIN_DIR, "claude");
 export const DEFAULT_SETTINGS = join(homedir(), ".claude", "settings.json");
+
+/** A build run from source or from a checkout's mac/bin, as opposed to the binary a release installed. */
+export function isScratchBuild(execPath = process.execPath): boolean {
+  if (basename(execPath) === "bun") return true;
+  return existsSync(resolve(dirname(realpathSync(execPath)), "../src/hook/client.ts"));
+}
+
+/**
+ * Why `install` or `uninstall` must not run: a build that isn't the installed one would rewrite the person's
+ * shell files, editor settings or login item. Null when it is safe, or `--allow-real-home` says so.
+ */
+export function scratchBuildRefusal(opts: {
+  command: "install" | "uninstall";
+  scratch: boolean;
+  home: string;
+  realHome: string;
+  touchesService: boolean;
+  allowed: boolean;
+}): string | null {
+  if (!opts.scratch || opts.allowed) return null;
+  const onRealHome = opts.realHome === "" || resolve(opts.home) === resolve(opts.realHome);
+  if (!onRealHome && !opts.touchesService) return null;
+  const what = onRealHome
+    ? "your shell startup files, editor settings and Claude Code settings"
+    : "the login item of this Mac";
+  return `relay ${opts.command}: this is a build run from a checkout, not the installed relay, and it would change ${what}.
+  To try it without that: HOME=$(mktemp -d) RELAY_HOME=$HOME/.relay relay ${opts.command} --no-service
+  To really ${opts.command} this build: add --allow-real-home`;
+}
+
+/** The home folder the system lists for this user, whatever HOME says (Bun's os.userInfo follows HOME). Empty when unknown. */
+export function realHomeDir(): string {
+  const run = (cmd: string[]) => {
+    try {
+      return Bun.spawnSync(cmd, { env: { ...process.env, HOME: "/" } })
+        .stdout.toString()
+        .trim();
+    } catch {
+      return "";
+    }
+  };
+  if (process.platform === "darwin") {
+    const name = run(["/usr/bin/id", "-un"]);
+    const line = run(["/usr/bin/dscl", ".", "-read", `/Users/${name}`, "NFSHomeDirectory"]);
+    return name ? line.replace(/^NFSHomeDirectory:\s*/, "") : "";
+  }
+  try {
+    const uid = String(process.getuid?.());
+    const row = readFileSync("/etc/passwd", "utf8")
+      .split("\n")
+      .map((l) => l.split(":"))
+      .find((f) => f[2] === uid);
+    return row?.[5] ?? "";
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Which Claude Code settings file install writes. `--settings` wins; an install the helper runs itself

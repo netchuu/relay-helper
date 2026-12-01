@@ -72,7 +72,7 @@ async function runPair(daemonStarts: "at once" | "after install gave up" | "neve
     });
   };
 
-  const child = Bun.spawn(["bun", join(root, "mac/src/cli.ts"), "pair"], {
+  const child = Bun.spawn(["bun", join(root, "mac/src/cli.ts"), "pair", "--allow-real-home"], {
     cwd: root,
     env: { PATH: process.env.PATH ?? "", HOME: home, RELAY_HOME: relayHome },
     stdout: "pipe",

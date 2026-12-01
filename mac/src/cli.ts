@@ -31,16 +31,19 @@ import {
   DEFAULT_SETTINGS,
   HOOK_BIN,
   hasRelayEntries,
+  isScratchBuild,
   mergeHooks,
   mergeStatusLine,
   purgeData,
   RELAY_BIN,
   readSavedStatusLine,
   readSettings,
+  realHomeDir,
   relayHooks as relayHooksFor,
   removeHooks,
   removeStatusLine,
   savedSettingsPath,
+  scratchBuildRefusal,
   serviceContext,
   statusLineKey,
   WRAP_BIN,
@@ -81,12 +84,12 @@ const DEFAULT_RELAY_URL = "wss://relay.relay-cloud.workers.dev";
 const USAGE = `relay — iPhone remote for your Claude Code sessions
 
 Usage:
-  relay install [--settings <path>] [--no-service] [--dry-run]
-  relay uninstall [--settings <path>] [--no-service] [--purge]
+  relay install [--settings <path>] [--no-service] [--dry-run] [--allow-real-home]
+  relay uninstall [--settings <path>] [--no-service] [--purge] [--allow-real-home]
                                      --purge also deletes ~/.relay, so paired phones stop working
   relay restart                      restart the background helper
   relay doctor                       check hooks, daemon, presence, push
-  relay pair                         show a QR code to pair the iPhone app
+  relay pair [--allow-real-home]     show a QR code to pair the iPhone app
   relay devices [revoke <id|name>]   list or revoke paired phones
   relay sessions [--all]             list sessions Relay knows about
   relay attach [chat]                open a chat started from the phone here (Ctrl-] leaves it running)
@@ -162,14 +165,35 @@ const ago = (ts: number) => {
 
 // ---------------------------------------------------------------------------------------------------
 
+function refuseScratchBuild(command: "install" | "uninstall", noService: boolean, allowed: boolean): void {
+  const message = scratchBuildRefusal({
+    command,
+    scratch: isScratchBuild(),
+    home: homedir(),
+    realHome: realHomeDir(),
+    touchesService: !noService,
+    allowed,
+  });
+  if (message) throw new Error(message);
+}
+
 async function install(args: string[]): Promise<void> {
   const parsed = parseArgs(args, {
-    flags: ["--no-service", "--no-launchd", "--dry-run", "--from-update", "--from-pair", "--no-zed"],
+    flags: [
+      "--no-service",
+      "--no-launchd",
+      "--dry-run",
+      "--from-update",
+      "--from-pair",
+      "--no-zed",
+      "--allow-real-home",
+    ],
     options: ["--settings"],
   });
   // --no-launchd is the old name, kept so existing scripts keep working.
   const noService = parsed.flags.has("--no-service") || parsed.flags.has("--no-launchd");
   const dryRun = parsed.flags.has("--dry-run");
+  if (!dryRun) refuseScratchBuild("install", noService, parsed.flags.has("--allow-real-home"));
   // Run by the daemon after a `brew upgrade` (daemon/selfUpdate.ts) or by `relay pair`: keep the person's
   // earlier choices (Zed, settings file).
   const fromUpdate = parsed.flags.has("--from-update");
@@ -302,7 +326,7 @@ async function install(args: string[]): Promise<void> {
 
 async function uninstall(args: string[]): Promise<void> {
   const parsed = parseArgs(args, {
-    flags: ["--no-service", "--no-launchd", "--purge"],
+    flags: ["--no-service", "--no-launchd", "--purge", "--allow-real-home"],
     options: ["--settings"],
   });
   // Without --settings: the file install wrote (saved in config) and the default one, where older installs wrote.
@@ -316,6 +340,7 @@ async function uninstall(args: string[]): Promise<void> {
   ];
   const noService = parsed.flags.has("--no-service") || parsed.flags.has("--no-launchd");
   const purge = parsed.flags.has("--purge");
+  refuseScratchBuild("uninstall", noService, parsed.flags.has("--allow-real-home"));
   // A daemon left running would keep using the data and write it again.
   if (purge && noService) throw new Error("--purge stops the helper too, so it can't go with --no-service");
   // A file that can't be written must not stop the other steps: say what to remove by hand, fail at the end.
@@ -602,7 +627,7 @@ function daemonTmuxSockets(): string[] {
   }
 }
 
-async function pair(): Promise<void> {
+async function pair(allowRealHome: boolean): Promise<void> {
   // Claude desktop app users without the permission: macOS asks now (the person is right here).
   if (process.platform === "darwin" && desktopInstalled() && (await daemonAlive())) {
     await fetch("http://relay/admin/permissions/ask", { method: "POST", unix: paths.hookSock }).catch(
@@ -613,7 +638,7 @@ async function pair(): Promise<void> {
   const settingsPath = savedSettingsPath(loadConfig().settingsPath) ?? DEFAULT_SETTINGS;
   if (countHooks(readSettings(settingsPath)) === 0 || !(await daemonAlive())) {
     console.log("Setting up Relay first.\n");
-    await install(["--from-pair"]);
+    await install(allowRealHome ? ["--from-pair", "--allow-real-home"] : ["--from-pair"]);
     for (let i = 0; i < 20 && !(await daemonAlive()); i++) await Bun.sleep(250);
     // install() gave up after its own wait and set the exit code; a helper that answered during ours is fine.
     if (process.exitCode && (await daemonAlive())) {
@@ -847,7 +872,8 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   // These two take no arguments: a typo stops here, before anything is set up or restarted.
-  if (cmd === "pair" || cmd === "restart") parseArgs(args, {});
+  if (cmd === "restart") parseArgs(args, {});
+  const pairArgs = cmd === "pair" ? parseArgs(args, { flags: ["--allow-real-home"] }) : undefined;
   switch (cmd) {
     case "daemon":
       return runDaemon();
@@ -875,7 +901,7 @@ async function main(argv: string[]): Promise<void> {
     case "doctor":
       return doctor();
     case "pair":
-      return pair();
+      return pair(pairArgs?.flags.has("--allow-real-home") ?? false);
     case "devices":
       return devices(args);
     case "sessions":
