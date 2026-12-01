@@ -9,15 +9,16 @@ import { type Proc, snapshotProcs } from "../platform/foreground.ts";
 import { answerHostRequest } from "../shell/ptyHost.ts";
 import { RequestReader } from "../shell/ptyShell.ts";
 import { OwnedChannel } from "../shell/sessionChannel.ts";
+import { detectDialog } from "./dialogs.ts";
 import { agentRowEnded, listAgents } from "./ledger.ts";
+import { promptTextRead } from "./promptLine.ts";
 import { attachTarget, type PtyBindings, resolveAttach } from "./ptyBindings.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 
 const DEFAULT_SIZE = { cols: 120, rows: 40 };
 const IDLE_MS = 60_000;
 const FOLLOW_MS = 1_000;
-const DRAW_QUIET_MS = 150;
-const DRAW_MAX_MS = 3_000;
+const READY_MAX_MS = 10_000;
 const CLAUDE_COMMAND = /^(\S*\/)?claude(\s|$)/;
 const PS_TTY = /^(ttys\d+|pts\/\d+|tty\d+)$/;
 
@@ -229,7 +230,6 @@ export class HiddenAttach {
     const socket = join(dir, `a-${randomBytes(4).toString("hex")}.sock`);
     const token = randomBytes(16).toString("hex");
     const channel = new OwnedChannel({ kind: "agent", token, ...start });
-    let lastOutput = 0;
     const env: Record<string, string | undefined> = {
       ...process.env,
       PATH: CHILD_PATH,
@@ -247,7 +247,6 @@ export class HiddenAttach {
         ...start,
         data(_t: unknown, data: Uint8Array) {
           channel.output(data);
-          lastOutput = Date.now();
         },
       },
     } as Parameters<typeof Bun.spawn>[1]);
@@ -306,13 +305,15 @@ export class HiddenAttach {
       term.close();
     });
     this.o.ptys.register({ socket, token, pid: proc.pid, argv: [claude, "attach", sessionId] });
-    // The client draws the session's screen after it connects; a message typed before that would read half a screen.
+    // Start-up hooks keep drawing before the prompt: a message typed earlier finds a screen with no prompt.
     for (
       const began = Date.now();
-      Date.now() - began < DRAW_MAX_MS && proc.exitCode === null;
+      Date.now() - began < READY_MAX_MS && proc.exitCode === null;
       await Bun.sleep(25)
-    )
-      if (lastOutput > 0 && Date.now() - lastOutput >= DRAW_QUIET_MS) break;
+    ) {
+      const screen = await channel.screen();
+      if (promptTextRead(screen) !== undefined || detectDialog(screen)) break;
+    }
     this.touch(view);
     return view.closing ? null : { socket, token };
   }

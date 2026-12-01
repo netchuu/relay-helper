@@ -35,6 +35,7 @@ afterEach(() => {
   setHiddenAttach(null);
   process.env.FAKE_LOG = saved.LOG;
   process.env.FAKE_ROWS = saved.ROWS;
+  delete process.env.FAKE_SLOW;
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -56,6 +57,7 @@ case "$1" in
     [ "$2" = "7c5dcf5d" ] || { echo "No session matching '$2'"; exit 1; }
     echo "attach $2 pid $$" >> "$FAKE_LOG"
     (last=; while true; do now=$(stty size < /dev/tty) || exit; [ "$now" != "$last" ] && echo "$now" >> "$FAKE_LOG"; last=$now; sleep 0.05; done) &
+    if [ -n "$FAKE_SLOW" ]; then printf 'SessionStart hook running\n'; sleep "$FAKE_SLOW"; fi
     if [ -n "$FAKE_DIALOG" ]; then printf '%s\n' "$FAKE_DIALOG"; else
     printf '\\342\\217\\272 Done.\n%s\n\\342\\235\\257 \n%s\n  \\342\\217\\265\\342\\217\\265 bypass permissions on (shift+tab to cycle)\n' "$RULE" "$RULE"; fi
     stty raw -echo
@@ -130,6 +132,14 @@ describe("a hidden attach for a daemon session with no viewer", () => {
     expect(log).toContain("attach 7c5dcf5d");
     expect(log).toContain("key h");
     expect(session().ptySocket).not.toBeNull();
+  });
+
+  test("the first reply waits for a prompt that start-up output delays", async () => {
+    process.env.FAKE_SLOW = "1";
+    const { session, read } = setup([ROW]);
+    expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
+    await until(() => read().includes("key o"));
+    expect(read()).toContain("key h");
   });
 
   test("Esc is pressed in the hidden client", async () => {
