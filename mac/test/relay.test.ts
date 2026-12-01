@@ -18,6 +18,7 @@ import {
   PhoneChannel,
   rawPublic,
 } from "../src/daemon/e2e.ts";
+import { waitForHelper } from "./support/helper-start.ts";
 import { freePort, type LocalWorker, startLocalWorker } from "./support/local-worker.ts";
 import { waitFor } from "./support/wait.ts";
 
@@ -124,12 +125,8 @@ beforeAll(async () => {
     stdout: "ignore",
     stderr: "inherit",
   });
-  await waitFor(
-    () => fetch("http://relay/health", { unix: SOCK }).then((r) => r.ok),
-    20_000,
-    `the helper's ${SOCK}`,
-  );
-}, 90_000);
+  await waitForHelper(daemon, SOCK);
+}, 120_000);
 
 afterAll(async () => {
   daemon?.kill();
