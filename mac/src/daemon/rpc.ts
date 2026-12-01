@@ -79,7 +79,7 @@ import { SentMessages } from "./sentMessages.ts";
 import { slashCommandsFor } from "./slashCommands.ts";
 import { openChat, StartError, sessionDirectories, startSession } from "./startSession.ts";
 import { liveStep, parseStepsJson } from "./steps.ts";
-import { StopError, type TurnStopper } from "./stop.ts";
+import { StopError, stopWaitsForSend, type TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
 import type { TerminalLauncher } from "./terminalHost.ts";
 import { hasPieces, withoutOutput } from "./timeline.ts";
@@ -110,6 +110,8 @@ export interface RpcDeps {
   terminal?: TerminalLauncher | null;
   /** The phone's Stop (session.interrupt). */
   stopper?: TurnStopper;
+  /** How long a Stop waits for a message still being typed, and then for its turn to open; tests shorten them. */
+  stopSendWaitMs?: { typing: number; turn: number };
   /** Replies Claude Code holds at the Mac (held-replies). */
   held?: HeldReplies;
   /** Replies an older helper left waiting; delivered at the next tick (reply-queue). */
@@ -646,6 +648,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     "session.interrupt": async ({ sessionId }, actor) => {
       if (!d.stopper) throw new RpcFailure("unavailable", "stopping isn't available");
       try {
+        await sendSettled(sessionId);
         return await d.stopper.interrupt(sessionId, actor);
       } catch (err) {
         if (err instanceof StopError) throw new RpcFailure(err.code, err.message);
@@ -916,6 +919,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       }
       try {
         const res = await sendNow(now, text, sendId, dialogs);
+        lastTyped.set(sessionId, Date.now());
         // The hook that follows drops the suggestion too; this closes the gap before it arrives.
         if (!res.heldAtMac && d.suggestions?.clear(sessionId)) d.registry.publish(sessionId);
         if (files > 0 && res.via === "socket")
@@ -955,6 +959,13 @@ export function createRpc(d: RpcDeps): DaemonRpc {
   }
 
   const sending = new Map<string, Promise<unknown>>();
+  /** When a message was last typed into each session: its turn starts a moment later, with the prompt hook. */
+  const lastTyped = new Map<string, number>();
+  // With the 0.4 s grace and 5 s marker wait this stays under the phone's 10 s request limit.
+  const stopWait = d.stopSendWaitMs ?? { typing: 2000, turn: 1000 };
+
+  const sendSettled = (sessionId: string) =>
+    stopWaitsForSend(d.registry, sessionId, sending.get(sessionId), () => lastTyped.get(sessionId), stopWait);
   /** Attachment ids a send is delivering right now, each with a promise that settles when that send is over. */
   const held = new Map<string, Promise<void>>();
 

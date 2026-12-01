@@ -50,6 +50,25 @@ const NO_TURN_INFO: NonNullable<ReturnType<typeof interruptedTurn>> = {
 
 /** The phone's Stop: interrupts the turn like Esc and ends it as stopped, since Claude Code runs no hook after one. */
 
+/**
+ * A Stop tapped while a message is still being typed, or just typed, waits for the turn it starts: there is nothing
+ * to stop before it opens.
+ */
+export async function stopWaitsForSend(
+  registry: Pick<Registry, "get">,
+  sessionId: string,
+  typing: Promise<unknown> | undefined,
+  typedAt: () => number | undefined,
+  wait: { typing: number; turn: number },
+): Promise<void> {
+  if (typing) await Promise.race([typing.catch(() => {}), Bun.sleep(wait.typing)]);
+  // Read after the typing wait: the send records its time only once it has typed.
+  const at = typedAt();
+  if (at === undefined || Date.now() - at > wait.typing) return;
+  const until = Date.now() + wait.turn;
+  while (registry.get(sessionId)?.status === "idle" && Date.now() < until) await Bun.sleep(25);
+}
+
 export class StopError extends Error {
   constructor(
     readonly code: "not_found" | "conflict" | "unavailable",
@@ -98,7 +117,7 @@ const TIMING: Timing = {
   graceMs: 400,
   markerMs: 5000,
   inboxMs: 3000,
-  pollMs: 250,
+  pollMs: 100,
   repeatMs: 2000,
   quietMs: 30_000,
 };
@@ -129,6 +148,8 @@ export class TurnStopper {
   private readonly swept = new Map<string, string>();
   /** The same for sweepInterrupted, which looks at working sessions' turns. */
   private readonly watched = new Map<string, string>();
+  /** When each session's last prompt was taken back: a Stop hook that follows records no turn. */
+  private readonly putBackAt = new Map<string, number>();
   private readonly t: Timing;
   private readonly keys: KeyOps;
   private readonly inbox: (socketPath: string, token: string | null, text: string) => Promise<void>;
@@ -167,10 +188,20 @@ export class TurnStopper {
 
   private async run(sessionId: string, actor: string): Promise<InterruptResult> {
     const open = this.openTurn(sessionId);
-    const done = (via: InterruptVia, turnId: string | null, heldAtMac = false): InterruptResult => {
+    const done = (
+      via: InterruptVia,
+      turnId: string | null,
+      heldAtMac = false,
+      putBack = false,
+    ): InterruptResult => {
       audit(this.d.db, actor, "session.interrupt", { sessionId, via, turnId });
       log.info("session interrupted", { sessionId, via, turnId });
-      const result: InterruptResult = { via, turnId, ...(heldAtMac ? { heldAtMac: true as const } : {}) };
+      const result: InterruptResult = {
+        via,
+        turnId,
+        ...(heldAtMac ? { heldAtMac: true as const } : {}),
+        ...(putBack ? { putBack: true as const } : {}),
+      };
       this.lastEsc.set(sessionId, { at: Date.now(), result, turnId: open?.id ?? null });
       return result;
     };
@@ -215,16 +246,21 @@ export class TurnStopper {
     // 2. Esc in the session's terminal.
     const route = await pressEscape(fresh, this.keys);
     if (route) {
-      const result = { via: route, turnId: null as string | null };
+      const result: { via: InterruptVia; turnId: string | null; putBack?: true } = {
+        via: route,
+        turnId: null,
+      };
       this.lastEsc.set(sessionId, { at: Date.now(), result, turnId: open?.id ?? null });
       if (open) {
-        const seen = await this.waitForMarker(sessionId, open);
         // Esc right after sending writes no marker: Claude Code only puts the prompt back in the box.
-        const putBack = !seen.landed && (await promptPutBack(fresh, open.prompt, this.keys, route));
-        result.turnId = putBack ? this.endStopped(open.id) : seen.turnId;
-        if (seen.landed || putBack) notePutBack(sessionId, open.prompt);
+        const seen = await this.waitForMarker(sessionId, open, () =>
+          promptPutBack(fresh, open.prompt, this.keys, route),
+        );
+        result.turnId = seen.putBack ? this.endStopped(open.id, undefined, true, false, true) : seen.turnId;
+        if (seen.putBack) result.putBack = true;
+        if (seen.landed || seen.putBack) notePutBack(sessionId, open.prompt);
       }
-      return done(result.via, result.turnId);
+      return done(result.via, result.turnId, false, result.putBack === true);
     }
 
     // 3. The inbox: a "now" message aborts the turn and starts one with the stop request.
@@ -285,6 +321,7 @@ export class TurnStopper {
   /** True right after a stop ended the session's turn, so a late Stop hook doesn't record a second turn. */
   justStopped(sessionId: string): boolean {
     if (this.openTurn(sessionId)) return false;
+    if (Date.now() - (this.putBackAt.get(sessionId) ?? 0) < 60_000) return true;
     const last = this.d.db
       .query("SELECT stopped, ended_at FROM turns WHERE session_id = ? ORDER BY ended_at DESC LIMIT 1")
       .get(sessionId) as { stopped: number; ended_at: number | null } | null;
@@ -421,6 +458,7 @@ export class TurnStopper {
     known?: ReturnType<typeof interruptedTurn>,
     stopped = true,
     failed = false,
+    putBack = false,
   ): string | null {
     const row = this.d.db
       .query(
@@ -486,12 +524,18 @@ export class TurnStopper {
       startedAt: row.started_at,
       endedAt,
       ...(stopped ? { stopped: true } : {}),
+      ...(putBack ? { putBack: true as const } : {}),
       ...(failed ? { died: true } : {}),
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, row.session_id, row.prompt, row.id),
     };
     this.d.events.emit({ type: "turn.done", turn });
+    // Claude Code kept nothing of it, so nor does the history.
+    if (putBack) {
+      this.d.db.query("DELETE FROM turns WHERE id = ?").run(row.id);
+      this.putBackAt.set(row.session_id, Date.now());
+    }
     if (row.ended_at === null) {
       const s = this.d.registry.get(row.session_id);
       if (s && s.status !== "ended")
@@ -507,7 +551,8 @@ export class TurnStopper {
   private async waitForMarker(
     sessionId: string,
     open: OpenTurn,
-  ): Promise<{ landed: boolean; turnId: string | null }> {
+    putBack: () => Promise<boolean>,
+  ): Promise<{ landed: boolean; turnId: string | null; putBack?: true }> {
     const end = Date.now() + this.t.markerMs;
     let unreadable = true;
     while (Date.now() < end) {
@@ -524,6 +569,7 @@ export class TurnStopper {
         full_text: string | null;
       } | null;
       if (row?.full_text !== null && row?.full_text !== undefined) return { landed: true, turnId: null };
+      if (await putBack()) return { landed: false, turnId: null, putBack: true };
     }
     log.warn("no interrupt marker after Esc", {
       sessionId,

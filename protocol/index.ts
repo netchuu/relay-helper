@@ -467,6 +467,8 @@ export const Turn = z.object({
   endedAt: z.number(),
   /** True on a turn the user stopped (the phone's Stop, session.interrupt, or Esc); sent only when true; `failed` stays false. */
   stopped: z.boolean().optional(),
+  /** True on the turn_done of a prompt stopped before Claude answered, which Claude Code put back in its box. Apps drop the turn; the helper keeps no record of it. */
+  putBack: z.literal(true).optional(),
   /** True on the turn_done event of a turn whose Claude Code process died; sent only when true. Raises no push. */
   died: z.boolean().optional(),
   /** The turn's tool calls, oldest first, in the finished form ("Read …"); at most TURN_STEPS_MAX. */
@@ -528,6 +530,8 @@ export const InterruptResult = z.object({
   turnId: z.string().nullable(),
   /** Present (true) when the stop message sits at the Mac waiting for approval: nothing has stopped yet. */
   heldAtMac: z.literal(true).optional(),
+  /** Present (true) when Claude Code took the prompt back before answering: the turn left no trace, and the text belongs in the reply box again. */
+  putBack: z.literal(true).optional(),
 });
 export type InterruptResult = z.infer<typeof InterruptResult>;
 
