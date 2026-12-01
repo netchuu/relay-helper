@@ -1534,7 +1534,6 @@ export type EscapeRoute = TerminalRoute;
 export interface KeyOps {
   pty(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   tmux(socket: string, pane: string): Promise<void>;
-  /** Screen reads, to see whether Esc put the stopped prompt back. */
   tmuxScreen?(socket: string, pane: string): Promise<string | null>;
   ptyScreen?(socketPath: string, token: string): Promise<string | null>;
   paneScreen?(target: PaneTarget): Promise<string | null>;
@@ -1548,7 +1547,6 @@ export interface KeyOps {
   app(route: TypingRoute, tty: string): Promise<boolean>;
   ttyOf(pid: number | null): Promise<string | null>;
   wrapperTtysOf?(pid: number): Promise<WrapperTty[]>;
-  /** Looks at a tab, to see whether Esc put the stopped prompt back. */
   peek?(route: TypingRoute, tty: string): Promise<TabView | null>;
 }
 
@@ -1568,36 +1566,6 @@ export const defaultKeyOps: KeyOps = {
   wrapperTtysOf: (pid) => wrapperTtysOf(pid),
   peek: (route, tty) => platform.typing.peek(route, tty),
 };
-
-/**
- * Whether the tab that took the session's last Esc shows `prompt` back in its box: Claude Code does that when the
- * Esc comes right after sending, and writes no interrupt marker.
- */
-export async function promptPutBack(
-  session: SessionRecord,
-  prompt: string | null,
-  ops: KeyOps = defaultKeyOps,
-  via?: EscapeRoute,
-): Promise<boolean> {
-  const text = (prompt ?? "").replace(PHONE_PREFIX, "").replace(/\s+/g, " ").trim();
-  if (!text) return false;
-  if (via === "pty" || via === "tmux" || via === "wezterm" || via === "kitty") {
-    for (const route of routesFor(session, keyWire(ops))) {
-      if (route.kind !== via) continue;
-      const screen = (await route.read().catch(() => null))?.screen;
-      return screen != null && promptTextRead(screen) === text;
-    }
-    return false;
-  }
-  const tty = foundTty.get(session.id);
-  if (!tty || !ops.peek) return false;
-  for (const app of ops.routes(session.terminal)) {
-    const tab = await ops.peek(app, tty).catch(() => null);
-    if (!tab?.screen) continue;
-    return promptTextRead(tab.screen) === text;
-  }
-  return false;
-}
 
 /** Presses Esc in the session's terminal; ignores `preferTyping` and the activity rules. Returns the route, or null. */
 export async function pressEscape(

@@ -66,7 +66,7 @@ function setup(opts: { dbPath?: string } = {}) {
     inbox: async (_p: string, _t: string | null, text: string) => {
       inboxSent.push(text);
     },
-    timing: { graceMs: 5, markerMs: 400, inboxMs: 300, pollMs: 20, repeatMs: 2000 },
+    timing: { markerMs: 400, inboxMs: 300, pollMs: 20, repeatMs: 2000 },
     transcriptPath: () => transcript,
   });
   let localActivity = 0;
@@ -146,6 +146,11 @@ function setup(opts: { dbPath?: string } = {}) {
     seen,
     inboxSent,
     localActivity: () => localActivity,
+    interrupted: () =>
+      writeFileSync(
+        transcript,
+        `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } })}\n`,
+      ),
   };
 }
 
@@ -453,6 +458,7 @@ describe("a message Claude Code adds itself: state around it", () => {
     const stop = s.rpc("session.interrupt", { sessionId: id }, "device:d1");
     await waitFor(() => s.inboxSent.length >= 1, 30_000, "the stop message in the inbox");
     expect(s.inboxSent).toEqual([STOP_MESSAGE]);
+    s.interrupted();
     await s.hook("UserPromptSubmit", id, { prompt: NOTIFICATION }, INBOX);
     await s.hook(
       "UserPromptSubmit",

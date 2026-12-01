@@ -20,7 +20,6 @@ import {
   notePutBack,
   postToInbox,
   pressEscape,
-  promptPutBack,
   STOP_MESSAGE,
   STOP_TEXT,
 } from "./inject.ts";
@@ -102,9 +101,7 @@ export interface StopDeps {
 }
 
 interface Timing {
-  /** After a prompt answered with deny-and-interrupt, before reading the transcript (it's flushed async). */
-  graceMs: number;
-  /** How long to look for the interrupt marker after an Esc. */
+  /** How long to wait for the turn reader to see the turn end after a Stop. */
   markerMs: number;
   /** How long to wait for Claude Code to start a turn with the stop message sent through the inbox. */
   inboxMs: number;
@@ -116,15 +113,12 @@ interface Timing {
 }
 
 const TIMING: Timing = {
-  graceMs: 400,
   markerMs: 5000,
   inboxMs: 3000,
   pollMs: 100,
   repeatMs: 2000,
   quietMs: 30_000,
 };
-/** A stop message held at the terminal (bypass mode) still counts once someone delivers it. */
-const PENDING_INBOX_MS = 10 * 60_000;
 /** Only turns this recent are failed when their session is found ended; older open rows are history. */
 const DIED_WINDOW_MS = 24 * 3_600_000;
 const DIED_NOTE = "Claude Code stopped before it finished.";
@@ -141,6 +135,12 @@ const unanswered = (info: TurnInfo) =>
   info.steps.length === 0 &&
   info.thoughts.length === 0;
 
+interface LeftoverRow extends OpenTurn {
+  session_id: string;
+  ended_at: number | null;
+  status: string;
+}
+
 interface OpenTurn {
   id: string;
   started_at: number | null;
@@ -153,12 +153,10 @@ export class TurnStopper {
     string,
     { at: number; result: InterruptResult; turnId: string | null }
   >();
-  private readonly pendingInbox = new Map<
-    string,
-    { turnId: string | null; at: number; resolve: (turnId: string | null) => void }
-  >();
   /** The transcript's size and mtime, and whether the session was idle, when endLeftover last read a turn: unchanged, nothing new to find. */
   private readonly looked = new Map<string, string>();
+  /** When the stop message went into a session's inbox: the turn it starts is the Stop's own. */
+  private readonly inboxSentAt = new Map<string, number>();
   private readonly t: Timing;
   private readonly keys: KeyOps;
   private readonly inbox: (socketPath: string, token: string | null, text: string) => Promise<void>;
@@ -212,12 +210,14 @@ export class TurnStopper {
       return result;
     };
 
+    // One send per kind of channel, then one confirmation: the turn reader sees the turn end.
     // 1. A prompt with a waiting hook: Claude Code's own deny-and-interrupt, in every terminal.
     // An elicitation only gets `decline`: Claude goes on, so the turn is stopped the normal way below.
     const elicitation = this.d.broker.stopTargetIsElicitation(sessionId);
     if (this.d.broker.stop(sessionId, actor) && !elicitation) {
-      await Bun.sleep(this.t.graceMs);
-      const turnId = open ? this.endStopped(open.id) : null;
+      const seen = open ? await this.confirm(sessionId, open, this.t.markerMs) : null;
+      // Claude Code denied the prompt itself: the turn is stopped even when its marker isn't written yet.
+      const turnId = open ? (seen?.turnId ?? (seen?.ended ? null : this.endStopped(open.id))) : null;
       if (!open) this.d.registry.setStatus(sessionId, "idle");
       return done("prompt", turnId);
     }
@@ -228,79 +228,34 @@ export class TurnStopper {
     if (fresh.status !== "working" && fresh.status !== "waiting")
       throw new StopError("conflict", "nothing to stop: the session isn't working");
 
-    // 2. Esc in the session's terminal.
+    // 2. Esc through the session's channel.
     const route = await pressEscape(fresh, this.keys);
     if (route) {
-      const result: { via: InterruptVia; turnId: string | null; putBack?: true } = {
-        via: route,
-        turnId: null,
-      };
-      this.lastEsc.set(sessionId, { at: Date.now(), result, turnId: open?.id ?? null });
-      if (open) {
-        // Esc right after sending writes no marker: Claude Code only puts the prompt back in the box.
-        const seen = await this.waitForMarker(sessionId, open, () =>
-          promptPutBack(fresh, open.prompt, this.keys, route),
-        );
-        result.turnId = seen.putBack ? this.endStopped(open.id, undefined, true, false, true) : seen.turnId;
-        if (seen.putBack) result.putBack = true;
-        if (seen.landed || seen.putBack) notePutBack(sessionId, open.prompt);
-      }
-      return done(result.via, result.turnId, false, result.putBack === true);
+      const seen = open ? await this.confirm(sessionId, open, this.t.markerMs) : null;
+      if (seen && !seen.ended) log.warn("no turn end after Esc", { sessionId, turnId: open?.id });
+      if (open && (seen?.turnId || seen?.putBack)) notePutBack(sessionId, open.prompt);
+      return done(route, seen?.turnId ?? null, false, seen?.putBack === true);
     }
 
     // 3. The inbox: a "now" message aborts the turn and starts one with the stop request.
     if (fresh.socketPath) {
-      const confirmed = new Promise<string | null>((resolve) => {
-        this.pendingInbox.set(sessionId, { turnId: open?.id ?? null, at: Date.now(), resolve });
-      });
       const watch = this.d.held?.expect(sessionId, STOP_MESSAGE, { stop: true });
+      this.inboxSentAt.set(sessionId, Date.now());
       try {
         await this.inbox(fresh.socketPath, fresh.socketToken, STOP_MESSAGE);
       } catch (err) {
         watch?.cancel();
-        this.pendingInbox.delete(sessionId);
+        this.inboxSentAt.delete(sessionId);
         if (err instanceof DeliveryError) throw new StopError("unavailable", err.message);
         throw err;
       }
-      const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), this.t.inboxMs));
-      const outcome = await Promise.race([confirmed, timeout]);
-      if (outcome === "timeout") {
-        return done("message", null, watch?.holdNow() === true);
-      }
+      const seen = open ? await this.confirm(sessionId, open, this.t.inboxMs) : null;
+      if (!seen?.ended) return done("message", null, watch?.holdNow() === true);
       watch?.cancel();
-      return done("inbox", outcome);
+      return done("inbox", seen.turnId);
     }
 
     throw new StopError("unavailable", "Relay has no way to reach this session");
-  }
-
-  /**
-   * From UserPromptSubmit, before the new turn starts: when the prompt is the stop message this helper sent
-   * through the inbox, the turn it cut off ends as stopped (`finish`, once the new turn is recorded).
-   */
-  takeInboxStop(sessionId: string, prompt: string): { finish(): void } | null {
-    const pending = this.pendingInbox.get(sessionId);
-    if (!pending || !prompt.includes(STOP_TEXT)) return null;
-    this.pendingInbox.delete(sessionId);
-    if (Date.now() - pending.at > PENDING_INBOX_MS) return null;
-    const cutAt = Date.now();
-    return {
-      // After the new turn is recorded, and after a moment for Claude Code to write the cut-off text.
-      finish: () => {
-        setTimeout(() => {
-          const row = pending.turnId
-            ? (this.d.db.query("SELECT started_at, prompt FROM turns WHERE id = ?").get(pending.turnId) as {
-                started_at: number | null;
-                prompt: string | null;
-              } | null)
-            : null;
-          const info = row?.started_at
-            ? this.transcriptInfo(sessionId, row.started_at, cutAt, row.prompt)
-            : null;
-          pending.resolve(pending.turnId ? this.endStopped(pending.turnId, info) : null);
-        }, this.t.graceMs);
-      },
-    };
   }
 
   /** A new message is new work: the next Stop is its own, not a repeat of the last one. */
@@ -315,64 +270,121 @@ export class TurnStopper {
    * agents snapshot reports idle before the registry has caught up.
    */
   endLeftover(idleIds: string[] = []): void {
-    const rows = this.d.db
+    const rows = this.leftoverRows();
+    const open = new Set(rows.map((r) => r.id));
+    for (const id of this.looked.keys()) if (!open.has(id)) this.looked.delete(id);
+    for (const r of rows) if (!this.inflight.has(r.session_id)) this.settle(r, idleIds);
+  }
+
+  private leftoverRows(sessionId?: string): LeftoverRow[] {
+    return this.d.db
       .query(
         `SELECT t.id, t.session_id, t.started_at, t.ended_at, t.prompt, s.status FROM turns t
          JOIN sessions s ON s.id = t.session_id
          WHERE t.full_text IS NULL AND t.stopped = 0 AND t.started_at IS NOT NULL
            AND (t.started_at > ? OR (t.ended_at IS NULL AND s.status != 'ended'))
+           AND (? IS NULL OR t.session_id = ?)
          ORDER BY t.session_id, t.rowid`,
       )
-      .all(Date.now() - DIED_WINDOW_MS) as (OpenTurn & {
-      session_id: string;
-      ended_at: number | null;
-      status: string;
-    })[];
-    const open = new Set(rows.map((r) => r.id));
-    for (const id of this.looked.keys()) if (!open.has(id)) this.looked.delete(id);
-    for (const r of rows) {
-      if (this.inflight.has(r.session_id)) continue;
-      const idle = r.status === "idle" || r.status === "ended" || idleIds.includes(r.session_id);
-      const stamp = this.transcriptStamp(r.session_id);
-      const seen = `${stamp}:${idle}`;
-      if (stamp !== null && this.looked.get(r.id) === seen) continue;
-      const startedAt = r.started_at as number;
-      const info = this.transcriptInfo(r.session_id, startedAt, undefined, r.prompt);
-      // The marker lands before the queued prompts: until the turn's own prompt is written, it reads the earlier turn's marker as its own.
-      const stopped = info?.interrupted && (info.anchored || !this.queuedBehind(r));
-      if (!idle) {
-        if (stopped) this.endStopped(r.id, info);
-        else if (stamp !== null) this.looked.set(r.id, seen);
-        continue;
-      }
-      // The process died mid-turn: no hook will close the turn.
-      if (r.status === "ended" && r.ended_at === null) {
+      .all(Date.now() - DIED_WINDOW_MS, sessionId ?? null, sessionId ?? null) as LeftoverRow[];
+  }
+
+  /** What the transcript says about one open turn: ends it when the reader sees its end, and returns what it ended. */
+  private settle(
+    r: LeftoverRow,
+    idleIds: string[],
+    putBackAfterMs = PUT_BACK_MIN_MS,
+  ): { id: string; putBack?: true } | null {
+    const idle = r.status === "idle" || r.status === "ended" || idleIds.includes(r.session_id);
+    const stamp = this.transcriptStamp(r.session_id);
+    const seen = `${stamp}:${idle}`;
+    // Claude Code writes no marker when the inbox's stop message cuts a turn off; the message starting the next turn is the sign.
+    if (this.cutByInboxStop(r)) {
+      const info = this.transcriptInfo(r.session_id, r.started_at as number, undefined, r.prompt);
+      const id = this.endStopped(r.id, info);
+      return id ? { id } : null;
+    }
+    if (stamp !== null && this.looked.get(r.id) === seen) return null;
+    const startedAt = r.started_at as number;
+    const info = this.transcriptInfo(r.session_id, startedAt, undefined, r.prompt);
+    // The marker lands before the queued prompts: until the turn's own prompt is written, it reads the earlier turn's marker as its own.
+    const stopped = info?.interrupted && (info.anchored || !this.queuedBehind(r));
+    const ended = (id: string | null, putBack = false) =>
+      id ? { id, ...(putBack ? { putBack: true as const } : {}) } : null;
+    if (!idle) {
+      if (stopped) return ended(this.endStopped(r.id, info));
+      if (stamp !== null) this.looked.set(r.id, seen);
+      return null;
+    }
+    // The process died mid-turn: no hook will close the turn.
+    if (r.status === "ended" && r.ended_at === null)
+      return ended(
         this.endStopped(
           r.id,
           { ...(info ?? NO_TURN_INFO), text: withDiedNote(info?.text ?? "") },
           false,
           true,
-        );
-      } else if (info?.failure === "context_full") {
-        // The prompt didn't fit the context and Claude Code fired no Stop: the turn ends saying so.
-        noteContextFull(r.session_id, true);
-        this.endStopped(r.id, { ...info, text: CONTEXT_FULL }, false);
-      } else if (stopped) this.endStopped(r.id, info);
-      else if (r.ended_at !== null) this.endStopped(r.id, info, false);
-      else if (info?.anchored && unanswered(info) && Date.now() - startedAt >= PUT_BACK_MIN_MS)
-        this.endPutBack(r); // Esc right after sending: the prompt is back in the box and Claude never answered
-      else if (
-        info?.done ||
-        (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs)
-      )
-        this.endStopped(r.id, info, false); // a Stop hook was missed, or Claude finished and nothing came after
-      else if (stamp !== null && !(info?.anchored && unanswered(info))) this.looked.set(r.id, seen);
+        ),
+      );
+    if (info?.failure === "context_full") {
+      // The prompt didn't fit the context and Claude Code fired no Stop: the turn ends saying so.
+      noteContextFull(r.session_id, true);
+      return ended(this.endStopped(r.id, { ...info, text: CONTEXT_FULL }, false));
     }
+    if (stopped) return ended(this.endStopped(r.id, info));
+    if (r.ended_at !== null) return ended(this.endStopped(r.id, info, false));
+    if (info?.anchored && unanswered(info) && Date.now() - startedAt >= putBackAfterMs) {
+      // Esc right after sending: the prompt is back in the box and Claude never answered
+      const id = this.endStopped(r.id, undefined, true, false, true);
+      notePutBack(r.session_id, r.prompt);
+      return ended(id, true);
+    }
+    if (info?.done || (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs))
+      return ended(this.endStopped(r.id, info, false)); // a Stop hook was missed, or Claude finished and nothing came after
+    if (stamp !== null && !(info?.anchored && unanswered(info))) this.looked.set(r.id, seen);
+    return null;
   }
 
-  private endPutBack(r: { id: string; session_id: string; prompt: string | null }): void {
-    this.endStopped(r.id, undefined, true, false, true);
-    notePutBack(r.session_id, r.prompt);
+  /**
+   * Stop was sent through the channel: waits until the turn reader sees the turn end, by the same rule that ends
+   * any leftover turn. `turnId` is the turn the Stop ended; null when it finished on its own first or never ended.
+   */
+  private async confirm(
+    sessionId: string,
+    open: OpenTurn,
+    waitMs: number,
+  ): Promise<{ turnId: string | null; putBack: boolean; ended: boolean }> {
+    const until = Date.now() + waitMs;
+    let putBack = false;
+    let cut: string | null = null;
+    do {
+      await Bun.sleep(this.t.pollMs);
+      for (const r of this.leftoverRows(sessionId)) {
+        const done = this.settle(r, [], 0);
+        if (done?.putBack) putBack = true;
+        if (done && done.id !== open.id) cut ??= done.id;
+      }
+      const row = this.d.db.query("SELECT full_text, stopped FROM turns WHERE id = ?").get(open.id) as {
+        full_text: string | null;
+        stopped: number;
+      } | null;
+      if (row && row.full_text === null) continue;
+      return { turnId: putBack || row?.stopped ? open.id : (cut ?? null), putBack, ended: true };
+    } while (Date.now() < until);
+    return { turnId: cut, putBack, ended: false };
+  }
+
+  private cutByInboxStop(r: LeftoverRow): boolean {
+    const sentAt = this.inboxSentAt.get(r.session_id);
+    if (sentAt === undefined || r.ended_at === null) return false;
+    const next = this.d.db
+      .query(
+        "SELECT prompt FROM turns WHERE session_id = ? AND started_at = ? AND id != ? AND rowid > (SELECT rowid FROM turns WHERE id = ?)",
+      )
+      .get(r.session_id, r.ended_at, r.id, r.id) as { prompt: string | null } | null;
+    if (!next?.prompt?.includes(STOP_TEXT) || r.ended_at < sentAt) return false;
+    this.inboxSentAt.delete(r.session_id);
+    return true;
   }
 
   /** A turn typed during an earlier answer, which it closed unanswered: until its own prompt is written, a marker isn't its. */
@@ -384,31 +396,6 @@ export class TurnStopper {
         )
         .get(turn.id, turn.started_at, turn.id) !== null
     );
-  }
-
-  /**
-   * Prompts typed during an answer close it unanswered. Esc then cut that answer off, and the queued prompts run
-   * on: the earlier turn ends stopped while the open one keeps going. Returns the id of the turn it ended.
-   */
-  private endInterruptedAhead(sessionId: string, open: OpenTurn): string | null {
-    const chain: OpenTurn[] = [];
-    for (let last = open; last.started_at !== null; ) {
-      const before = this.d.db
-        .query(
-          "SELECT id, started_at, prompt FROM turns WHERE session_id = ? AND rowid < (SELECT rowid FROM turns WHERE id = ?) AND ended_at = ? AND full_text IS NULL AND stopped = 0 ORDER BY rowid DESC LIMIT 1",
-        )
-        .get(sessionId, last.id, last.started_at) as OpenTurn | null;
-      if (!before?.started_at) break;
-      chain.push(before);
-      last = before;
-    }
-    // Oldest first, one per look, and only a turn whose own prompt is written: the marker comes before the queued prompts.
-    for (const turn of chain.reverse()) {
-      const info = this.transcriptInfo(sessionId, turn.started_at as number, undefined, turn.prompt);
-      if (info?.interrupted && (info.anchored || !this.queuedBehind(turn)))
-        return this.endStopped(turn.id, info);
-    }
-    return null;
   }
 
   /** Ends a turn as failed (its process stopped or reported an error); raises no push of its own. */
@@ -523,38 +510,6 @@ export class TurnStopper {
       turnId: row.id,
     });
     return row.id;
-  }
-
-  /** `landed` is false when the transcript shows no interrupt marker. */
-  private async waitForMarker(
-    sessionId: string,
-    open: OpenTurn,
-    putBack: () => Promise<boolean>,
-  ): Promise<{ landed: boolean; turnId: string | null; putBack?: true }> {
-    const end = Date.now() + this.t.markerMs;
-    let unreadable = true;
-    while (Date.now() < end) {
-      await Bun.sleep(this.t.pollMs);
-      const cut = this.endInterruptedAhead(sessionId, open);
-      if (cut) return { landed: true, turnId: cut };
-      const info = open.started_at
-        ? this.transcriptInfo(sessionId, open.started_at, undefined, open.prompt)
-        : null;
-      if (info) unreadable = false;
-      if (info?.interrupted) return { landed: true, turnId: this.endStopped(open.id, info) };
-      // A Stop hook got there first: the turn finished on its own.
-      const row = this.d.db.query("SELECT full_text FROM turns WHERE id = ?").get(open.id) as {
-        full_text: string | null;
-      } | null;
-      if (row?.full_text !== null && row?.full_text !== undefined) return { landed: true, turnId: null };
-      if (await putBack()) return { landed: false, turnId: null, putBack: true };
-    }
-    log.warn("no interrupt marker after Esc", {
-      sessionId,
-      turnId: open.id,
-      transcriptUnreadable: unreadable,
-    });
-    return { landed: false, turnId: null };
   }
 
   private transcriptStamp(sessionId: string): string | null {

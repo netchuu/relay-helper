@@ -13,8 +13,8 @@ import { clearDraftKept, type KeyOps } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry } from "../src/daemon/registry.ts";
 import { stopWaitsForSend, TurnStopper } from "../src/daemon/stop.ts";
 
-// A Stop right after a send: Claude Code puts the prompt back in its box and writes no marker. The pane screens
-// are from a real Claude Code 2.1.333 in tmux, captured after the Esc.
+// A Stop right after a send: Claude Code puts the prompt back in its box and writes no marker: the transcript holds
+// the prompt and nothing after it, and the agents snapshot reports the session idle.
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -23,16 +23,11 @@ afterEach(() => {
   forgetHeld("s1");
 });
 
-const screenFile = (name: string) => readFileSync(join(import.meta.dir, "fixtures/screens", name), "utf8");
-const PUT_BACK_AT_ONCE = screenFile("claude-2.1.333-stop-put-back-at-once.txt");
-const PUT_BACK_AFTER_1S = screenFile("claude-2.1.333-stop-put-back-after-1s.txt");
-const EMPTY_BOX = PUT_BACK_AT_ONCE.replace("❯ write a long poem about the sea", "❯");
-const BOX_CLEARED = PUT_BACK_AT_ONCE.replace(/^❯.*$/m, "❯");
 const PROMPT = "write a long poem about the sea";
 const TMUX: HookEnv = { tmux: "/tmp/tmux.sock,1,0", tmuxPane: "%1", claudePid: 4242 };
 
-/** A tmux session whose pane shows `shown` once Esc was pressed (before it, the box is empty). */
-function setup(shown: string, escapedAtTheMac = false) {
+/** A tmux session; after Esc the agents snapshot reports it idle when `putBack`. */
+function setup(putBack = false) {
   const dir = mkdtempSync(join(tmpdir(), "relay-putback-"));
   dirs.push(dir);
   const transcript = join(dir, "t.jsonl");
@@ -44,13 +39,11 @@ function setup(shown: string, escapedAtTheMac = false) {
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const config = { previewChars: 600, preferTyping: true } as RelayConfig;
-  let escaped = escapedAtTheMac;
   const keys: KeyOps = {
     pty: async () => ({ ok: false, reason: "not_foreground" }),
     tmux: async () => {
-      escaped = true;
+      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
     },
-    tmuxScreen: async () => (escaped ? shown : EMPTY_BOX),
     tmuxPaneTty: async () => "/dev/ttys010",
     routes: () => [],
     ttyOf: async () => "/dev/ttys010",
@@ -65,7 +58,7 @@ function setup(shown: string, escapedAtTheMac = false) {
     broker,
     config,
     keys,
-    timing: { graceMs: 5, markerMs: 5000, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
+    timing: { markerMs: 5000, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
     transcriptPath: () => transcript,
   });
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
@@ -83,14 +76,12 @@ function setup(shown: string, escapedAtTheMac = false) {
   return { db, events, registry, broker, stopper, config, hook, transcript, turnsLeft, done, presence };
 }
 
-for (const [name, screen] of [
-  ["right after the send", PUT_BACK_AT_ONCE],
-  ["a second after the send", PUT_BACK_AFTER_1S],
-] as const) {
-  test(`Stop ${name}: the prompt goes back, in well under a second, and no turn is left`, async () => {
-    const s = setup(screen);
+{
+  test("Stop right after the send: the prompt goes back, in well under a second, and no turn is left", async () => {
+    const s = setup(true);
     await s.hook("SessionStart");
     await s.hook("UserPromptSubmit", { prompt: PROMPT });
+    writeFileSync(s.transcript, userEntry(PROMPT));
     const started = Date.now();
     const result = await s.stopper.interrupt("s1", "d");
     expect(Date.now() - started).toBeLessThan(1000);
@@ -105,7 +96,7 @@ for (const [name, screen] of [
 }
 
 test("Stop after the first token: the marker ends the turn as stopped, with what Claude wrote", async () => {
-  const s = setup(EMPTY_BOX);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   const at = Date.now();
@@ -129,7 +120,7 @@ test("Stop after the first token: the marker ends the turn as stopped, with what
 });
 
 test("Stop while the message is still being typed waits for its turn, then takes the prompt back", async () => {
-  const s = setup(PUT_BACK_AT_ONCE);
+  const s = setup(true);
   await s.hook("SessionStart");
   // Typing takes 150 ms, and the prompt hook comes 100 ms after it.
   const typing = Bun.sleep(150).then(() => {
@@ -138,6 +129,7 @@ test("Stop while the message is still being typed waits for its turn, then takes
   const started = Date.now();
   await stopWaitsForSend(s.registry, "s1", typing, () => Date.now(), { typing: 2000, turn: 2000 });
   expect(s.registry.get("s1")?.status).toBe("working");
+  writeFileSync(s.transcript, userEntry(PROMPT));
   const result = await s.stopper.interrupt("s1", "d");
   expect(result).toMatchObject({ via: "tmux", putBack: true });
   expect(Date.now() - started).toBeLessThan(1000);
@@ -145,7 +137,7 @@ test("Stop while the message is still being typed waits for its turn, then takes
 });
 
 test("Stop with no message typed lately doesn't wait", async () => {
-  const s = setup(EMPTY_BOX);
+  const s = setup();
   await s.hook("SessionStart");
   const started = Date.now();
   await stopWaitsForSend(s.registry, "s1", undefined, () => undefined, { typing: 2000, turn: 2000 });
@@ -160,7 +152,7 @@ const userEntry = (prompt: string) =>
   `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: prompt } })}\n`;
 
 test("A working turn whose prompt is back in the box is left alone until the session reports idle", async () => {
-  const s = setup(PUT_BACK_AT_ONCE, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   s.stopper.endLeftover();
@@ -170,7 +162,7 @@ test("A working turn whose prompt is back in the box is left alone until the ses
 });
 
 test("The agents snapshot reports the session idle at once: a later sweep still ends the turn as put back", async () => {
-  const s = setup(BOX_CLEARED, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(s.transcript, userEntry(PROMPT));
@@ -184,7 +176,7 @@ test("The agents snapshot reports the session idle at once: a later sweep still 
 });
 
 test("A session only the snapshot calls idle ends its unanswered turn as put back", async () => {
-  const s = setup(BOX_CLEARED, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(s.transcript, userEntry(PROMPT));
@@ -195,7 +187,7 @@ test("A session only the snapshot calls idle ends its unanswered turn as put bac
 });
 
 test("Working, same text typed again, empty transcript: nothing ends without an idle report", async () => {
-  const s = setup(PUT_BACK_AT_ONCE, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   s.stopper.endLeftover();
@@ -205,7 +197,7 @@ test("Working, same text typed again, empty transcript: nothing ends without an 
 });
 
 test("An idle session whose turn was answered keeps the answer's turn", async () => {
-  const s = setup(BOX_CLEARED, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(
@@ -220,9 +212,10 @@ test("An idle session whose turn was answered keeps the answer's turn", async ()
 });
 
 test("A Stop carrying the prompt_id of a put-back prompt records no turn", async () => {
-  const s = setup(PUT_BACK_AT_ONCE);
+  const s = setup(true);
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT, prompt_id: "p1" });
+  writeFileSync(s.transcript, userEntry(PROMPT));
   await s.stopper.interrupt("s1", "d");
   expect(s.done()).toHaveLength(1);
   await s.hook("Stop", { prompt_id: "p1", last_assistant_message: "" });
@@ -231,7 +224,7 @@ test("A Stop carrying the prompt_id of a put-back prompt records no turn", async
 });
 
 test("An open turn older than a day still ends when its transcript shows Esc", async () => {
-  const s = setup(BOX_CLEARED, true);
+  const s = setup();
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   s.db.query("UPDATE turns SET started_at = ? WHERE session_id = 's1'").run(Date.now() - 25 * 3_600_000);

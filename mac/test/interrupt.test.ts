@@ -96,7 +96,7 @@ function setup(opts: { inboxFails?: boolean } = {}) {
       }
       inboxSent.push(text);
     },
-    timing: { graceMs: 5, markerMs: 600, inboxMs: 300, pollMs: 20, repeatMs: 2000 },
+    timing: { markerMs: 600, inboxMs: 300, pollMs: 20, repeatMs: 2000 },
     transcriptPath: () => transcript,
   });
   const presence = {
@@ -247,6 +247,7 @@ describe("session.interrupt: an MCP elicitation is open", () => {
     expect(JSON.parse((await reply).stdout).hookSpecificOutput.action).toBe("decline");
     await waitFor(() => inboxSent.length === 1, 30_000, "the stop message in the inbox");
     expect(registry.get("s1")?.status).not.toBe("idle");
+    tx(partial, marker);
     await hook("UserPromptSubmit", "s1", { prompt: STOP_MESSAGE }, INBOX);
     const out = (await pending) as { result: { via: string } };
     expect(out.result.via).toBe("inbox");
@@ -424,11 +425,22 @@ describe("session.interrupt: through the inbox", () => {
     expect(inboxSent).toEqual([STOP_MESSAGE]);
     // What Claude Code 2.1.318 does: the turn is cut off and one with the message starts at once. Its answer
     // to the message comes later and belongs to the new turn, not the stopped one.
-    tx(partial, {
-      type: "assistant",
-      timestamp: new Date(Date.now() + 2000).toISOString(),
-      message: { content: [{ type: "text", text: "I've stopped." }] },
-    });
+    tx(
+      partial,
+      marker,
+      {
+        type: "user",
+        uuid: "stop-msg",
+        promptId: "p-stop",
+        message: { content: STOP_MESSAGE },
+      },
+      {
+        type: "assistant",
+        parentUuid: "stop-msg",
+        timestamp: new Date(Date.now() + 2000).toISOString(),
+        message: { content: [{ type: "text", text: "I've stopped." }] },
+      },
+    );
     await hook("UserPromptSubmit", "s1", { prompt: STOP_MESSAGE }, INBOX);
     const out = (await pending) as { result: { via: string; turnId: string } };
     expect(out.result.via).toBe("inbox");
@@ -452,10 +464,12 @@ describe("session.interrupt: through the inbox", () => {
   });
 
   test("a held message delivered later still ends the old turn as stopped", async () => {
-    const { working, rpc, hook, turnsDone } = setup();
+    const { working, rpc, hook, turnsDone, tx, stopper } = setup();
     await working("s1", INBOX);
     await rpc("session.interrupt", { sessionId: "s1" }, "d");
+    tx(partial, marker);
     await hook("UserPromptSubmit", "s1", { prompt: STOP_MESSAGE }, INBOX);
+    stopper.endLeftover(); // the daemon's 2 s sweep
     await waitFor(() => turnsDone().length === 1, 30_000, "the old turn to end");
     expect(turnsDone()[0]?.stopped).toBe(true);
   });

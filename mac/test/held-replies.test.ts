@@ -78,7 +78,7 @@ async function setup() {
       ttyOf: async () => null,
     } as never,
     inbox: async (_p, _t, text) => void inbox.push(text),
-    timing: { graceMs: 5, markerMs: 50, inboxMs: 150, pollMs: 20 },
+    timing: { markerMs: 50, inboxMs: 150, pollMs: 20 },
     transcriptPath: () => null,
   });
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, held });

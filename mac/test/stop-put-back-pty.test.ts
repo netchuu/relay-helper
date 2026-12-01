@@ -41,6 +41,7 @@ for (const [name, message, ignoresCtrlC] of [
     const write = (d: string) => {
       if (d === "\x1b") {
         prompt = PROMPT;
+        setTimeout(() => registry.setStatus("s1", "idle"), 30); // the next agents snapshot
         return;
       } // Esc right after send: Claude Code puts the prompt back
       if (d === "\x13" || (d === "\x03" && !ignoresCtrlC)) {
@@ -80,7 +81,7 @@ for (const [name, message, ignoresCtrlC] of [
       broker,
       config,
       keys,
-      timing: { graceMs: 5, markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
+      timing: { markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
       transcriptPath: () => transcript,
     });
     const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
@@ -92,6 +93,10 @@ for (const [name, message, ignoresCtrlC] of [
       );
     await hook("SessionStart");
     await hook("UserPromptSubmit", { prompt: PROMPT });
+    writeFileSync(
+      transcript,
+      `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: PROMPT } })}\n`,
+    );
     expect((await stopper.interrupt("s1", "d")).via).toBe("pty");
     expect(prompt).toBe(PROMPT);
     const ops: TypeOps = {

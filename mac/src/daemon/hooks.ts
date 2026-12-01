@@ -24,7 +24,7 @@ import type { EventLog } from "./events.ts";
 import { failureLine, noticeFor } from "./failureWords.ts";
 import type { Handover } from "./handover.ts";
 import { type HeldReplies, notePermissionMode } from "./held.ts";
-import { draftSubmitted, splitAttachmentPaths } from "./inject.ts";
+import { draftSubmitted, STOP_TEXT, splitAttachmentPaths } from "./inject.ts";
 import type { SessionLedger } from "./ledger.ts";
 import { finishedMessages, MessageTracker, messagesJson, turnMessageFields } from "./messages.ts";
 import { modelFromTranscript, sessionModels } from "./model.ts";
@@ -606,9 +606,7 @@ export class HookHandler {
           }
         }
         if (typedPaths.length > 0) this.photoTurns.set(sessionId, { paths: typedPaths, at: Date.now() });
-        // The stop message the helper sent through the inbox: it cut the old turn off, which ends as stopped.
-        const inboxStop = this.d.stopper?.takeInboxStop(sessionId, prompt) ?? null;
-        if (!fromPhone && !inboxStop && !system) this.d.presence.noteLocalActivity();
+        if (!fromPhone && !prompt.includes(STOP_TEXT) && !system) this.d.presence.noteLocalActivity();
         this.beginTurn(
           sessionId,
           prompt,
@@ -620,7 +618,6 @@ export class HookHandler {
           undefined,
           { promptId: known ? null : promptId, queued: inRunningTurn, ...(system ? {} : { bind: raw }) },
         );
-        inboxStop?.finish();
         this.d.registry.setStatus(
           sessionId,
           "working",

@@ -110,7 +110,6 @@ function setup(opts: Opts = {}) {
           },
         }),
     timing: {
-      graceMs: 5,
       markerMs: opts.markerMs ?? 400,
       inboxMs: opts.inboxMs ?? 250,
       pollMs: 20,
@@ -345,6 +344,18 @@ describe("route order", () => {
     await s.hook("UserPromptSubmit", "s1", { prompt: STOP_MESSAGE }, INBOX);
     expect(resOf(await pending).via).toBe("inbox");
     expect(s.localActivity()).toBe(before);
+  });
+
+  test("inbox stop with no marker in the transcript (as Claude Code writes it): the cut-off turn ends as stopped", async () => {
+    const s = setup();
+    await s.working("s1", INBOX);
+    s.tx(text("Partial."));
+    const pending = s.rpc("session.interrupt", { sessionId: "s1" }, "d");
+    await Bun.sleep(20);
+    await s.hook("UserPromptSubmit", "s1", { prompt: STOP_MESSAGE }, INBOX);
+    const out = resOf(await pending);
+    expect(out).toEqual({ via: "inbox", turnId: expect.any(String) });
+    expect(s.turnsDone().map((t) => t.stopped)).toEqual([true]);
   });
 
   test("the stop words typed at the computer without a pending stop are an ordinary prompt", async () => {
@@ -802,6 +813,7 @@ describe("state", () => {
     await s.hook("Stop", "s1", { last_assistant_message: "ok" }, TMUX);
     await s.working("s1", TMUX, "two");
     await s.hook("StopFailure", "s1", { last_assistant_message: "API error" }, TMUX);
+    await Bun.sleep(5);
     await s.hook("UserPromptSubmit", "s1", { prompt: "three" }, TMUX);
     s.tx(text("Partial."), marker());
     await s.rpc("session.interrupt", { sessionId: "s1" }, "d");

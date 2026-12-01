@@ -21,12 +21,16 @@ const screenOf = (prompt: string) => ["⏺ …", RULE, `❯ ${prompt}`, RULE, " 
 
 const ITERM: HookEnv = { termProgram: "iTerm.app", claudePid: 4242 };
 
-/** A working iTerm2 session whose own tab is gone (`known` are the tabs that exist) and a wrapper's tab. */
-async function setup(known: string[], shown: string | null = null) {
+/** A working iTerm2 session whose own tab is gone (`known` are the tabs that exist) and a wrapper's tab. After Esc the snapshot reports it idle when `putBack`. */
+async function setup(known: string[], putBack = false) {
   const dir = mkdtempSync(join(tmpdir(), "relay-missed-"));
   dirs.push(dir);
   const transcript = join(dir, "t.jsonl");
-  writeFileSync(transcript, "");
+  const prompt = "Check the database and fix entries";
+  writeFileSync(
+    transcript,
+    `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: prompt } })}\n`,
+  );
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
@@ -40,11 +44,11 @@ async function setup(known: string[], shown: string | null = null) {
     ttyOf: async () => "/dev/ttys010",
     wrapperTtysOf: async () => [{ tty: "/dev/ttys014", by: "wrapper" }],
     inFront: async () => true,
-    peek: async (_r, tty) =>
-      known.includes(tty) ? { front: true, screen: shown === null ? "⏺ working…" : screenOf(shown) } : null,
+    peek: async (_r, tty) => (known.includes(tty) ? { front: true, screen: "⏺ working…" } : null),
     app: async (_r, tty) => {
       if (!known.includes(tty)) return false;
       pressed.push(tty);
+      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
       return true;
     },
   };
@@ -55,7 +59,7 @@ async function setup(known: string[], shown: string | null = null) {
     broker,
     config,
     keys,
-    timing: { graceMs: 5, markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
+    timing: { markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
     transcriptPath: () => transcript,
   });
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
@@ -69,7 +73,7 @@ async function setup(known: string[], shown: string | null = null) {
       new AbortController().signal,
     );
   await hook("SessionStart");
-  await hook("UserPromptSubmit", { prompt: "Check the database and fix entries" });
+  await hook("UserPromptSubmit", { prompt });
   return { stopper, pressed, registry };
 }
 
@@ -84,7 +88,7 @@ test("Stop: Esc that lands in no tab of the session is an error, not a stop", as
 });
 
 test("Stop: a miss on the first tab, the next tab takes Esc, the prompt is back: the turn ends as stopped", async () => {
-  const { stopper, pressed, registry } = await setup(["/dev/ttys014"], "Check the database and fix entries");
+  const { stopper, pressed, registry } = await setup(["/dev/ttys014"], true);
   const result = await stopper.interrupt("s1", "d");
   expect(result.via).toBe("iterm");
   expect(pressed).toEqual(["/dev/ttys014"]);
@@ -100,7 +104,7 @@ test("Stop: no marker and no prompt back on the tab: the turn keeps working", as
 });
 
 test("Stop, then a send with no marker in the transcript: only the second text is typed", async () => {
-  const { stopper, registry } = await setup(["/dev/ttys014"], "Check the database and fix entries");
+  const { stopper, registry } = await setup(["/dev/ttys014"], true);
   await stopper.interrupt("s1", "d");
   const { ops, log } = tab("Check the database and fix entries");
   await deliver(registry.get("s1") as SessionRecord, "Now it works.", send, ops);

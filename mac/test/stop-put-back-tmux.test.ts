@@ -23,12 +23,15 @@ const PROMPT = "Check the database and fix entries";
 const send = { idleSeconds: null, userTypingNow: false, preferTyping: true } as const;
 const TMUX: HookEnv = { tmux: "/tmp/tmux.sock,1,0", tmuxPane: "%1", claudePid: 4242 };
 
-/** A working session in tmux; the pane shows `shown` after Esc (an empty transcript: no interrupt marker). */
-async function setup(shown: string) {
+/** A working session in tmux whose prompt is in the transcript, with no interrupt marker; after Esc the snapshot reports it idle when `putBack`. */
+async function setup(putBack: boolean) {
   const dir = mkdtempSync(join(tmpdir(), "relay-putback-"));
   dirs.push(dir);
   const transcript = join(dir, "t.jsonl");
-  writeFileSync(transcript, "");
+  writeFileSync(
+    transcript,
+    `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: PROMPT } })}\n`,
+  );
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
@@ -36,8 +39,9 @@ async function setup(shown: string) {
   const config = { previewChars: 600 } as RelayConfig;
   const keys: KeyOps = {
     pty: async () => ({ ok: false, reason: "not_foreground" }),
-    tmux: async () => {},
-    tmuxScreen: async () => screenOf(shown),
+    tmux: async () => {
+      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
+    },
     tmuxPaneTty: async () => "/dev/ttys010",
     routes: () => [],
     ttyOf: async () => "/dev/ttys010",
@@ -51,7 +55,7 @@ async function setup(shown: string) {
     broker,
     config,
     keys,
-    timing: { graceMs: 5, markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
+    timing: { markerMs: 100, inboxMs: 50, pollMs: 10, repeatMs: 2000 },
     transcriptPath: () => transcript,
   });
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
@@ -70,20 +74,20 @@ async function setup(shown: string) {
 }
 
 test("Stop in tmux right after sending: the prompt is back, so the turn is stopped", async () => {
-  const { stopper, registry } = await setup(PROMPT);
+  const { stopper, registry } = await setup(true);
   const result = await stopper.interrupt("s1", "d");
-  expect(result.via).toBe("tmux");
+  expect(result).toMatchObject({ via: "tmux", putBack: true });
   expect(registry.get("s1")?.status).toBe("idle");
 });
 
 test("Stop in tmux with no prompt back and no marker: the turn keeps working", async () => {
-  const { stopper, registry } = await setup("");
+  const { stopper, registry } = await setup(false);
   await stopper.interrupt("s1", "d");
   expect(registry.get("s1")?.status).toBe("working");
 });
 
 test("after Stop in tmux, the put-back prompt is cleared with Ctrl+C, not stashed", async () => {
-  const { stopper, registry } = await setup(PROMPT);
+  const { stopper, registry } = await setup(true);
   await stopper.interrupt("s1", "d");
   const log: string[] = [];
   let prompt = PROMPT;
