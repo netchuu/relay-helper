@@ -570,6 +570,38 @@ describe("state", () => {
     });
   });
 
+  test("Esc at the computer while the session still shows working: the quick sweep ends the turn as stopped", async () => {
+    const s = setup();
+    await s.working("s1", TMUX, "typed at the Mac");
+    s.tx(text("Partial."));
+    s.stopper.sweepInterrupted();
+    expect(s.turnsDone()).toEqual([]);
+    expect(s.registry.get("s1")?.status).toBe("working");
+    s.tx(text("Partial."), marker());
+    s.stopper.sweepInterrupted();
+    s.stopper.sweepInterrupted();
+    const done = s.turnsDone();
+    expect(done).toHaveLength(1);
+    expect(done[0]).toMatchObject({ stopped: true, summary: "Partial.", prompt: "typed at the Mac" });
+    expect(s.registry.get("s1")?.status).toBe("idle");
+    expect(s.openTurn("s1")).toBeNull();
+    expect(s.keyCount()).toBe(0);
+  });
+
+  test("Esc at the computer with a background shell still running: the quick sweep still stops the turn", async () => {
+    const s = setup();
+    await s.working("s1", TMUX, "typed at the Mac");
+    await s.hook("PreToolUse", "s1", {
+      tool_name: "Bash",
+      tool_input: { command: "sleep 600", run_in_background: true },
+    });
+    s.tx(text("Started it."), marker());
+    s.stopper.sweepInterrupted();
+    expect(s.turnsDone()).toHaveLength(1);
+    expect(s.turnsDone()[0]).toMatchObject({ stopped: true });
+    expect(s.registry.get("s1")?.status).toBe("idle");
+  });
+
   test("a prompt that didn't fit the context and got no Stop: a sweep ends the turn saying the context is full", async () => {
     const s = setup();
     resetUsage();

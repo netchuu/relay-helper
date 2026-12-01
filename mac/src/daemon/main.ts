@@ -245,6 +245,7 @@ export async function runDaemon(): Promise<void> {
     ),
     setInterval(() => events.prune(7 * 86_400_000), 3_600_000),
     setInterval(sweepAttachments, 10 * 60_000),
+    setInterval(() => stopper.sweepInterrupted(), 2_000),
   ];
   if (claudeBin) {
     const reconcile = () =>

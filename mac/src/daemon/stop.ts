@@ -126,6 +126,8 @@ export class TurnStopper {
   >();
   /** The transcript's size and mtime when a sweep last read it for a turn: unchanged, nothing new to find. */
   private readonly swept = new Map<string, string>();
+  /** The same for sweepInterrupted, which looks at working sessions' turns. */
+  private readonly watched = new Map<string, string>();
   private readonly t: Timing;
   private readonly keys: KeyOps;
   private readonly inbox: (socketPath: string, token: string | null, text: string) => Promise<void>;
@@ -330,6 +332,29 @@ export class TurnStopper {
         // A Stop hook was missed (the helper was down): Claude finished, and nothing came after the answer.
         this.endStopped(r.id, info, false);
       } else if (stamp !== null && !info?.finished) this.swept.set(r.id, stamp); // finished: wait out the quiet time
+    }
+  }
+
+  /**
+   * Esc at the computer, seen within seconds: a working session's open turn whose transcript now holds the
+   * interrupt marker. Needs no reconcile, so a background shell that keeps `claude agents` busy doesn't hide it.
+   */
+  sweepInterrupted(): void {
+    const rows = this.d.db
+      .query(
+        `SELECT t.id, t.session_id, t.started_at, t.prompt FROM turns t JOIN sessions s ON s.id = t.session_id
+         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL AND s.status = 'working'`,
+      )
+      .all() as { id: string; session_id: string; started_at: number; prompt: string | null }[];
+    const open = new Set(rows.map((r) => r.id));
+    for (const id of this.watched.keys()) if (!open.has(id)) this.watched.delete(id);
+    for (const r of rows) {
+      if (this.inflight.has(r.session_id)) continue;
+      const stamp = this.transcriptStamp(r.session_id);
+      if (stamp === null || this.watched.get(r.id) === stamp) continue;
+      this.watched.set(r.id, stamp);
+      const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
+      if (info?.interrupted) this.endStopped(r.id, info);
     }
   }
 
