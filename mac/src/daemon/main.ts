@@ -272,7 +272,13 @@ export async function runDaemon(): Promise<void> {
         looking = true;
         void takeSnapshot(ledger, () => listAgents(claudeBin))
           .then((ok) => {
-            if (ok) shadow.check(registry.list(true));
+            if (!ok) return;
+            shadow.check(registry.list(true));
+            stopper.sweep(
+              ledger
+                .ids()
+                .filter((id) => ledger.get(id)?.source === "snapshot" && ledger.status(id) === "idle"),
+            );
           })
           .catch((err) => log.debug("ledger", { err: errMessage(err) }))
           .finally(() => {

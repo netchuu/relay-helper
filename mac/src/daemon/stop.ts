@@ -128,6 +128,17 @@ const DIED_WINDOW_MS = 24 * 3_600_000;
 const DIED_NOTE = "Claude Code stopped before it finished.";
 const withDiedNote = (text: string) => (text.trim() ? `${text.trimEnd()}\n\n${DIED_NOTE}` : DIED_NOTE);
 
+const PUT_BACK_MIN_MS = 1_000;
+
+/** The transcript holds the prompt and nothing Claude did after it. */
+const unanswered = (info: NonNullable<ReturnType<typeof interruptedTurn>>) =>
+  !info.finished &&
+  !info.text &&
+  info.toolCalls === 0 &&
+  info.messages.length === 0 &&
+  info.steps.length === 0 &&
+  info.thoughts.length === 0;
+
 interface OpenTurn {
   id: string;
   started_at: number | null;
@@ -330,15 +341,17 @@ export class TurnStopper {
 
   /**
    * Esc pressed at the computer: no hook says so, but `claude agents` reports the session idle (reconcile) and
-   * the transcript has the marker. Ends those open turns as stopped.
+   * the transcript has the marker. Ends those open turns as stopped. `idleIds` are sessions the agents snapshot
+   * reports idle before the registry has caught up.
    */
-  sweep(): void {
+  sweep(idleIds: string[] = []): void {
     const rows = this.d.db
       .query(
         `SELECT t.id, t.session_id, t.started_at, t.prompt FROM turns t JOIN sessions s ON s.id = t.session_id
-         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL AND s.status = 'idle'`,
+         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL
+         AND (s.status = 'idle' OR s.id IN (${idleIds.map(() => "?").join(",") || "NULL"}))`,
       )
-      .all() as { id: string; session_id: string; started_at: number; prompt: string | null }[];
+      .all(...idleIds) as { id: string; session_id: string; started_at: number; prompt: string | null }[];
     // The process died mid-turn: reconcile ended the session, and no hook will close the turn.
     const died = this.d.db
       .query(
@@ -366,10 +379,13 @@ export class TurnStopper {
         continue;
       }
       if (info?.interrupted) this.endStopped(r.id, info);
+      else if (info?.anchored && unanswered(info) && Date.now() - r.started_at >= PUT_BACK_MIN_MS)
+        this.endPutBack(r); // Esc right after sending: the prompt is back in the box and Claude never answered
       else if (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs) {
         // A Stop hook was missed (the helper was down): Claude finished, and nothing came after the answer.
         this.endStopped(r.id, info, false);
-      } else if (stamp !== null && !info?.finished) this.swept.set(r.id, stamp); // finished: wait out the quiet time
+      } else if (stamp !== null && !info?.finished && !(info?.anchored && unanswered(info)))
+        this.swept.set(r.id, stamp); // finished: wait out the quiet time; unanswered: a put-back writes nothing, so look again
     }
   }
 
@@ -396,6 +412,11 @@ export class TurnStopper {
       const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
       if (info?.interrupted && (info.anchored || !this.queuedBehind(r))) this.endStopped(r.id, info);
     }
+  }
+
+  private endPutBack(r: { id: string; session_id: string; prompt: string | null }): void {
+    this.endStopped(r.id, undefined, true, false, true);
+    notePutBack(r.session_id, r.prompt);
   }
 
   /** A turn typed during an earlier answer, which it closed unanswered: until its own prompt is written, a marker isn't its. */

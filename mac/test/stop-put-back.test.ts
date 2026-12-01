@@ -27,11 +27,12 @@ const screenFile = (name: string) => readFileSync(join(import.meta.dir, "fixture
 const PUT_BACK_AT_ONCE = screenFile("claude-2.1.333-stop-put-back-at-once.txt");
 const PUT_BACK_AFTER_1S = screenFile("claude-2.1.333-stop-put-back-after-1s.txt");
 const EMPTY_BOX = PUT_BACK_AT_ONCE.replace("❯ write a long poem about the sea", "❯");
+const BOX_CLEARED = PUT_BACK_AT_ONCE.replace(/^❯.*$/m, "❯");
 const PROMPT = "write a long poem about the sea";
 const TMUX: HookEnv = { tmux: "/tmp/tmux.sock,1,0", tmuxPane: "%1", claudePid: 4242 };
 
 /** A tmux session whose pane shows `shown` once Esc was pressed (before it, the box is empty). */
-function setup(shown: string) {
+function setup(shown: string, escapedAtTheMac = false) {
   const dir = mkdtempSync(join(tmpdir(), "relay-putback-"));
   dirs.push(dir);
   const transcript = join(dir, "t.jsonl");
@@ -43,7 +44,7 @@ function setup(shown: string) {
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const config = { previewChars: 600, preferTyping: true } as RelayConfig;
-  let escaped = false;
+  let escaped = escapedAtTheMac;
   const keys: KeyOps = {
     pty: async () => ({ ok: false, reason: "not_foreground" }),
     tmux: async () => {
@@ -153,4 +154,67 @@ test("Stop with no message typed lately doesn't wait", async () => {
     turn: 2000,
   });
   expect(Date.now() - started).toBeLessThan(200);
+});
+
+const userEntry = (prompt: string) =>
+  `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: prompt } })}\n`;
+
+test("A working turn whose prompt is back in the box is left alone until the session reports idle", async () => {
+  const s = setup(PUT_BACK_AT_ONCE, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  s.stopper.sweepInterrupted();
+  await Bun.sleep(50);
+  expect(s.done()).toEqual([]);
+  expect(s.registry.get("s1")?.status).toBe("working");
+});
+
+test("The agents snapshot reports the session idle at once: a later sweep still ends the turn as put back", async () => {
+  const s = setup(BOX_CLEARED, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  writeFileSync(s.transcript, userEntry(PROMPT));
+  s.registry.setStatus("s1", "idle");
+  s.stopper.sweep();
+  expect(s.turnsLeft()).toHaveLength(1);
+  await Bun.sleep(1100);
+  s.stopper.sweep();
+  expect(s.done()).toMatchObject([{ prompt: PROMPT, stopped: true, putBack: true }]);
+  expect(s.turnsLeft()).toEqual([]);
+});
+
+test("A session only the snapshot calls idle ends its unanswered turn as put back", async () => {
+  const s = setup(BOX_CLEARED, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  writeFileSync(s.transcript, userEntry(PROMPT));
+  await Bun.sleep(1100);
+  s.stopper.sweep(["s1"]);
+  expect(s.done()).toMatchObject([{ prompt: PROMPT, stopped: true, putBack: true }]);
+  expect(s.turnsLeft()).toEqual([]);
+});
+
+test("Working, same text typed again, empty transcript: nothing ends without an idle report", async () => {
+  const s = setup(PUT_BACK_AT_ONCE, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  s.stopper.sweepInterrupted();
+  s.stopper.sweep();
+  await Bun.sleep(50);
+  expect(s.turnsLeft()).toHaveLength(1);
+});
+
+test("An idle session whose turn was answered keeps the answer's turn", async () => {
+  const s = setup(BOX_CLEARED, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  writeFileSync(
+    s.transcript,
+    userEntry(PROMPT) +
+      `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content: [{ type: "text", text: "The sea," }] } })}\n`,
+  );
+  s.registry.setStatus("s1", "idle");
+  await Bun.sleep(1100);
+  s.stopper.sweep();
+  expect(s.done().filter((t) => t.putBack)).toEqual([]);
 });
