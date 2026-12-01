@@ -597,6 +597,12 @@ export class Registry {
     return row.n > 0 && row.open === 0;
   }
 
+  private hasOpenTurn(sessionId: string): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM turns WHERE session_id = ? AND ended_at IS NULL LIMIT 1")
+      .get(sessionId);
+  }
+
   /** Without `claude agents`: a session whose process is gone has ended; "working" with nothing written for half an hour was left open. */
   private sweep(): void {
     for (const s of this.list()) {
@@ -768,8 +774,12 @@ export class Registry {
       this.db.query("UPDATE sessions SET kind = ? WHERE id = ?").run(kind, s.sessionId);
       const times = this.correctTimes(session, s.startedAt);
       // "busy" with nothing written for half an hour is a session left open, not one working: it
-      // belongs with the idle ones, not under Active.
-      const stale = times.lastActivity !== null && Date.now() - times.lastActivity > STALE_MS;
+      // belongs with the idle ones, not under Active. A turn still open is working: the clock includes
+      // time the Mac slept, when Claude Code wrote nothing.
+      const stale =
+        times.lastActivity !== null &&
+        Date.now() - times.lastActivity > STALE_MS &&
+        !this.hasOpenTurn(s.sessionId);
       const reported: SessionStatus | null =
         s.status === "busy" ? "working" : s.status === "idle" ? "idle" : null;
       // "busy" also covers background shells left running after the turn ended: with recorded turns and none open, it's idle.
