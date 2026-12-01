@@ -212,6 +212,8 @@ const MIGRATIONS: string[] = [
   `CREATE TABLE IF NOT EXISTS turn_agent_stops (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL, stopped INTEGER);`,
   // 29: the phone's commands by their cmdId (commands.ts): started before the command runs, finished after, so an id never runs twice.
   `CREATE TABLE IF NOT EXISTS commands (cmd_id TEXT PRIMARY KEY, method TEXT NOT NULL, state TEXT NOT NULL, outcome_json TEXT, at INTEGER NOT NULL);`,
+  // 30: Claude Code's id of the turn a row stands for, one row per session and id. A table of its own, so it also runs on a database moved back to an older version.
+  `CREATE TABLE IF NOT EXISTS turn_prompt_ids (turn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, prompt_id TEXT NOT NULL, UNIQUE (session_id, prompt_id));`,
 ];
 
 /** The schema version a fully migrated database has. Tests compare with this, not a number. */

@@ -47,6 +47,7 @@ import {
   isSystemMessage,
   transcriptPathFor,
 } from "./transcript.ts";
+import { type ReaderTurn, TurnReader } from "./turnReader.ts";
 import type { TurnShadow } from "./turnShadow.ts";
 import {
   CONTEXT_FULL,
@@ -339,7 +340,7 @@ export class HookHandler {
   /** How long an echo waits for its output before it counts as a command that printed nothing; tests shorten it. */
   commandGraceMs = 1500;
   /** A notice held back during a running turn, by when it arrived (HELD_NOTICE_MS). */
-  private readonly heldNotice = new Map<string, number>();
+  private readonly heldNotice = new Map<string, { at: number; text: string; withId: boolean }>();
   /** The files the phone's newest message came with: a prompt of only those paths is that message's photos, not a new turn. */
   private readonly photoTurns = new Map<string, { paths: string[]; at: number }>();
   // A skipped path-only prompt: if Claude Code answers it as a turn of its own, a Stop with no open turn records it.
@@ -351,6 +352,8 @@ export class HookHandler {
    * to now is theirs, also what they did after those prompts' hooks came.
    */
   private readonly answeredAhead = new Set<string>();
+  /** Each session's transcript read by structure, to tell the turns Claude Code ran by their `prompt_id`. */
+  private readonly readers = new Map<string, TurnReader>();
 
   constructor(private readonly d: HookDeps) {
     this.steps = d.steps ?? new StepTracker(d.events);
@@ -543,8 +546,17 @@ export class HookHandler {
         this.d.broker.settleFromSessionEvent(sessionId, { hookEventName: event });
         // A notice while the turn is still running (no Stop yet) is part of that turn, not a new one: closing the
         // turn here would leave it without its answer and put the answer on a turn without a prompt.
-        if (system && !this.stopping.has(sessionId) && this.openTurn(sessionId)) {
-          this.heldNotice.set(sessionId, Date.now());
+        const promptId = str("prompt_id") ?? null;
+        const known = promptId ? this.turnByPromptId(sessionId, promptId) : null;
+        // With a prompt_id, a hook carrying the id of a turn that still runs is a prompt queued or a notice
+        // arriving inside it; the turn's own Stop says whether it ran as part of it or as a turn of its own.
+        const inRunningTurn = known !== null && known.ended_at === null;
+        if (
+          system &&
+          (inRunningTurn || (!promptId && !this.stopping.has(sessionId) && this.openTurn(sessionId)))
+        ) {
+          // The turn's Stop says whether the notice ran inside it; if not, it starts a turn of its own there.
+          this.heldNotice.set(sessionId, { at: Date.now(), text: raw, withId: inRunningTurn });
           return NO_OUTPUT;
         }
         // A session the helper runs has no keyboard: every prompt is the phone's, and several can be waiting.
@@ -596,6 +608,8 @@ export class HookHandler {
           attachmentIdsAtPaths(this.d.db, sessionId, typedPaths),
           typedSendId,
           agentStop ?? undefined,
+          undefined,
+          { promptId: known ? null : promptId, queued: inRunningTurn },
         );
         inboxStop?.finish();
         this.d.registry.setStatus(
@@ -717,9 +731,28 @@ export class HookHandler {
             if (after === false) this.skippedPhoto.delete(sessionId);
             else skipped.said = said;
           }
-          const ending = this.stopOwner(sessionId, picked, text, transcript, session.cwd);
-          if (ending) this.stopInterruptedAhead(sessionId, ending, transcript, session.cwd);
-          const turn = this.finishTurn(sessionId, ending, text, failed, transcript, session.cwd, line);
+          const byId = str("prompt_id")
+            ? this.endByPromptId(sessionId, str("prompt_id") ?? "", transcript, session.cwd)
+            : null;
+          let ending: OpenTurn | null;
+          if (byId) ending = byId.owner;
+          else {
+            ending = this.stopOwner(sessionId, picked, text, transcript, session.cwd);
+            if (ending) this.stopInterruptedAhead(sessionId, ending, transcript, session.cwd);
+          }
+          const turn = this.finishTurn(
+            sessionId,
+            ending,
+            text,
+            failed,
+            transcript,
+            session.cwd,
+            line,
+            undefined,
+            undefined,
+            byId?.window,
+          );
+          if (byId?.claim) this.claimPromptId(sessionId, turn.id, byId.claim);
           // Idle even with background shells still running (a dev server): the prompt waits for you. One finishing
           // starts a turn of its own.
           const next = this.openTurn(sessionId);
@@ -737,7 +770,15 @@ export class HookHandler {
           // A notice held back just before this Stop was the next turn after all: it starts now.
           const held = this.heldNotice.get(sessionId);
           this.heldNotice.delete(sessionId);
-          if (held !== undefined && stopAt - held < HELD_NOTICE_MS && !(next && next.id !== turn.id)) {
+          const stopId = str("prompt_id");
+          const reader = stopId && transcript ? this.readerTurn(sessionId, transcript, stopId) : undefined;
+          // With ids the transcript says whether the notice merged into the turn, however long ago it came.
+          const runs =
+            held !== undefined &&
+            (held.withId && reader
+              ? !reader.merged.some((m) => samePrompt(m, held.text))
+              : stopAt - held.at < HELD_NOTICE_MS);
+          if (runs && !(next && next.id !== turn.id)) {
             this.beginTurn(sessionId, "", transcript, session.cwd);
             this.d.registry.setStatus(sessionId, "working");
           }
@@ -777,6 +818,7 @@ export class HookHandler {
         this.messages.clear(sessionId);
         forgetUsage(sessionId);
         this.d.suggestions?.clear(sessionId);
+        this.readers.delete(sessionId);
         this.d.registry.setStatus(sessionId, "ended", {
           endReason:
             endedBefore?.status === "ended" && endedBefore.endReason
@@ -1140,8 +1182,9 @@ export class HookHandler {
     sendId?: string,
     agentStop?: TurnAgentStop,
     startedAt?: number,
+    ids?: TurnIds,
   ): string {
-    const started = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop, startedAt);
+    const started = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop, startedAt, ids);
     const { turnId } = started;
     this.steps.turnStarted(sessionId, turnId);
     // The turn's own start time, so live and finished thinking lines are timed from the same moment.
@@ -1156,16 +1199,20 @@ export class HookHandler {
     sendId?: string,
     agentStop?: TurnAgentStop,
     at?: number,
+    ids?: TurnIds,
   ): { turnId: string; startedAt: number } {
     const now = at ?? Date.now();
-    this.d.db
-      .query("UPDATE turns SET ended_at = ? WHERE session_id = ? AND ended_at IS NULL")
-      .run(now, sessionId);
+    // A prompt queued inside a running turn leaves that turn open: its Stop closes both.
+    if (!ids?.queued)
+      this.d.db
+        .query("UPDATE turns SET ended_at = ? WHERE session_id = ? AND ended_at IS NULL")
+        .run(now, sessionId);
     const turnId = newId("t");
     const shown = redact(prompt);
     this.d.db
       .query("INSERT INTO turns (id, session_id, prompt, started_at) VALUES (?, ?, ?, ?)")
       .run(turnId, sessionId, shown, now);
+    if (ids?.promptId) this.claimPromptId(sessionId, turnId, ids.promptId);
     recordTurnAttachments(this.d.db, turnId, attachmentIds);
     if (agentStop)
       this.d.db
@@ -1269,9 +1316,95 @@ export class HookHandler {
   private openTurn(sessionId: string): OpenTurn | null {
     return this.d.db
       .query(
-        "SELECT id, prompt, started_at FROM turns WHERE session_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+        "SELECT id, prompt, started_at FROM turns WHERE session_id = ? AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
       )
       .get(sessionId) as OpenTurn | null;
+  }
+
+  private turnByPromptId(
+    sessionId: string,
+    promptId: string,
+  ): (OpenTurn & { ended_at: number | null }) | null {
+    return this.d.db
+      .query(
+        "SELECT turns.id, prompt, started_at, ended_at FROM turns JOIN turn_prompt_ids ON turn_id = turns.id WHERE turns.session_id = ? AND prompt_id = ?",
+      )
+      .get(sessionId, promptId) as (OpenTurn & { ended_at: number | null }) | null;
+  }
+
+  private claimPromptId(sessionId: string, turnId: string, promptId: string): void {
+    this.d.db
+      .query("INSERT OR IGNORE INTO turn_prompt_ids (turn_id, session_id, prompt_id) VALUES (?, ?, ?)")
+      .run(turnId, sessionId, promptId);
+  }
+
+  private readerTurn(sessionId: string, transcript: string, promptId: string): ReaderTurn | undefined {
+    let reader = this.readers.get(sessionId);
+    if (!reader) {
+      reader = new TurnReader();
+      this.readers.set(sessionId, reader);
+    }
+    reader.read(transcript);
+    return reader.turns.find((t) => t.promptId === promptId);
+  }
+
+  /**
+   * The row a Stop with a `prompt_id` ends, and the part of the transcript that is its own. A prompt that merged
+   * into the turn is listed after it and the last of them holds the answer; a queued prompt that ran later has no
+   * row under its id yet, so it takes the oldest waiting prompt with the same words. Null: no way to tell, as for
+   * a turn that began before hooks carried the id, so the Stop is handled by the open turn.
+   */
+  private endByPromptId(
+    sessionId: string,
+    promptId: string,
+    transcript: string | null,
+    cwd: string | null,
+  ): { owner: OpenTurn | null; window?: TurnWindow; claim?: string } | null {
+    const reader = transcript ? this.readerTurn(sessionId, transcript, promptId) : undefined;
+    const own = this.turnByPromptId(sessionId, promptId);
+    const waiting = this.d.db
+      .query(
+        "SELECT id, prompt, started_at FROM turns WHERE session_id = ? AND ended_at IS NULL AND id NOT IN (SELECT turn_id FROM turn_prompt_ids) ORDER BY started_at, rowid",
+      )
+      .all(sessionId) as OpenTurn[];
+    const close = this.d.db.query("UPDATE turns SET ended_at = ? WHERE id = ? AND ended_at IS NULL");
+    const now = Date.now();
+    // Claude Code writes a turn's end entry after the Stop hook: without it, the turn reaches to the next turn or to now.
+    const after = reader && this.readers.get(sessionId)?.turns.find((t) => t.startedAt > reader.startedAt);
+    const until = reader ? (reader.endedAt ?? after?.startedAt ?? now) : undefined;
+    if (!own) {
+      if (!reader) return this.openTurn(sessionId) ? null : { owner: null, claim: promptId };
+      const row = waiting.find((r) => samePrompt(reader.prompt, r.prompt));
+      if (!row) return waiting.length > 0 ? null : { owner: null, claim: promptId };
+      // Turns with an id that began before this one and never got a Stop were cut off.
+      const earlier = this.d.db
+        .query(
+          "SELECT id, prompt, started_at FROM turns WHERE session_id = ? AND ended_at IS NULL AND id IN (SELECT turn_id FROM turn_prompt_ids) AND rowid < (SELECT rowid FROM turns WHERE id = ?)",
+        )
+        .all(sessionId, row.id) as OpenTurn[];
+      for (const r of earlier) {
+        const info =
+          transcript && r.started_at !== null
+            ? interruptedTurn(transcript, r.started_at, Number.POSITIVE_INFINITY, cwd, r.prompt)
+            : null;
+        if (info?.interrupted && this.d.stopper) this.d.stopper.endStopped(r.id, info);
+        else close.run(now, r.id);
+      }
+      return {
+        owner: row,
+        window: { prompt: row.prompt, startedAt: reader.startedAt, until },
+        claim: promptId,
+      };
+    }
+    const merged: OpenTurn[] = [];
+    const left = waiting.filter((r) => (r.started_at ?? 0) >= (own.started_at ?? 0));
+    for (const text of reader?.merged ?? []) {
+      const i = left.findIndex((r) => samePrompt(text, r.prompt));
+      if (i >= 0) merged.push(...left.splice(i, 1));
+    }
+    const owner = merged.at(-1) ?? own;
+    for (const r of [own, ...merged]) if (r.id !== owner.id) close.run(now, r.id);
+    return { owner, window: { prompt: own.prompt, startedAt: own.started_at, until } };
   }
 
   private finishTurn(
@@ -1284,6 +1417,7 @@ export class HookHandler {
     shown?: string,
     command?: TurnCommand,
     bash?: TurnBash,
+    window?: TurnWindow,
   ): Turn {
     const id = open?.id ?? newId("t");
     this.turnSends.delete(id);
@@ -1295,24 +1429,30 @@ export class HookHandler {
     // from its prompt to the next one. Otherwise everything since the last prompt.
     const next = this.openTurn(sessionId);
     const newer = next && next.id !== open?.id;
+    // The part of the transcript the turn reads: its own, when a Stop with a prompt_id says where it is.
+    const span =
+      open && window
+        ? { ...open, prompt: window.prompt, started_at: window.startedAt ?? open.started_at }
+        : open;
     const fromTranscript = !transcript
       ? null
       : // Unknown where this turn starts, and a newer one has begun: no safe part of the transcript to read.
         !open && newer
         ? null
-        : open?.started_at && newer
+        : span?.started_at && (newer || window?.until !== undefined)
           ? boundedTurn(
               transcript,
-              { ...open, started_at: open.started_at },
+              { ...span, started_at: span.started_at },
               // The next prompt's hook came while this turn still ran (it waits its turn): what was done after
               // that hook is this turn's too.
-              this.answeredAhead.delete(open.id)
-                ? Number.POSITIVE_INFINITY
-                : (next.started_at ?? Number.POSITIVE_INFINITY),
+              window?.until ??
+                (open && this.answeredAhead.delete(open.id)
+                  ? Number.POSITIVE_INFINITY
+                  : (next?.started_at ?? Number.POSITIVE_INFINITY)),
               cwd,
             )
           : // A turn begun on a notice was started with no prompt (UserPromptSubmit, above).
-            turnFromTranscript(transcript, open?.started_at ?? null, cwd, open?.prompt === "");
+            turnFromTranscript(transcript, span?.started_at ?? null, cwd, open?.prompt === "");
     const stats: TurnStats = fromTranscript?.stats ?? {
       durationMs: transcript && open?.started_at ? Date.now() - open.started_at : null,
       toolCalls: 0,
@@ -1427,6 +1567,31 @@ interface OpenTurn {
   id: string;
   prompt: string | null;
   started_at: number | null;
+}
+
+interface TurnIds {
+  /** Claude Code's id of the turn this row starts. */
+  promptId: string | null;
+  /** A prompt inside a turn that still runs. */
+  queued: boolean;
+}
+
+interface TurnWindow {
+  prompt: string | null;
+  startedAt: number | null;
+  until?: number;
+}
+
+const wordsOf = (text: string | null | undefined) =>
+  redact(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** The same prompt in the transcript and in a row: one may carry more after the words (attached file paths). */
+function samePrompt(transcriptText: string, rowText: string | null): boolean {
+  const a = wordsOf(transcriptText);
+  const b = wordsOf(rowText);
+  return a !== "" && b !== "" && (a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `));
 }
 
 /** A turn's stats, steps and messages from its own part of the transcript: from its prompt to `until`. */
