@@ -223,6 +223,32 @@ describe("session.resume", () => {
     expect(seen.at(-1)?.runsInHelper).toBe(true);
   });
 
+  test("a chat cleared with /clear takes a message again: resumed, delivered, and no longer replaced", async () => {
+    // Claude Code goes on in the new chat, so the old chat's pid is alive.
+    ended(ID, process.pid);
+    const NEW = "8d2e3f40-aaaa-bbbb-cccc-ddddeeeeffff";
+    ended(NEW, null, "idle");
+    db.query("INSERT INTO session_end_reasons (session_id, reason) VALUES (?, 'clear')").run(ID);
+    registry.link(ID, NEW);
+    const before = registry.get(ID);
+    expect(before).toMatchObject({ status: "ended", endReason: "clear", replacedBy: NEW });
+
+    const gone = (await call("session.send", { sessionId: ID, text: "pick this up" })) as {
+      error: { code: string; canResume?: true };
+    };
+    expect(gone.error).toMatchObject({ code: "not_found", canResume: true });
+    const res = (await call("session.resume", { sessionId: ID, text: "pick this up" })) as {
+      result: unknown;
+    };
+    expect(SessionResumed.parse(res.result)).toEqual({ via: "headless" });
+    await until(() => lines().length === 1);
+    expect(lines()).toEqual(["pick this up"]);
+    const after = registry.get(ID);
+    expect(after?.status).toBe("working");
+    expect(after?.endReason).toBeUndefined();
+    expect(after?.replacedBy).toBeUndefined();
+  });
+
   test("a later send goes to the same process", async () => {
     ended();
     await call("session.resume", { sessionId: ID, text: "first" });

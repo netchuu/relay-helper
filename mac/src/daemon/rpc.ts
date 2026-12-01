@@ -263,7 +263,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     if (d.headless.has(sessionId))
       throw new RpcFailure("conflict", "This session already runs in Relay. Send the message as a reply.");
     // Never a second copy of a session that is still alive: its terminal, app or editor has the process.
-    if (sessionAlive(session))
+    if (holdsProcess(session))
       throw new RpcFailure(
         "conflict",
         "This session is still running on the computer. Reply to it instead of continuing it again.",
@@ -899,10 +899,16 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
   const hasTranscript = d.hasTranscript ?? ((s: SessionRecord) => transcriptPathFor(s) !== null);
 
+  /** A cleared chat keeps the pid of the Claude Code process that went on in its successor, so that process is not its own. */
+  function holdsProcess(session: SessionRecord): boolean {
+    if (session.status === "ended" && session.endReason === "clear") return false;
+    return sessionAlive(session);
+  }
+
   /** The session has no live Claude Code process and its conversation is on disk: `session.resume` can continue it. */
   function canResume(session: SessionRecord): boolean {
     if (!d.headless || !d.claudeBin || d.headless.has(session.id)) return false;
-    if (sessionAlive(session)) return false;
+    if (holdsProcess(session)) return false;
     if (session.status !== "ended" && session.pid === null && !session.idleStopped) return false;
     return hasTranscript(session);
   }
