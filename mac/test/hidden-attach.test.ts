@@ -99,6 +99,23 @@ async function until(check: () => boolean, ms = 8000): Promise<void> {
   }
 }
 
+/** A clock the test advances by hand, so an idle window never depends on how fast the machine runs. */
+function fakeClock() {
+  let now = 0;
+  const pending = new Set<{ at: number; fn: () => void }>();
+  return {
+    schedule(fn: () => void, ms: number) {
+      const t = { at: now + ms, fn };
+      pending.add(t);
+      return () => void pending.delete(t);
+    },
+    advance(ms: number) {
+      now += ms;
+      for (const t of [...pending]) if (t.at <= now && pending.delete(t)) t.fn();
+    },
+  };
+}
+
 const opts: DeliverOptions = { userTypingNow: false, preferTyping: true };
 const typeOps: TypeOps = { ...defaultTypeOps, routes: () => [], sleep: async () => {} };
 
@@ -189,24 +206,30 @@ describe("a hidden attach for a daemon session with no viewer", () => {
   });
 
   test("the client is closed when idle, and the route says typed again afterwards", async () => {
-    const { session, hidden, registry } = setup([ROW], { idleMs: 80 });
+    const clock = fakeClock();
+    const { session, hidden, registry } = setup([ROW], { idleMs: 1000, schedule: clock.schedule });
     await hidden.open(UUID);
     expect(registry.get(UUID)?.ptySocket).not.toBeNull();
-    await until(() => !hidden.has(UUID));
+    clock.advance(999);
+    expect(hidden.has(UUID)).toBe(true);
+    clock.advance(1);
+    expect(hidden.has(UUID)).toBe(false);
     expect(registry.get(UUID)?.ptySocket).toBeNull();
     expect(publicSession(session()).replyRoute).toBe("typed");
   });
 
   test("messages within the idle window keep the client open", async () => {
-    const { session, hidden, read } = setup([ROW], { idleMs: 1200 });
+    const clock = fakeClock();
+    const { session, hidden, read } = setup([ROW], { idleMs: 1000, schedule: clock.schedule });
     expect(await deliver(session(), "one", opts, typeOps)).toEqual({ via: "pty" });
     for (let i = 0; i < 5; i++) {
-      await Bun.sleep(200);
+      clock.advance(900);
       expect(await deliver(session(), "again", opts, typeOps)).toEqual({ via: "pty" });
     }
     expect(hidden.has(UUID)).toBe(true);
     expect(read().match(/^attach /gm)).toHaveLength(1);
-    await until(() => !hidden.has(UUID));
+    clock.advance(1000);
+    expect(hidden.has(UUID)).toBe(false);
   });
 
   test("the session ending while attached closes the client and forgets the route", async () => {
@@ -254,17 +277,18 @@ describe("a hidden attach for a daemon session with no viewer", () => {
   });
 
   test("reading the screen opens nothing, and does not keep an open client alive", async () => {
-    const { session, hidden, read } = setup([ROW], { idleMs: 300 });
+    const clock = fakeClock();
+    const { session, hidden, read } = setup([ROW], { idleMs: 300, schedule: clock.schedule });
     const ops: TypeOps = { ...defaultTypeOps, ptyScreen: async () => "screen" };
     expect(await readScreen(session(), ops)).toBeUndefined();
     expect(hidden.has(UUID)).toBe(false);
     expect(read()).not.toContain("attach");
     await hidden.open(UUID);
-    const end = Date.now() + 2000;
-    while (hidden.has(UUID) && Date.now() < end) {
+    for (let i = 0; i < 5; i++) {
+      clock.advance(50);
       await readScreen(session(), ops);
-      await Bun.sleep(50);
     }
+    clock.advance(50);
     expect(hidden.has(UUID)).toBe(false);
   });
 });

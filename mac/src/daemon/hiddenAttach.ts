@@ -76,7 +76,7 @@ interface View {
   size: Size;
   /** The agent rows at open, which name the session for finding its viewers. */
   rows: Row[];
-  idle: ReturnType<typeof setTimeout>;
+  stopIdle: () => void;
   follow: ReturnType<typeof setInterval>;
   closing: boolean;
 }
@@ -91,7 +91,15 @@ export interface HiddenAttachOptions {
   sizeOf?: (tty: string) => Promise<Size | null>;
   dir?: string;
   idleMs?: number;
+  /** Runs `fn` after `ms` and returns what cancels it; a test drives it by hand. */
+  schedule?: (fn: () => void, ms: number) => () => void;
   followMs?: number;
+}
+
+function unrefTimer(fn: () => void, ms: number): () => void {
+  const t = setTimeout(fn, ms);
+  t.unref();
+  return () => clearTimeout(t);
 }
 
 /**
@@ -182,9 +190,8 @@ export class HiddenAttach {
   }
 
   private touch(view: View): void {
-    clearTimeout(view.idle);
-    view.idle = setTimeout(() => this.closeView(view), this.o.idleMs ?? IDLE_MS);
-    view.idle.unref();
+    view.stopIdle();
+    view.stopIdle = (this.o.schedule ?? unrefTimer)(() => this.closeView(view), this.o.idleMs ?? IDLE_MS);
   }
 
   private closeView(view: View): void {
@@ -194,7 +201,7 @@ export class HiddenAttach {
   private end(sessionId: string, view: View): void {
     if (view.closing) return;
     view.closing = true;
-    clearTimeout(view.idle);
+    view.stopIdle();
     clearInterval(view.follow);
     this.views.delete(sessionId);
     this.o.ptys.unregister(view.socket);
@@ -285,7 +292,7 @@ export class HiddenAttach {
       server,
       size: start,
       rows,
-      idle: setTimeout(() => {}, 0),
+      stopIdle: () => {},
       follow: setInterval(() => void this.follow(sessionId, view), this.o.followMs ?? FOLLOW_MS),
       closing: false,
     };
