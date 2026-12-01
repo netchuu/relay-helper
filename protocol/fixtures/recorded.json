@@ -369,5 +369,62 @@
         ]
       }
     ]
+  },
+  "queued-stop": {
+    "about": "Two prompts typed while an answer is being written, then Esc before it ends.",
+    "claudeVersion": "2.1.333",
+    "turns": [
+      {
+        "id": "tx:rec-queued-stop:025fbb2a-dcf6-4e7f-a4a3-77808906518a",
+        "sessionId": "rec-queued-stop",
+        "prompt": "Write a 1500 word story about a lighthouse keeper. Do not use any tools.",
+        "summary": "# The Last Watch at Cold Hollow Light\n\nFor thirty-one years, Ruth Anselm had climbed the one hundred and seven iron steps of Cold Hollow Light before sunset, and for thirty-one years she had never once counted them on the way down. …",
+        "fullLength": 4154,
+        "truncated": true,
+        "stats": {
+          "durationMs": 22867,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218400001,
+        "endedAt": 1794218422868,
+        "stopped": true,
+        "thoughts": [
+          {
+            "kind": "thinking",
+            "label": "Thought for 19s",
+            "at": 1794218419042,
+            "id": "956dd323-ac10-41d8-b47e-6e8a530e77c6",
+            "durationMs": 19041
+          }
+        ]
+      },
+      {
+        "id": "tx:rec-queued-stop:4bd5985a-9414-4ab4-bd3c-7f5623985cfc",
+        "sessionId": "rec-queued-stop",
+        "prompt": "Say B.",
+        "summary": "A.\nB.",
+        "fullLength": 5,
+        "truncated": false,
+        "stats": {
+          "durationMs": 1725,
+          "toolCalls": 0,
+          "filesEdited": []
+        },
+        "failed": false,
+        "startedAt": 1794218422903,
+        "endedAt": 1794218424628,
+        "thoughts": [
+          {
+            "kind": "thinking",
+            "label": "Thought for 2s",
+            "at": 1794218424617,
+            "id": "3b2af01a-b6b9-4e34-af63-771ec3b179c1",
+            "durationMs": 1714
+          }
+        ]
+      }
+    ]
   }
 }

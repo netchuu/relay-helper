@@ -13,6 +13,7 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { StepTracker } from "../src/daemon/steps.ts";
+import { TurnStopper } from "../src/daemon/stop.ts";
 import { phoneMessagesWithPhotos, transcriptTurns } from "../src/daemon/transcript.ts";
 
 const dirs: string[] = [];
@@ -53,7 +54,8 @@ function setup() {
   const messages = new MessageTracker(events, { pollMs: 0 });
   const presence = { noteLocalActivity() {} } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
-  const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps, messages });
+  const stopper = new TurnStopper({ db, events, registry, broker, config, steps, messages });
+  const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps, messages, stopper });
   const rpc = createRpc({ db, events, registry, broker, presence, config } as unknown as RpcDeps);
   const hook = (event: string, fields: Record<string, unknown> = {}) =>
     hooks.handle(
@@ -526,5 +528,35 @@ describe("a photo's path reported as its own prompt", () => {
     await typedPhoto(t, path);
     await t.hook("Stop", { last_assistant_message: "seen", transcript_path: path });
     expect(phoneMessagesWithPhotos(t.db, "s1")).toEqual([`look at this\n${photo}`]);
+  });
+});
+
+describe("recorded session: Esc while prompts are queued", () => {
+  test("the answer being written ends stopped, the queued prompts keep their order and carry no Stopped", async () => {
+    const t = setup();
+    const path = tempFile();
+    const [story, a, b] = userPrompts("queued-stop") as [string, string, string];
+    await t.hook("UserPromptSubmit", { prompt: story, transcript_path: path });
+    await Bun.sleep(5);
+    await t.hook("UserPromptSubmit", { prompt: a, transcript_path: path });
+    await Bun.sleep(5);
+    await t.hook("UserPromptSubmit", { prompt: b, transcript_path: path });
+    append(path, ...replayed("queued-stop"));
+    await t.hook("Stop", { last_assistant_message: "A.\nB.", transcript_path: path });
+    const turns = await t.turns();
+    expect(turns.map((x) => [x.prompt, x.stopped === true, x.summary === ""])).toEqual([
+      [story, true, false],
+      [a, false, true],
+      [b, false, false],
+    ]);
+    expect(turns[2]?.summary).toBe("A.\nB.");
+    // The shape the phone's tests replay (protocol/fixtures/queued-stop.json).
+    const fixture = JSON.parse(
+      readFileSync(join(import.meta.dir, "..", "..", "protocol", "fixtures", "queued-stop.json"), "utf8"),
+    ) as { type: string; turn?: { stopped?: boolean } }[];
+    const sent = t.events.since(0).filter((e) => e.type === "turn.started" || e.type === "turn.done");
+    expect(sent.map((e) => `${e.type} ${e.type === "turn.done" && e.turn.stopped === true}`)).toEqual(
+      fixture.map((e) => `${e.type} ${e.turn?.stopped === true}`),
+    );
   });
 });

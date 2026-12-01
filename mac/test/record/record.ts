@@ -241,6 +241,27 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "queued-stop",
+    about: "Two prompts typed while an answer is being written, then Esc before it ends.",
+    run: async (s) => {
+      const before = s.endedTurns();
+      s.type("Write a 1500 word story about a lighthouse keeper. Do not use any tools.");
+      await sleep(600);
+      s.enter();
+      await s.until("the answer to start", () => s.pane().includes("⏺"), 30_000);
+      for (const text of ["Say A.", "Say B."]) {
+        s.type(text);
+        await sleep(400);
+        s.enter();
+        await sleep(600);
+      }
+      await sleep(1500);
+      s.key("Escape");
+      await s.until("the interrupt", () => s.endedTurns() > before);
+      await sleep(4000);
+    },
+  },
+  {
     name: "failed-tool",
     about: "A tool that fails (a file that isn't there).",
     run: async (s) => {

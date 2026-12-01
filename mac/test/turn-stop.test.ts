@@ -588,6 +588,94 @@ describe("state", () => {
     expect(s.keyCount()).toBe(0);
   });
 
+  describe("Esc at the computer with prompts queued behind the answer", () => {
+    const recorded = () =>
+      readFileSync(join(import.meta.dir, "fixtures", "transcripts", "queued-stop.jsonl"), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+    // The story is written while it runs, before the prompts are typed; the marker and what follows come after them.
+    let storyAt = 0;
+    const written = (upTo: number) =>
+      recorded()
+        .slice(0, upTo)
+        .map((e, i) => ({ ...e, timestamp: new Date(i < 3 ? storyAt + i : Date.now() + i).toISOString() }));
+    const queued = async () => {
+      const s = setup();
+      const [story = "", a = "", b = ""] = recorded()
+        .map((e) => (e.message as { content?: unknown } | undefined)?.content)
+        .filter((c): c is string => typeof c === "string");
+      await s.hook("SessionStart", "s1", {}, TMUX);
+      for (const prompt of [story, a, b]) {
+        await s.hook("UserPromptSubmit", "s1", { prompt }, TMUX);
+        storyAt ||= Date.now();
+        await Bun.sleep(20);
+      }
+      const rows = () =>
+        (
+          s.db.query("SELECT prompt, stopped FROM turns ORDER BY rowid").all() as {
+            prompt: string;
+            stopped: number;
+          }[]
+        ).map((r) => [r.prompt, r.stopped === 1]);
+      return { s, story, a, b, rows };
+    };
+
+    test("a sweep right after the marker ends the story, not a queued prompt", async () => {
+      const { s, story, a, b, rows } = await queued();
+      s.tx(...written(4));
+      s.stopper.sweepInterrupted();
+      expect(rows()).toEqual([
+        [story, true],
+        [a, false],
+        [b, false],
+      ]);
+      expect(s.turnsDone().find((t) => t.stopped)?.summary).toMatch(/lighthouse|Cold Hollow/);
+    });
+
+    test("a second sweep before the prompts are written leaves the queued ones alone", async () => {
+      const { s, story, a, b, rows } = await queued();
+      s.tx(...written(4));
+      s.stopper.sweepInterrupted();
+      await Bun.sleep(5);
+      s.tx(...written(4), { ...recorded()[2], timestamp: new Date().toISOString() });
+      s.stopper.sweepInterrupted();
+      expect(rows()).toEqual([
+        [story, true],
+        [a, false],
+        [b, false],
+      ]);
+    });
+
+    test("a sweep between the two queued prompts leaves the last one open", async () => {
+      const { s, story, a, b, rows } = await queued();
+      s.tx(...written(5));
+      s.stopper.sweepInterrupted();
+      expect(rows()).toEqual([
+        [story, true],
+        [a, false],
+        [b, false],
+      ]);
+      await Bun.sleep(5);
+      s.tx(...written(5));
+      s.stopper.sweepInterrupted();
+      expect(rows()).toEqual([
+        [story, true],
+        [a, false],
+        [b, false],
+      ]);
+      await Bun.sleep(5);
+      s.tx(...written(6));
+      s.stopper.sweepInterrupted();
+      expect(rows()).toEqual([
+        [story, true],
+        [a, false],
+        [b, false],
+      ]);
+      expect(s.openTurn("s1")).not.toBeNull();
+    });
+  });
+
   test("Esc at the computer with a background shell still running: the quick sweep still stops the turn", async () => {
     const s = setup();
     await s.working("s1", TMUX, "typed at the Mac");

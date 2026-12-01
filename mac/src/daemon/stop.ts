@@ -45,6 +45,7 @@ const NO_TURN_INFO: NonNullable<ReturnType<typeof interruptedTurn>> = {
   messages: [],
   finished: false,
   lastAt: null,
+  anchored: false,
 };
 
 /** The phone's Stop: interrupts the turn like Esc and ends it as stopped, since Claude Code runs no hook after one. */
@@ -353,9 +354,47 @@ export class TurnStopper {
       const stamp = this.transcriptStamp(r.session_id);
       if (stamp === null || this.watched.get(r.id) === stamp) continue;
       this.watched.set(r.id, stamp);
+      // The marker lands before the queued prompts: until the open turn's own prompt is written, it reads the earlier turn's marker as its own.
+      if (this.endInterruptedAhead(r.session_id, r)) continue;
       const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
-      if (info?.interrupted) this.endStopped(r.id, info);
+      if (info?.interrupted && (info.anchored || !this.queuedBehind(r))) this.endStopped(r.id, info);
     }
+  }
+
+  /** A turn typed during an earlier answer, which it closed unanswered: until its own prompt is written, a marker isn't its. */
+  private queuedBehind(turn: OpenTurn): boolean {
+    return (
+      this.d.db
+        .query(
+          "SELECT 1 FROM turns WHERE session_id = (SELECT session_id FROM turns WHERE id = ?) AND ended_at = ? AND rowid < (SELECT rowid FROM turns WHERE id = ?)",
+        )
+        .get(turn.id, turn.started_at, turn.id) !== null
+    );
+  }
+
+  /**
+   * Prompts typed during an answer close it unanswered. Esc then cut that answer off, and the queued prompts run
+   * on: the earlier turn ends stopped while the open one keeps going. Returns the id of the turn it ended.
+   */
+  private endInterruptedAhead(sessionId: string, open: OpenTurn): string | null {
+    const chain: OpenTurn[] = [];
+    for (let last = open; last.started_at !== null; ) {
+      const before = this.d.db
+        .query(
+          "SELECT id, started_at, prompt FROM turns WHERE session_id = ? AND rowid < (SELECT rowid FROM turns WHERE id = ?) AND ended_at = ? AND full_text IS NULL AND stopped = 0 ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(sessionId, last.id, last.started_at) as OpenTurn | null;
+      if (!before?.started_at) break;
+      chain.push(before);
+      last = before;
+    }
+    // Oldest first, one per look, and only a turn whose own prompt is written: the marker comes before the queued prompts.
+    for (const turn of chain.reverse()) {
+      const info = this.transcriptInfo(sessionId, turn.started_at as number, undefined, turn.prompt);
+      if (info?.interrupted && (info.anchored || !this.queuedBehind(turn)))
+        return this.endStopped(turn.id, info);
+    }
+    return null;
   }
 
   /** Ends a turn as failed (its process stopped or reported an error); raises no push of its own. */
@@ -473,6 +512,8 @@ export class TurnStopper {
     let unreadable = true;
     while (Date.now() < end) {
       await Bun.sleep(this.t.pollMs);
+      const cut = this.endInterruptedAhead(sessionId, open);
+      if (cut) return { landed: true, turnId: cut };
       const info = open.started_at
         ? this.transcriptInfo(sessionId, open.started_at, undefined, open.prompt)
         : null;

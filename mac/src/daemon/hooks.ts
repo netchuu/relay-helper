@@ -702,6 +702,7 @@ export class HookHandler {
             else skipped.said = said;
           }
           const ending = this.stopOwner(sessionId, picked, text, transcript, session.cwd);
+          if (ending) this.stopInterruptedAhead(sessionId, ending, transcript, session.cwd);
           const turn = this.finishTurn(sessionId, ending, text, failed, transcript, session.cwd, line);
           // Idle even with background shells still running (a dev server): the prompt waits for you. One finishing
           // starts a turn of its own.
@@ -1205,6 +1206,27 @@ export class HookHandler {
     const own = interruptedTurn(transcript, picked.started_at, Number.POSITIVE_INFINITY, cwd, picked.prompt);
     if (own?.messages.some(same)) return picked;
     return before;
+  }
+
+  /** Esc cut a turn off while later prompts waited: that turn, closed unanswered by the next prompt, ends stopped. */
+  private stopInterruptedAhead(
+    sessionId: string,
+    owner: OpenTurn,
+    transcript: string | null,
+    cwd: string | null,
+  ): void {
+    if (!transcript || !this.d.stopper) return;
+    for (const earlier of this.unansweredUpTo(sessionId, owner)) {
+      if (earlier.id === owner.id || earlier.started_at === null) continue;
+      const info = interruptedTurn(
+        transcript,
+        earlier.started_at,
+        Number.POSITIVE_INFINITY,
+        cwd,
+        earlier.prompt,
+      );
+      if (info?.interrupted) this.d.stopper.endStopped(earlier.id, info);
+    }
   }
 
   /**

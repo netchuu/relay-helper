@@ -38,5 +38,10 @@
     "about": "A text, a message typed at the Mac and a photo's path, all typed while an answer is being written.",
     "claudeVersion": "2.1.332",
     "recordedAt": "2026-11-30"
+  },
+  "queued-stop": {
+    "about": "Two prompts typed while an answer is being written, then Esc before it ends.",
+    "claudeVersion": "2.1.333",
+    "recordedAt": "2026-12-01"
   }
 }

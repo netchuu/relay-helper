@@ -42,6 +42,7 @@ describe("the recordings", () => {
         "plain",
         "queued-pair",
         "queued-photo",
+        "queued-stop",
         "stop",
         "subagent",
       ].sort(),
@@ -135,6 +136,16 @@ describe("Stop mid-answer, then a new prompt", () => {
     );
     expect(b?.interrupted).toBe(false);
     expect(b?.text).toBe("OK.");
+  });
+});
+
+describe("Esc with two prompts queued", () => {
+  test("history: the answer in progress is stopped and the answer that follows is not", () => {
+    const turns = turnsOf("queued-stop");
+    expect(turns[0]?.stopped).toBe(true);
+    expect(turns[0]?.prompt).toMatch(/^Write/);
+    expect(turns.at(-1)?.stopped).toBeFalsy();
+    expect(turns.at(-1)?.summary).toBe("A.\nB.");
   });
 });
 

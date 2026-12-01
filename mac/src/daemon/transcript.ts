@@ -325,6 +325,8 @@ export function interruptedTurn(
   /** The last entry is Claude's finished answer with nothing after it (no interrupt marker); `lastAt` is when it was written. */
   finished: boolean;
   lastAt: number | null;
+  /** The turn's own prompt entry was found, so the window starts at it and not at a guess. */
+  anchored: boolean;
 } | null {
   let lines: string[];
   try {
@@ -353,6 +355,7 @@ export function interruptedTurn(
     messages: [],
     finished: false,
     lastAt: null,
+    anchored: false,
   };
   // Entries up to the previous turn's last belong to it, so its prompt can't anchor this one even with the same text.
   let boundary = -1;
@@ -465,6 +468,7 @@ export function interruptedTurn(
     messages,
     finished,
     lastAt,
+    anchored: anchor !== -1,
   };
 }
 

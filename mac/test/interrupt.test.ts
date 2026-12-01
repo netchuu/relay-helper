@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -279,6 +279,62 @@ describe("session.interrupt: Esc in the terminal", () => {
       stopped: number;
     };
     expect(row.stopped).toBe(1);
+  });
+
+  test("Stop with two prompts queued, recorded: the answer in progress is stopped, the queued ones are not", async () => {
+    const { hook, rpc, keys, turnsDone, tx } = setup();
+    const recorded = readFileSync(
+      join(import.meta.dir, "fixtures", "transcripts", "queued-stop.jsonl"),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    await hook("SessionStart", "s1", {}, TMUX);
+    for (const e of recorded)
+      if (e.type === "user" && typeof e.message.content === "string")
+        await hook("UserPromptSubmit", "s1", { prompt: e.message.content }, TMUX);
+    const pending = rpc("session.interrupt", { sessionId: "s1" }, "device:d1");
+    await waitFor(() => keys.tmux.length === 1, 30_000, "the Escape to reach tmux");
+    tx(...recorded.map((e, i) => ({ ...e, timestamp: new Date(Date.now() + i).toISOString() })));
+    const out = (await pending) as { result: { turnId: string | null } };
+    const [stopped] = turnsDone();
+    expect(out.result.turnId).toBe(stopped?.id as string);
+    expect(stopped).toMatchObject({ stopped: true });
+    expect(stopped?.prompt).toMatch(/lighthouse keeper/);
+    expect(turnsDone()).toHaveLength(1);
+  });
+
+  test("Stop in the gap after the marker, before the queued prompts are written: the story ends, not the last prompt", async () => {
+    const { hook, rpc, keys, turnsDone, tx } = setup();
+    const recorded = readFileSync(
+      join(import.meta.dir, "fixtures", "transcripts", "queued-stop.jsonl"),
+      "utf8",
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    await hook("SessionStart", "s1", {}, TMUX);
+    for (const e of recorded)
+      if (e.type === "user" && typeof e.message.content === "string")
+        await hook("UserPromptSubmit", "s1", { prompt: e.message.content }, TMUX);
+    const pending = rpc("session.interrupt", { sessionId: "s1" }, "device:d1");
+    await waitFor(() => keys.tmux.length === 1, 30_000, "the Escape to reach tmux");
+    const cut = recorded.findIndex(
+      (e) => e.type === "user" && JSON.stringify(e.message.content).includes("Request interrupted"),
+    );
+    // The story was written before the prompts were typed; only the marker comes after them.
+    tx(
+      ...recorded.slice(0, cut + 1).map((e, i) => ({
+        ...e,
+        timestamp: new Date(Date.now() + (i < cut ? i - 5000 : 0)).toISOString(),
+      })),
+    );
+    const out = (await pending) as { result: { turnId: string | null } };
+    const [stopped] = turnsDone();
+    expect(out.result.turnId).toBe(stopped?.id as string);
+    expect(stopped?.prompt).toMatch(/lighthouse keeper/);
+    expect(turnsDone()).toHaveLength(1);
   });
 
   test("relay shell comes first; one from before key requests (bad_request) falls through to tmux", async () => {

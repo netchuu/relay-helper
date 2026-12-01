@@ -1142,6 +1142,35 @@ const queuedPrompts = z.array(RelayEvent).parse([
   },
 ]);
 
+// queued-stop: the same with Esc pressed during the answer (the recorded `queued-stop` session): the answer ends
+// stopped with its partial text, the first queued prompt ends with no event, the last carries the answer.
+const queuedStop = z.array(RelayEvent).parse([
+  { seq: 1, ts: now, ...queuedStarted("t_s1", "Write a 1500 word story about a lighthouse keeper.", now) },
+  { seq: 2, ts: now + 4000, ...queuedStarted("t_s2", "Say A.", now + 4000) },
+  { seq: 3, ts: now + 4001, ...queuedStarted("t_s3", "Say B.", now + 4001) },
+  {
+    seq: 4,
+    ts: now + 4100,
+    type: "turn.done",
+    turn: {
+      ...queuedTurn(
+        "t_s1",
+        "Write a 1500 word story about a lighthouse keeper.",
+        "The Last Watch",
+        now,
+        now + 4000,
+      ),
+      stopped: true,
+    },
+  },
+  {
+    seq: 5,
+    ts: now + 5100,
+    type: "turn.done",
+    turn: queuedTurn("t_s3", "Say B.", "A.\nB.", now + 4001, now + 5100),
+  },
+]);
+
 // Choosing the model from the phone (session.model): the session shows its model and effort once known.
 const model = {
   session: Session.parse({ ...session, model: "Fable 5.2", effort: "medium" }),
@@ -1708,4 +1737,5 @@ write("chats.json", chats);
 write("moved.json", moved);
 write("recorded.json", recorded);
 write("queued-prompts.json", queuedPrompts);
+write("queued-stop.json", queuedStop);
 console.log(`wrote fixtures to ${dir}`);
