@@ -29,7 +29,7 @@ function setup() {
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
   const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 10_000 });
-  const messages = new MessageTracker(events, { pollMs: 0 });
+  const messages = new MessageTracker(events);
   const presence = { noteLocalActivity() {} } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
   const stopper = new TurnStopper({ db, events, registry, broker, config, steps, messages });

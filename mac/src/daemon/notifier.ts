@@ -75,7 +75,7 @@ export function alertFor(event: RelayEvent, sessionName: (id: string) => string)
       return promptAlert(event.prompt, sessionName(event.prompt.sessionId));
     case "turn.done":
       // You stopped it yourself, or its process died with the terminal: nothing to tell you.
-      if (event.turn.stopped || event.turn.died) return null;
+      if (event.turn.stopped || event.turn.died || event.turn.replaced) return null;
       // A command you ran yourself already showed its output.
       if (event.turn.command || event.turn.bash || event.turn.agentStop) return null;
       return turnAlert(event.turn, sessionName(event.turn.sessionId));

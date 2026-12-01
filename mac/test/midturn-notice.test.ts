@@ -56,7 +56,7 @@ function setup() {
     broker: new Broker(db, events),
     presence: { noteLocalActivity() {} } as unknown as PresenceMonitor,
     config: { previewChars: 600 } as RelayConfig,
-    messages: new MessageTracker(events, { pollMs: 0 }),
+    messages: new MessageTracker(events),
   });
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));

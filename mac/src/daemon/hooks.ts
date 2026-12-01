@@ -41,7 +41,7 @@ import type { SuggestionWatcher } from "./suggestion.ts";
 import { forgetSuggestionKnown } from "./suggestionSeen.ts";
 import { head } from "./text.ts";
 import { markShownAsTurn, shownOutput } from "./timeline.ts";
-import { answerOwner, endedContextFull, isSystemMessage, readTurn, transcriptPathFor } from "./transcript.ts";
+import { answerOwner, isSystemMessage, readTurn, transcriptPathFor } from "./transcript.ts";
 import { type ReaderTurn, TurnReader } from "./turnReader.ts";
 import type { TurnShadow } from "./turnShadow.ts";
 import {
@@ -472,7 +472,12 @@ export class HookHandler {
           // Claude Code fires no Stop for a prompt that didn't fit the context, so its turn is still open when the
           // person compacts: it ends here, saying why. Any other open turn is left alone.
           const transcript = session.transcript ?? str("transcript_path") ?? null;
-          if (!transcript || !running.started_at || !endedContextFull(transcript, running.started_at))
+          if (
+            !transcript ||
+            !running.started_at ||
+            readTurn(transcript, running.started_at, undefined, session.cwd, running.prompt)?.failure !==
+              "context_full"
+          )
             return NO_OUTPUT;
           noteContextFull(sessionId, true);
           this.finishTurn(sessionId, running, CONTEXT_FULL, true, transcript, session.cwd);
@@ -666,8 +671,15 @@ export class HookHandler {
         this.d.broker.settleFromSessionEvent(sessionId, { hookEventName: event });
         // Claude Code's own list of what still runs in the background (background-work).
         this.background.stopped(sessionId, p.background_tasks);
-        // The phone's Stop already ended this turn; don't record it a second time.
-        if (this.d.stopper?.justStopped(sessionId)) {
+        // Something already ended this turn (the phone's Stop, Esc, the idle rule): don't record it a second time.
+        if (
+          this.alreadyEnded(
+            sessionId,
+            str("prompt_id") ?? null,
+            session.transcript ?? str("transcript_path") ?? null,
+            event === "Stop" ? (str("last_assistant_message") ?? "") : null,
+          )
+        ) {
           if (session.status !== "idle" && session.status !== "ended")
             this.d.registry.setStatus(sessionId, "idle");
           this.d.suggestions?.turnEnded(sessionId);
@@ -741,7 +753,11 @@ export class HookHandler {
           this.d.registry.setStatus(sessionId, next && next.id !== turn.id ? "working" : "idle", {
             ...(turn.agentStop ? {} : { lastSummary: turn.summary }),
           });
-          if (!(next && next.id !== turn.id)) this.d.suggestions?.turnEnded(sessionId);
+          if (!(next && next.id !== turn.id)) {
+            this.d.suggestions?.turnEnded(sessionId);
+            // Turns a later prompt replaced, with no Stop of their own, end with this one.
+            this.d.stopper?.endLeftover([sessionId]);
+          }
           if (failed && !contextFull)
             this.d.events.emit({
               type: "session.notice",
@@ -1318,6 +1334,35 @@ export class HookHandler {
     this.d.db
       .query("INSERT OR IGNORE INTO turn_prompt_ids (turn_id, session_id, prompt_id) VALUES (?, ?, ?)")
       .run(turnId, sessionId, promptId);
+  }
+
+  /**
+   * A Stop that follows the end of its turn. With a `prompt_id` the row or the transcript says so; without one,
+   * a turn stopped a moment ago and nothing open since.
+   */
+  private alreadyEnded(
+    sessionId: string,
+    promptId: string | null,
+    transcript: string | null,
+    said: string | null,
+  ): boolean {
+    if (this.openTurn(sessionId)) return false;
+    if (promptId) {
+      const own = this.d.db
+        .query(
+          "SELECT full_text FROM turns JOIN turn_prompt_ids ON turn_id = turns.id WHERE turns.session_id = ? AND prompt_id = ?",
+        )
+        .get(sessionId, promptId) as { full_text: string | null } | null;
+      if (own) return own.full_text !== null;
+      if ((transcript ? this.readerTurn(sessionId, transcript, promptId) : undefined)?.end === "stopped")
+        return true;
+    }
+    // Nothing was said and nothing runs: a prompt taken back, whose Stop leaves nothing to record.
+    if (said !== null && !said.trim()) return true;
+    const last = this.d.db
+      .query("SELECT stopped, ended_at FROM turns WHERE session_id = ? ORDER BY ended_at DESC LIMIT 1")
+      .get(sessionId) as { stopped: number; ended_at: number | null } | null;
+    return Boolean(last?.stopped && last.ended_at && Date.now() - last.ended_at < 60_000);
   }
 
   private readerTurn(sessionId: string, transcript: string, promptId: string): ReaderTurn | undefined {

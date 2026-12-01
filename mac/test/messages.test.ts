@@ -222,13 +222,13 @@ describe("a finished turn's messages", () => {
   });
 });
 
-function setup(pollMs = 0) {
+function setup() {
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
   const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 10_000 });
-  const messages = new MessageTracker(events, { pollMs });
+  const messages = new MessageTracker(events);
   const presence = { noteLocalActivity() {} } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps, messages });
@@ -268,16 +268,6 @@ describe("live", () => {
     expect(e).toMatchObject({ sessionId: "s1", turnId: t.turnId(), message: { id: "m1" } });
     await t.hook("PostToolUse", tool("a"));
     expect(t.sent()).toHaveLength(1);
-  });
-
-  test("read every pollMs while the turn runs, with no hook", async () => {
-    const t = setup(20);
-    const path = tempFile();
-    await t.hook("UserPromptSubmit", { prompt: "Fix it", transcript_path: path });
-    append(path, text("m1", "Thinking out loud."));
-    await waitFor(() => t.sent().length >= 1, 30_000, "the message read from the transcript");
-    expect(t.sent()).toEqual(["Thinking out loud."]);
-    await t.hook("SessionEnd");
   });
 
   test("a half-written line waits for the rest", async () => {
@@ -481,7 +471,7 @@ describe("the end of the turn", () => {
     const registry = new Registry(db, events);
     const broker = new Broker(db, events);
     const config = { previewChars: 600 } as RelayConfig;
-    const messages = new MessageTracker(events, { pollMs: 0 });
+    const messages = new MessageTracker(events);
     const path = tempFile();
     const stopper = new TurnStopper({
       db,

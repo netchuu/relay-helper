@@ -238,7 +238,7 @@ export async function runDaemon(): Promise<void> {
     ),
     setInterval(() => events.prune(7 * 86_400_000), 3_600_000),
     setInterval(sweepAttachments, 10 * 60_000),
-    setInterval(() => stopper.sweepInterrupted(), 2_000),
+    setInterval(() => stopper.endLeftover(), 2_000),
   ];
   if (claudeBin) {
     const version = await readClaudeVersion(claudeBin);
@@ -248,7 +248,7 @@ export async function runDaemon(): Promise<void> {
       registry
         .reconcile(claudeBin)
         // Esc at the computer: the turns it stopped end as stopped once Claude Code reports the session idle.
-        .then(() => stopper.sweep())
+        .then(() => stopper.endLeftover())
         .catch((err) => log.warn("reconcile", { err: errMessage(err) }));
     void reconcile();
     timers.push(setInterval(reconcile, 20_000));
@@ -264,7 +264,7 @@ export async function runDaemon(): Promise<void> {
             if (!ok) return;
             registry.followLedger();
             shadow.check(registry.list(true));
-            stopper.sweep(
+            stopper.endLeftover(
               ledger
                 .ids()
                 .filter((id) => ledger.get(id)?.source === "snapshot" && ledger.status(id) === "idle"),

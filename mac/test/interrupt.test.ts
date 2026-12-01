@@ -573,9 +573,9 @@ describe("Esc at the computer", () => {
     tx(partial, marker);
     // What reconcile does when `claude agents --json` says idle.
     registry.setStatus("s1", "idle", { keepUpdatedAt: true });
-    stopper.sweep();
+    stopper.endLeftover();
     expect(turnsDone()[0]?.stopped).toBe(true);
-    stopper.sweep();
+    stopper.endLeftover();
     expect(turnsDone()).toHaveLength(1);
   });
 
@@ -584,7 +584,7 @@ describe("Esc at the computer", () => {
     await working("s1", TMUX);
     tx(partial);
     registry.setStatus("s1", "idle", { keepUpdatedAt: true });
-    stopper.sweep();
+    stopper.endLeftover();
     expect(turnsDone()).toHaveLength(0);
   });
 });

@@ -163,7 +163,7 @@ test("A working turn whose prompt is back in the box is left alone until the ses
   const s = setup(PUT_BACK_AT_ONCE, true);
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
-  s.stopper.sweepInterrupted();
+  s.stopper.endLeftover();
   await Bun.sleep(50);
   expect(s.done()).toEqual([]);
   expect(s.registry.get("s1")?.status).toBe("working");
@@ -175,10 +175,10 @@ test("The agents snapshot reports the session idle at once: a later sweep still 
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(s.transcript, userEntry(PROMPT));
   s.registry.setStatus("s1", "idle");
-  s.stopper.sweep();
+  s.stopper.endLeftover();
   expect(s.turnsLeft()).toHaveLength(1);
   await Bun.sleep(1100);
-  s.stopper.sweep();
+  s.stopper.endLeftover();
   expect(s.done()).toMatchObject([{ prompt: PROMPT, stopped: true, putBack: true }]);
   expect(s.turnsLeft()).toEqual([]);
 });
@@ -189,7 +189,7 @@ test("A session only the snapshot calls idle ends its unanswered turn as put bac
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(s.transcript, userEntry(PROMPT));
   await Bun.sleep(1100);
-  s.stopper.sweep(["s1"]);
+  s.stopper.endLeftover(["s1"]);
   expect(s.done()).toMatchObject([{ prompt: PROMPT, stopped: true, putBack: true }]);
   expect(s.turnsLeft()).toEqual([]);
 });
@@ -198,8 +198,8 @@ test("Working, same text typed again, empty transcript: nothing ends without an 
   const s = setup(PUT_BACK_AT_ONCE, true);
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
-  s.stopper.sweepInterrupted();
-  s.stopper.sweep();
+  s.stopper.endLeftover();
+  s.stopper.endLeftover();
   await Bun.sleep(50);
   expect(s.turnsLeft()).toHaveLength(1);
 });
@@ -215,6 +215,32 @@ test("An idle session whose turn was answered keeps the answer's turn", async ()
   );
   s.registry.setStatus("s1", "idle");
   await Bun.sleep(1100);
-  s.stopper.sweep();
+  s.stopper.endLeftover();
   expect(s.done().filter((t) => t.putBack)).toEqual([]);
+});
+
+test("A Stop carrying the prompt_id of a put-back prompt records no turn", async () => {
+  const s = setup(PUT_BACK_AT_ONCE);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT, prompt_id: "p1" });
+  await s.stopper.interrupt("s1", "d");
+  expect(s.done()).toHaveLength(1);
+  await s.hook("Stop", { prompt_id: "p1", last_assistant_message: "" });
+  expect(s.done()).toHaveLength(1);
+  expect(s.turnsLeft()).toEqual([]);
+});
+
+test("An open turn older than a day still ends when its transcript shows Esc", async () => {
+  const s = setup(BOX_CLEARED, true);
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  s.db.query("UPDATE turns SET started_at = ? WHERE session_id = 's1'").run(Date.now() - 25 * 3_600_000);
+  writeFileSync(
+    s.transcript,
+    `${JSON.stringify({ type: "user", timestamp: new Date(Date.now() - 25 * 3_600_000).toISOString(), message: { role: "user", content: PROMPT } })}\n` +
+      `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } })}\n`,
+  );
+  s.registry.setStatus("s1", "idle");
+  s.stopper.endLeftover();
+  expect(s.done()).toMatchObject([{ stopped: true }]);
 });

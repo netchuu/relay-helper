@@ -505,6 +505,8 @@ export const Turn = z.object({
   putBack: z.literal(true).optional(),
   /** True on the turn_done event of a turn whose Claude Code process died; sent only when true. Raises no push. */
   died: z.boolean().optional(),
+  /** True on the turn_done of a turn a later prompt replaced before its own Stop; sent only when true. Raises no push. */
+  replaced: z.literal(true).optional(),
   /** The turn's tool calls, oldest first, in the finished form ("Read …"); at most TURN_STEPS_MAX. */
   steps: z.array(TurnStep).max(TURN_STEPS_MAX).optional(),
   /** How many steps were left out over TURN_STEPS_MAX. */

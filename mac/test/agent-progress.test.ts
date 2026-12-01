@@ -321,7 +321,7 @@ describe("live and finished", () => {
     const events = new EventLog(openDb(":memory:"));
     const sent: RelayEvent[] = [];
     events.subscribe((e) => sent.push(e));
-    const tracker = new MessageTracker(events, { pollMs: 0 });
+    const tracker = new MessageTracker(events);
     tracker.turnStarted("sess", "t1", s.path, T0 - 1000, CWD);
     s.main(call("u1", 0, "toolu_L", "Agent", { description: "Live one", prompt: "p" }));
     tracker.poll("sess");

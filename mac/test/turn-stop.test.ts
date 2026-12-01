@@ -559,8 +559,8 @@ describe("state", () => {
     await s.working("s1", TMUX);
     s.tx(text("Partial."), marker());
     s.registry.setStatus("s1", "idle"); // what reconcile does once claude agents says idle
-    s.stopper.sweep();
-    s.stopper.sweep();
+    s.stopper.endLeftover();
+    s.stopper.endLeftover();
     const done = s.turnsDone();
     expect(done).toHaveLength(1);
     expect(done[0]).toMatchObject({ stopped: true, summary: "Partial." });
@@ -574,12 +574,12 @@ describe("state", () => {
     const s = setup();
     await s.working("s1", TMUX, "typed at the Mac");
     s.tx(text("Partial."));
-    s.stopper.sweepInterrupted();
+    s.stopper.endLeftover();
     expect(s.turnsDone()).toEqual([]);
     expect(s.registry.get("s1")?.status).toBe("working");
     s.tx(text("Partial."), marker());
-    s.stopper.sweepInterrupted();
-    s.stopper.sweepInterrupted();
+    s.stopper.endLeftover();
+    s.stopper.endLeftover();
     const done = s.turnsDone();
     expect(done).toHaveLength(1);
     expect(done[0]).toMatchObject({ stopped: true, summary: "Partial.", prompt: "typed at the Mac" });
@@ -624,7 +624,7 @@ describe("state", () => {
     test("a sweep right after the marker ends the story, not a queued prompt", async () => {
       const { s, story, a, b, rows } = await queued();
       s.tx(...written(4));
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       expect(rows()).toEqual([
         [story, true],
         [a, false],
@@ -636,10 +636,10 @@ describe("state", () => {
     test("a second sweep before the prompts are written leaves the queued ones alone", async () => {
       const { s, story, a, b, rows } = await queued();
       s.tx(...written(4));
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       await Bun.sleep(5);
       s.tx(...written(4), { ...recorded()[2], timestamp: new Date().toISOString() });
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       expect(rows()).toEqual([
         [story, true],
         [a, false],
@@ -650,7 +650,7 @@ describe("state", () => {
     test("a sweep between the two queued prompts leaves the last one open", async () => {
       const { s, story, a, b, rows } = await queued();
       s.tx(...written(5));
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       expect(rows()).toEqual([
         [story, true],
         [a, false],
@@ -658,7 +658,7 @@ describe("state", () => {
       ]);
       await Bun.sleep(5);
       s.tx(...written(5));
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       expect(rows()).toEqual([
         [story, true],
         [a, false],
@@ -666,7 +666,7 @@ describe("state", () => {
       ]);
       await Bun.sleep(5);
       s.tx(...written(6));
-      s.stopper.sweepInterrupted();
+      s.stopper.endLeftover();
       expect(rows()).toEqual([
         [story, true],
         [a, false],
@@ -684,7 +684,7 @@ describe("state", () => {
       tool_input: { command: "sleep 600", run_in_background: true },
     });
     s.tx(text("Started it."), marker());
-    s.stopper.sweepInterrupted();
+    s.stopper.endLeftover();
     expect(s.turnsDone()).toHaveLength(1);
     expect(s.turnsDone()[0]).toMatchObject({ stopped: true });
     expect(s.registry.get("s1")?.status).toBe("idle");
@@ -703,8 +703,8 @@ describe("state", () => {
     });
     s.tx(tooLong(Date.now()));
     s.registry.setStatus("s1", "idle");
-    s.stopper.sweep();
-    s.stopper.sweep();
+    s.stopper.endLeftover();
+    s.stopper.endLeftover();
     const done = s.turnsDone();
     expect(done).toHaveLength(1);
     expect(done[0]?.summary).toBe(CONTEXT_FULL);
@@ -725,7 +725,7 @@ describe("state", () => {
       message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: 500" }] },
     });
     s.registry.setStatus("s1", "idle");
-    s.stopper.sweep();
+    s.stopper.endLeftover();
     expect(s.turnsDone()).toHaveLength(0);
     expect(usageOf("s1")?.contextFull).toBeUndefined();
   });
@@ -735,8 +735,8 @@ describe("state", () => {
     await s.working("s1", TMUX);
     s.tx(text("Half an answer."));
     s.registry.setStatus("s1", "ended"); // what reconcile does when the process is gone
-    s.stopper.sweep();
-    s.stopper.sweep();
+    s.stopper.endLeftover();
+    s.stopper.endLeftover();
     const done = s.turnsDone();
     expect(done).toHaveLength(1);
     expect(done[0]).toMatchObject({ failed: true });
@@ -753,7 +753,7 @@ describe("state", () => {
     const s = setup();
     await s.working("s1", TMUX);
     s.registry.setStatus("s1", "ended");
-    s.stopper.sweep();
+    s.stopper.endLeftover();
     expect(s.turnsDone()[0]).toMatchObject({
       failed: true,
       summary: "Claude Code stopped before it finished.",
@@ -765,7 +765,7 @@ describe("state", () => {
     await s.working("s1", TMUX);
     await s.hook("Stop", "s1", { last_assistant_message: "All done." }, TMUX);
     await s.hook("SessionEnd", "s1", {}, TMUX);
-    s.stopper.sweep();
+    s.stopper.endLeftover();
     expect(s.turnsDone()).toHaveLength(1);
     expect(s.turnsDone()[0]).toMatchObject({ failed: false, summary: "All done." });
   });
@@ -775,7 +775,7 @@ describe("state", () => {
     s.tx(marker(Date.now() - 60_000));
     await s.working("s1", TMUX);
     s.registry.setStatus("s1", "idle");
-    s.stopper.sweep();
+    s.stopper.endLeftover();
     expect(s.turnsDone()).toEqual([]);
     expect(s.openTurn("s1")).not.toBeNull();
   });
@@ -1337,7 +1337,7 @@ describe("a turn left open on an idle session (missed Stop hook)", () => {
   const sweepAt = (s: ReturnType<typeof setup>, from: number, ms: number) => {
     setSystemTime(new Date(from + ms));
     try {
-      s.stopper.sweep();
+      s.stopper.endLeftover();
     } finally {
       setSystemTime();
     }

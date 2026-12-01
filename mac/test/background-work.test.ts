@@ -45,7 +45,7 @@ const TOKEN = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123";
 
 afterEach(() => resetBackground());
 
-function setup(opts: { throttleMs?: number; justStopped?: boolean } = {}) {
+function setup(opts: { throttleMs?: number; endedByPhone?: boolean } = {}) {
   const db = openDb(":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
@@ -54,8 +54,8 @@ function setup(opts: { throttleMs?: number; justStopped?: boolean } = {}) {
     noteLocalActivity() {},
     get: () => ({ present: false, mode: "auto" }),
   } as unknown as PresenceMonitor;
-  const stopper = opts.justStopped
-    ? ({ justStopped: () => true, takeInboxStop: () => null } as unknown as TurnStopper)
+  const stopper = opts.endedByPhone
+    ? ({ endLeftover() {}, takeInboxStop: () => null } as unknown as TurnStopper)
     : undefined;
   const seen: RelayEventT[] = [];
   events.subscribe((e) => seen.push(e));
@@ -310,8 +310,9 @@ describe("state: Stops, notifications, ends", () => {
   });
 
   test("the phone's Stop path (turn already ended by the phone) still updates the list", async () => {
-    const t = setup({ justStopped: true });
+    const t = setup({ endedByPhone: true });
     await t.hook("UserPromptSubmit", { prompt: "Run the server" });
+    t.db.query("UPDATE turns SET full_text = '', stopped = 1, ended_at = ?").run(Date.now());
     await t.stop([SHELL]);
     expect(backgroundOf("s1").map((x) => x.id)).toEqual([SHELL.id]);
     expect(

@@ -228,7 +228,7 @@ describe("live, as the transcript grows line by line", () => {
     const events = new EventLog(openDb(":memory:"));
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const tracker = new MessageTracker(events, { pollMs: 0 });
+    const tracker = new MessageTracker(events);
     tracker.turnStarted("s1", "t1", file, FIXTURE_START - 1, FIXTURE_CWD);
     for (const line of readFileSync(path(name), "utf8").split("\n").filter(Boolean)) {
       appendFileSync(file, `${line}\n`);

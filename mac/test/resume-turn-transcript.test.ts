@@ -63,7 +63,7 @@ function daemon(db = openDb(":memory:")) {
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const registry = new Registry(db, events);
-  const messages = new MessageTracker(events, { pollMs: 0 });
+  const messages = new MessageTracker(events);
   const hooks = new HookHandler({
     db,
     events,

@@ -1125,8 +1125,8 @@ const recorded = Object.fromEntries(
 );
 
 // queued-prompts: the events the helper sends when two prompts are typed during an answer (the recorded
-// `queued-pair` session): each turn starts, the next prompt closes the one before it without an end event, and
-// only the first and the last turns end.
+// `queued-pair` session): each turn starts and the next prompt closes the one before it. The first and the last
+// turns end with the answer; the one in between ends replaced once the session is idle.
 const queuedTurn = (id: string, prompt: string, summary: string, startedAt: number, endedAt: number) =>
   Turn.parse({
     id,
@@ -1164,10 +1164,16 @@ const queuedPrompts = z.array(RelayEvent).parse([
     type: "turn.done",
     turn: queuedTurn("t_q3", "Say B.", "A\nB", now + 4001, now + 5100),
   },
+  {
+    seq: 6,
+    ts: now + 5101,
+    type: "turn.done",
+    turn: { ...queuedTurn("t_q2", "Say A.", "", now + 4000, now + 4001), replaced: true },
+  },
 ]);
 
 // queued-stop: the same with Esc pressed during the answer (the recorded `queued-stop` session): the answer ends
-// stopped with its partial text, the first queued prompt ends with no event, the last carries the answer.
+// stopped with its partial text, the last carries the answer and the first queued prompt ends replaced.
 const queuedStop = z.array(RelayEvent).parse([
   { seq: 1, ts: now, ...queuedStarted("t_s1", "Write a 1500 word story about a lighthouse keeper.", now) },
   { seq: 2, ts: now + 4000, ...queuedStarted("t_s2", "Say A.", now + 4000) },
@@ -1192,6 +1198,12 @@ const queuedStop = z.array(RelayEvent).parse([
     ts: now + 5100,
     type: "turn.done",
     turn: queuedTurn("t_s3", "Say B.", "A.\nB.", now + 4001, now + 5100),
+  },
+  {
+    seq: 6,
+    ts: now + 5101,
+    type: "turn.done",
+    turn: { ...queuedTurn("t_s2", "Say A.", "", now + 4000, now + 4001), replaced: true },
   },
 ]);
 

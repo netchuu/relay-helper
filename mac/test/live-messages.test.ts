@@ -79,13 +79,13 @@ const toolUse = (id: string, at = Date.now() + 5) => ({
 const tool = (id: string) => ({ tool_use_id: id, tool_name: "Bash", tool_input: { command: "ls" } });
 const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-function setup(opts: { pollMs?: number; dbPath?: string } = {}) {
+function setup(opts: { dbPath?: string } = {}) {
   const db = openDb(opts.dbPath ?? ":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
   const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 10_000 });
-  const messages = new MessageTracker(events, { pollMs: opts.pollMs ?? 0 });
+  const messages = new MessageTracker(events);
   const presence = { noteLocalActivity() {}, get: () => ({ present: true }) } as unknown as PresenceMonitor;
   const config = { previewChars: 600 } as RelayConfig;
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, steps, messages });
@@ -486,71 +486,15 @@ describe("the live reader", () => {
     expect((await t.live())?.messages?.map((m) => m.id)).toEqual(["m2"]);
   });
 
-  test("the one-second read: no timer is left running after Stop, SessionEnd, idle or ended", async () => {
-    const realSet = globalThis.setInterval;
-    const realClear = globalThis.clearInterval;
-    const active = new Set<unknown>();
-    globalThis.setInterval = ((fn: () => void, ms?: number) => {
-      const id = realSet(fn, ms);
-      active.add(id);
-      return id;
-    }) as typeof setInterval;
-    globalThis.clearInterval = ((id: unknown) => {
-      active.delete(id);
-      realClear(id as Parameters<typeof clearInterval>[0]);
-    }) as typeof clearInterval;
-    try {
-      const t = setup({ pollMs: 20 });
-      const path = tempFile([userPrompt("x", Date.now() - 1)]);
-      const base = active.size;
-      // Stop
-      await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: path }, "s1");
-      // SessionEnd
-      await t.hook("UserPromptSubmit", { prompt: "y", transcript_path: path }, "s2");
-      // idle upsert
-      await t.hook("UserPromptSubmit", { prompt: "z", transcript_path: path }, "s3");
-      // ended upsert
-      await t.hook("UserPromptSubmit", { prompt: "w", transcript_path: path }, "s4");
-      // twice in a row: still one timer for the session
-      await t.hook("UserPromptSubmit", { prompt: "v", transcript_path: path }, "s5");
-      await t.hook("UserPromptSubmit", { prompt: "v2", transcript_path: path }, "s5");
-      expect(active.size - base).toBe(5);
-      await t.hook("Stop", { last_assistant_message: "", transcript_path: path }, "s1");
-      await t.hook("SessionEnd", {}, "s2");
-      t.registry.setStatus("s3", "idle");
-      t.registry.setStatus("s4", "ended");
-      t.messages.clear("s5");
-      expect(active.size - base).toBe(0);
-    } finally {
-      globalThis.setInterval = realSet;
-      globalThis.clearInterval = realClear;
-    }
-  });
-
-  test("the one-second read sends a message with no hook, and stops once the session goes idle", async () => {
-    const t = setup({ pollMs: 20 });
+  test("no timer follows the turn: a message waits for the next tool hook", async () => {
+    const t = setup();
     const path = tempFile();
     await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: path });
     append(path, text("m1", "One."));
     await Bun.sleep(80);
+    expect(t.sent()).toEqual([]);
+    await t.hook("PostToolUse", tool("a"));
     expect(t.sent()).toEqual(["One."]);
-    t.registry.setStatus("s1", "idle");
-    append(path, text("m2", "Two."));
-    await Bun.sleep(80);
-    expect(t.sent()).toEqual(["One."]);
-  });
-
-  test("many sessions at once each read on their own timer", async () => {
-    const t = setup({ pollMs: 20 });
-    const paths = Array.from({ length: 12 }, () => tempFile());
-    for (const [i, p] of paths.entries())
-      await t.hook("UserPromptSubmit", { prompt: `p${i}`, transcript_path: p }, `s${i}`);
-    for (const [i, p] of paths.entries()) append(p, text(`m${i}`, `From ${i}.`));
-    await Bun.sleep(120);
-    const got = new Map(t.msgEvents().map((e) => [e.sessionId, e.message.text]));
-    for (let i = 0; i < 12; i++) expect(got.get(`s${i}`)).toBe(`From ${i}.`);
-    expect(t.msgEvents()).toHaveLength(12);
-    for (let i = 0; i < 12; i++) await t.hook("SessionEnd", {}, `s${i}`);
   });
 });
 

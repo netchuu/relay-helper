@@ -580,7 +580,7 @@ function setup(opts: { dbPath?: string; path?: string } = {}) {
   const registry = new Registry(db, events);
   const broker = new Broker(db, events);
   const steps = new StepTracker(events, { throttleMs: 0, thinkingDelayMs: 10_000 });
-  const messages = new MessageTracker(events, { pollMs: 0 });
+  const messages = new MessageTracker(events);
   const presence = {
     noteLocalActivity() {},
     get: () => ({ present: true, mode: "auto" }),

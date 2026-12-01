@@ -12,7 +12,6 @@ import { EventLog } from "../src/daemon/events.ts";
 import { COMPACT_FAILED, COMPACTED, HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
-import { endedContextFull } from "../src/daemon/transcript.ts";
 import { CONTEXT_FULL, isContextFullError, resetUsage, usageOf } from "../src/daemon/usage.ts";
 import { relayHooks } from "../src/install.ts";
 
@@ -266,12 +265,13 @@ function transcriptWithError(prompt: string): string {
   const dir = mkdtempSync(join(tmpdir(), "relay-context-full-"));
   dirs.push(dir);
   const path = join(dir, "t.jsonl");
-  const at = new Date().toISOString();
+  const at = new Date(Date.now() + 1000).toISOString();
   const lines = [
     { type: "user", uuid: "u1", timestamp: at, message: { role: "user", content: prompt } },
     {
       type: "assistant",
       uuid: "a1",
+      parentUuid: "u1",
       timestamp: at,
       isApiErrorMessage: true,
       error: "invalid_request",
@@ -316,25 +316,6 @@ test("a /compact while a turn that is not full still runs starts no turn and end
   await t.hook("PreCompact", { trigger: "manual", transcript_path });
   expect(t.started().length).toBe(1);
   expect(t.finished()).toEqual([]);
-});
-
-test("the error only counts while it is the last thing said, and not once the chat was compacted", () => {
-  const path = transcriptWithError("carry on");
-  const since = Date.now() - 1000;
-  expect(endedContextFull(path, since)).toBe(true);
-  const at = new Date().toISOString();
-  const add = (entry: object) => appendFileSync(path, `${JSON.stringify(entry)}\n`);
-  // A command's echo is Claude Code's own entry: the error is still the last thing said.
-  add({ type: "user", timestamp: at, message: { content: "<command-name>/compact</command-name>" } });
-  expect(endedContextFull(path, since)).toBe(true);
-  add({ type: "system", subtype: "compact_boundary", timestamp: at, content: "Conversation compacted" });
-  expect(endedContextFull(path, since)).toBe(false);
-  expect(endedContextFull(join(path, "missing"), since)).toBe(false);
-});
-
-test("an older error, from before this turn, says nothing about it", () => {
-  const path = transcriptWithError("carry on");
-  expect(endedContextFull(path, Date.now() + 60_000)).toBe(false);
 });
 
 test("install wires the hook a /compact fires", () => {

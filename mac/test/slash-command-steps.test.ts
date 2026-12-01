@@ -162,7 +162,7 @@ describe("a command between two prompts", () => {
     const events = new EventLog(db);
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const tracker = new MessageTracker(events, { pollMs: 0 });
+    const tracker = new MessageTracker(events);
     tracker.turnStarted("s", "t2", path, 4000, "/Users/me/app", true);
     tracker.poll("s");
     const steps = seen.flatMap((e) => (e.type === "turn.action" ? [e.step] : []));
@@ -210,7 +210,7 @@ describe("a command between two prompts", () => {
     const events = new EventLog(db);
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const tracker = new MessageTracker(events, { pollMs: 0 });
+    const tracker = new MessageTracker(events);
     tracker.turnStarted("s", "t2", path, 4000, "/Users/me/app");
     appendFileSync(path, [transcript[5], transcript[6]].map((l) => `${JSON.stringify(l)}\n`).join(""));
     tracker.poll("s");

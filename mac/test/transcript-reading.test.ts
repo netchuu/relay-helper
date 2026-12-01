@@ -241,7 +241,7 @@ describe("live reading of a growing transcript", () => {
     const events = new EventLog(openDb(":memory:"));
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const t = new MessageTracker(events, { pollMs: 0 });
+    const t = new MessageTracker(events);
     t.turnStarted("s1", "t1", file, FIXTURE_START - 1, FIXTURE_CWD);
     return { file, t, seen };
   }
@@ -295,7 +295,7 @@ describe("live reading of a growing transcript", () => {
     const events = new EventLog(openDb(":memory:"));
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const t = new MessageTracker(events, { pollMs: 0 });
+    const t = new MessageTracker(events);
     t.turnStarted("s1", "t1", file, FIXTURE_START - 1, FIXTURE_CWD);
     expect(() => t.poll("s1")).not.toThrow();
     writeFileSync(file, `${user(0, "hi")}\n${assistant(1, text("late"))}\n`);
@@ -324,7 +324,7 @@ describe("live reading of a growing transcript", () => {
     const events = new EventLog(openDb(":memory:"));
     const seen: RelayEvent[] = [];
     events.subscribe((e) => seen.push(e));
-    const t = new MessageTracker(events, { pollMs: 0 });
+    const t = new MessageTracker(events);
     t.turnStarted("s1", "t1", file, FIXTURE_START + 10_000, FIXTURE_CWD);
     appendFileSync(file, lines(user(20, "new"), assistant(21, text("new answer"))));
     t.poll("s1");

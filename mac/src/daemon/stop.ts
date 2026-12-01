@@ -29,7 +29,7 @@ import { redact } from "./redact.ts";
 import type { Registry } from "./registry.ts";
 import { compact } from "./render.ts";
 import { type StepTracker, stepsJsonOf, timelineFields } from "./steps.ts";
-import { endedContextFull, readTurn, type TurnInfo, transcriptPathFor } from "./transcript.ts";
+import { readTurn, type TurnInfo, transcriptPathFor } from "./transcript.ts";
 import { CONTEXT_FULL, noteContextFull } from "./usage.ts";
 
 /** A turn the transcript says nothing about. */
@@ -45,6 +45,8 @@ const NO_TURN_INFO: TurnInfo = {
   finished: false,
   lastAt: null,
   anchored: false,
+  failure: null,
+  done: false,
 };
 
 /** The phone's Stop: interrupts the turn like Esc and ends it as stopped, since Claude Code runs no hook after one. */
@@ -152,12 +154,8 @@ export class TurnStopper {
     string,
     { turnId: string | null; at: number; resolve: (turnId: string | null) => void }
   >();
-  /** The transcript's size and mtime when a sweep last read it for a turn: unchanged, nothing new to find. */
-  private readonly swept = new Map<string, string>();
-  /** The same for sweepInterrupted, which looks at working sessions' turns. */
-  private readonly watched = new Map<string, string>();
-  /** When each session's last prompt was taken back: a Stop hook that follows records no turn. */
-  private readonly putBackAt = new Map<string, number>();
+  /** The transcript's size and mtime, and whether the session was idle, when endLeftover last read a turn: unchanged, nothing new to find. */
+  private readonly looked = new Map<string, string>();
   private readonly t: Timing;
   private readonly keys: KeyOps;
   private readonly inbox: (socketPath: string, token: string | null, text: string) => Promise<void>;
@@ -307,88 +305,65 @@ export class TurnStopper {
     this.lastEsc.delete(sessionId);
   }
 
-  /** True right after a stop ended the session's turn, so a late Stop hook doesn't record a second turn. */
-  justStopped(sessionId: string): boolean {
-    if (this.openTurn(sessionId)) return false;
-    if (Date.now() - (this.putBackAt.get(sessionId) ?? 0) < 60_000) return true;
-    const last = this.d.db
-      .query("SELECT stopped, ended_at FROM turns WHERE session_id = ? ORDER BY ended_at DESC LIMIT 1")
-      .get(sessionId) as { stopped: number; ended_at: number | null } | null;
-    return Boolean(last?.stopped && last.ended_at && Date.now() - last.ended_at < 60_000);
-  }
-
   /**
-   * Esc pressed at the computer: no hook says so, but `claude agents` reports the session idle (reconcile) and
-   * the transcript has the marker. Ends those open turns as stopped. `idleIds` are sessions the agents snapshot
-   * reports idle before the registry has caught up.
+   * The one rule that ends a turn nobody else did. A turn of an idle or ended session has nothing running, so it
+   * ends by what the transcript says: Esc, a full context, an answer written, or a later prompt that replaced it.
+   * In a working session only Esc ends one, since the prompts queued behind it run on. `idleIds` are sessions the
+   * agents snapshot reports idle before the registry has caught up.
    */
-  sweep(idleIds: string[] = []): void {
+  endLeftover(idleIds: string[] = []): void {
     const rows = this.d.db
       .query(
-        `SELECT t.id, t.session_id, t.started_at, t.prompt FROM turns t JOIN sessions s ON s.id = t.session_id
-         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL
-         AND (s.status = 'idle' OR s.id IN (${idleIds.map(() => "?").join(",") || "NULL"}))`,
+        `SELECT t.id, t.session_id, t.started_at, t.ended_at, t.prompt, s.status FROM turns t
+         JOIN sessions s ON s.id = t.session_id
+         WHERE t.full_text IS NULL AND t.stopped = 0 AND t.started_at IS NOT NULL
+           AND (t.started_at > ? OR (t.ended_at IS NULL AND s.status != 'ended'))
+         ORDER BY t.session_id, t.rowid`,
       )
-      .all(...idleIds) as { id: string; session_id: string; started_at: number; prompt: string | null }[];
-    // The process died mid-turn: reconcile ended the session, and no hook will close the turn.
-    const died = this.d.db
-      .query(
-        `SELECT t.id, t.session_id, t.started_at, t.prompt FROM turns t JOIN sessions s ON s.id = t.session_id
-         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL AND t.full_text IS NULL AND s.status = 'ended'
-         AND t.started_at > ?`,
-      )
-      .all(Date.now() - DIED_WINDOW_MS) as typeof rows;
-    for (const r of died) {
-      if (this.inflight.has(r.session_id)) continue;
-      const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
-      this.endStopped(r.id, { ...(info ?? NO_TURN_INFO), text: withDiedNote(info?.text ?? "") }, false, true);
-    }
+      .all(Date.now() - DIED_WINDOW_MS) as (OpenTurn & {
+      session_id: string;
+      ended_at: number | null;
+      status: string;
+    })[];
     const open = new Set(rows.map((r) => r.id));
-    for (const id of this.swept.keys()) if (!open.has(id)) this.swept.delete(id);
+    for (const id of this.looked.keys()) if (!open.has(id)) this.looked.delete(id);
     for (const r of rows) {
       if (this.inflight.has(r.session_id)) continue;
+      const idle = r.status === "idle" || r.status === "ended" || idleIds.includes(r.session_id);
       const stamp = this.transcriptStamp(r.session_id);
-      if (stamp !== null && this.swept.get(r.id) === stamp) continue;
-      const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
-      // The prompt didn't fit the context and Claude Code fired no Stop: the turn ends saying so.
-      if (this.contextFullSince(r.session_id, r.started_at)) {
-        noteContextFull(r.session_id, true);
-        this.endStopped(r.id, { ...(info ?? NO_TURN_INFO), text: CONTEXT_FULL }, false);
+      const seen = `${stamp}:${idle}`;
+      if (stamp !== null && this.looked.get(r.id) === seen) continue;
+      const startedAt = r.started_at as number;
+      const info = this.transcriptInfo(r.session_id, startedAt, undefined, r.prompt);
+      // The marker lands before the queued prompts: until the turn's own prompt is written, it reads the earlier turn's marker as its own.
+      const stopped = info?.interrupted && (info.anchored || !this.queuedBehind(r));
+      if (!idle) {
+        if (stopped) this.endStopped(r.id, info);
+        else if (stamp !== null) this.looked.set(r.id, seen);
         continue;
       }
-      if (info?.interrupted) this.endStopped(r.id, info);
-      else if (info?.anchored && unanswered(info) && Date.now() - r.started_at >= PUT_BACK_MIN_MS)
+      // The process died mid-turn: no hook will close the turn.
+      if (r.status === "ended" && r.ended_at === null) {
+        this.endStopped(
+          r.id,
+          { ...(info ?? NO_TURN_INFO), text: withDiedNote(info?.text ?? "") },
+          false,
+          true,
+        );
+      } else if (info?.failure === "context_full") {
+        // The prompt didn't fit the context and Claude Code fired no Stop: the turn ends saying so.
+        noteContextFull(r.session_id, true);
+        this.endStopped(r.id, { ...info, text: CONTEXT_FULL }, false);
+      } else if (stopped) this.endStopped(r.id, info);
+      else if (r.ended_at !== null) this.endStopped(r.id, info, false);
+      else if (info?.anchored && unanswered(info) && Date.now() - startedAt >= PUT_BACK_MIN_MS)
         this.endPutBack(r); // Esc right after sending: the prompt is back in the box and Claude never answered
-      else if (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs) {
-        // A Stop hook was missed (the helper was down): Claude finished, and nothing came after the answer.
-        this.endStopped(r.id, info, false);
-      } else if (stamp !== null && !info?.finished && !(info?.anchored && unanswered(info)))
-        this.swept.set(r.id, stamp); // finished: wait out the quiet time; unanswered: a put-back writes nothing, so look again
-    }
-  }
-
-  /**
-   * Esc at the computer, seen within seconds: a working session's open turn whose transcript now holds the
-   * interrupt marker. Needs no reconcile, so a background shell that keeps `claude agents` busy doesn't hide it.
-   */
-  sweepInterrupted(): void {
-    const rows = this.d.db
-      .query(
-        `SELECT t.id, t.session_id, t.started_at, t.prompt FROM turns t JOIN sessions s ON s.id = t.session_id
-         WHERE t.ended_at IS NULL AND t.started_at IS NOT NULL AND s.status = 'working'`,
+      else if (
+        info?.done ||
+        (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs)
       )
-      .all() as { id: string; session_id: string; started_at: number; prompt: string | null }[];
-    const open = new Set(rows.map((r) => r.id));
-    for (const id of this.watched.keys()) if (!open.has(id)) this.watched.delete(id);
-    for (const r of rows) {
-      if (this.inflight.has(r.session_id)) continue;
-      const stamp = this.transcriptStamp(r.session_id);
-      if (stamp === null || this.watched.get(r.id) === stamp) continue;
-      this.watched.set(r.id, stamp);
-      // The marker lands before the queued prompts: until the open turn's own prompt is written, it reads the earlier turn's marker as its own.
-      if (this.endInterruptedAhead(r.session_id, r)) continue;
-      const info = this.transcriptInfo(r.session_id, r.started_at, undefined, r.prompt);
-      if (info?.interrupted && (info.anchored || !this.queuedBehind(r))) this.endStopped(r.id, info);
+        this.endStopped(r.id, info, false); // a Stop hook was missed, or Claude finished and nothing came after
+      else if (stamp !== null && !(info?.anchored && unanswered(info))) this.looked.set(r.id, seen);
     }
   }
 
@@ -525,16 +500,14 @@ export class TurnStopper {
       ...(stopped ? { stopped: true } : {}),
       ...(putBack ? { putBack: true as const } : {}),
       ...(failed ? { died: true } : {}),
+      ...(row.ended_at !== null && !stopped && !failed ? { replaced: true as const } : {}),
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, row.session_id, row.prompt, row.id),
     };
     this.d.events.emit({ type: "turn.done", turn });
     // Claude Code kept nothing of it, so nor does the history.
-    if (putBack) {
-      this.d.db.query("DELETE FROM turns WHERE id = ?").run(row.id);
-      this.putBackAt.set(row.session_id, Date.now());
-    }
+    if (putBack) this.d.db.query("DELETE FROM turns WHERE id = ?").run(row.id);
     if (row.ended_at === null) {
       const s = this.d.registry.get(row.session_id);
       if (s && s.status !== "ended")
@@ -588,12 +561,6 @@ export class TurnStopper {
     } catch {
       return null;
     }
-  }
-
-  private contextFullSince(sessionId: string, since: number): boolean {
-    const session = this.d.registry.get(sessionId);
-    const path = session ? (this.d.transcriptPath ?? transcriptPathFor)(session) : null;
-    return path !== null && endedContextFull(path, since);
   }
 
   private transcriptInfo(

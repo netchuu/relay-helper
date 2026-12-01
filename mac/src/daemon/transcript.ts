@@ -127,47 +127,6 @@ export function entryText(entry: Entry): string | null {
   return null;
 }
 
-/**
- * True when the last thing said in the main conversation since `since` is Claude Code's error that the prompt
- * didn't fit the context. Claude Code can end such a turn without a Stop hook, so the transcript is the only sign.
- */
-export function endedContextFull(path: string, since: number): boolean {
-  let lines: string[];
-  try {
-    lines = readTail(path).split("\n");
-  } catch {
-    return false;
-  }
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const entry = lines[i]
-      ? (parseEntry(lines[i] as string) as (Entry & ApiError & { subtype?: string }) | null)
-      : null;
-    if (!entry || entry.isSidechain) continue;
-    // Compacted since: whatever came before no longer counts.
-    if (entry.type === "system" && entry.subtype === "compact_boundary") return false;
-    if (entry.type !== "assistant" && entry.type !== "user") continue;
-    const ts = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
-    if (Number.isNaN(ts) || ts < since - 10_000) return false;
-    // Claude Code's own entries (a command's echo, a notice) say nothing about the turn.
-    if (
-      entry.type === "user" &&
-      (entry.isMeta || entry.isCompactSummary || isSystemMessage(entryText(entry) ?? ""))
-    )
-      continue;
-    return (
-      entry.type === "assistant" &&
-      entry.isApiErrorMessage === true &&
-      isContextFullError(entry.error ?? "unknown", entryText(entry) ?? "")
-    );
-  }
-  return false;
-}
-
-interface ApiError {
-  isApiErrorMessage?: boolean;
-  error?: string;
-}
-
 /** A prompt for comparing with its transcript entry: without the phone's line and peer header, spaces collapsed. */
 function comparable(text: string): string {
   return text
@@ -296,6 +255,10 @@ export interface TurnInfo {
   lastAt: number | null;
   /** The turn's own prompt entry was found, so the turn starts at it and not at a guess. */
   anchored: boolean;
+  /** The reader's error code for a turn that failed ("context_full" when the prompt didn't fit). */
+  failure: string | null;
+  /** The reader saw the turn's own end entry, which Claude Code writes after its Stop hook. */
+  done: boolean;
 }
 
 /** A turn that started before `since` and already wrote its answer or ended by then is an earlier one, even with the same words. */
@@ -405,6 +368,8 @@ export function readTurn(
       finished: false,
       lastAt: null,
       anchored: false,
+      failure: null,
+      done: false,
     };
 
   let interrupted = false;
@@ -419,6 +384,7 @@ export function readTurn(
   const messages: RawMessage[] = [];
   let finished = false;
   let lastAt: number | null = null;
+  let failure: string | null = null;
   for (const entry of before) steps.add(entry);
   for (const entry of rest) {
     const ts = at(entry as TranscriptLine) ?? Number.NaN;
@@ -433,6 +399,7 @@ export function readTurn(
     if ((entry.type === "assistant" || entry.type === "user") && !entry.isSidechain) {
       finished = isFinishedAnswer(entry);
       lastAt = ts;
+      if (!entry.isMeta && !isSystemMessage(entryText(entry) ?? "")) failure = apiFailure(entry);
     }
     steps.add(entry);
     const message = messageFrom(entry, since);
@@ -464,6 +431,8 @@ export function readTurn(
     finished,
     lastAt,
     anchored,
+    failure,
+    done: found?.end === "finished",
   };
 }
 
@@ -796,4 +765,12 @@ export function phoneMessagesWithPhotos(db: DB, sessionId: string): string[] {
     const body = splitAttachmentPaths(prompt.trim()).body.trim();
     return [body, ...paths].filter((x) => x !== "").join("\n");
   });
+}
+
+/** The error code of an assistant entry that is Claude Code's API error, "context_full" when the prompt didn't fit. */
+function apiFailure(entry: Entry): string | null {
+  const e = entry as Entry & { isApiErrorMessage?: boolean; error?: string };
+  if (entry.type !== "assistant" || e.isApiErrorMessage !== true) return null;
+  const code = e.error ?? "unknown";
+  return isContextFullError(code, entryText(entry) ?? "") ? "context_full" : code;
 }

@@ -67,5 +67,27 @@
       "startedAt": 1793620004001,
       "endedAt": 1793620005100
     }
+  },
+  {
+    "seq": 6,
+    "ts": 1793620005101,
+    "type": "turn.done",
+    "turn": {
+      "id": "t_q2",
+      "sessionId": "4375b77a-1111-2222-3333-444455556666",
+      "prompt": "Say A.",
+      "summary": "",
+      "fullLength": 0,
+      "truncated": false,
+      "stats": {
+        "durationMs": 1,
+        "toolCalls": 0,
+        "filesEdited": []
+      },
+      "failed": false,
+      "startedAt": 1793620004000,
+      "endedAt": 1793620004001,
+      "replaced": true
+    }
   }
 ]

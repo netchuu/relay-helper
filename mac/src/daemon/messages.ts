@@ -147,7 +147,6 @@ interface Following {
   partial: Buffer;
   ids: Set<string>;
   sent: TurnMessage[];
-  timer: ReturnType<typeof setInterval> | null;
   /** The turn's actions and thinking lines (turn-timeline), and the ones already sent. */
   timeline: TimelineReader;
   actions: TurnStep[];
@@ -177,16 +176,11 @@ export function resetLiveMessages(): void {
   live.clear();
 }
 
-/** Follows each running turn's transcript, emitting `turn.message` and `turn.action` once each, on every tool hook and `pollMs`. */
+/** Follows each running turn's transcript, emitting `turn.message` and `turn.action` once each, on every tool hook. */
 export class MessageTracker {
   private readonly turns = new Map<string, Following>();
-  private readonly pollMs: number;
 
-  constructor(
-    private readonly events: EventLog,
-    opts: { pollMs?: number } = {},
-  ) {
-    this.pollMs = opts.pollMs ?? 1000;
+  constructor(private readonly events: EventLog) {
     // Going idle or ending without a Stop: the turn is over.
     events.subscribe((e) => {
       if (e.type === "session.upsert" && (e.session.status === "idle" || e.session.status === "ended"))
@@ -212,7 +206,6 @@ export class MessageTracker {
       partial: Buffer.alloc(0),
       ids: new Set(),
       sent: [],
-      timer: null,
       timeline: new TimelineReader(cwd, startedAt, { transcriptPath: path }),
       actions: [],
       actionIds: new Set(),
@@ -222,7 +215,6 @@ export class MessageTracker {
     if (path && !resumed) this.holdEarlierCommands(state, state.offset);
     this.turns.set(sessionId, state);
     live.set(sessionId, { turnId, messages: state.sent, actions: state.actions });
-    if (path && this.pollMs > 0) state.timer = setInterval(() => this.read(sessionId, state), this.pollMs);
   }
 
   /** Something happened in the session (a tool hook): read what the transcript has now. */
@@ -260,8 +252,6 @@ export class MessageTracker {
   }
 
   private end(sessionId: string, state: Following): void {
-    if (state.timer) clearInterval(state.timer);
-    state.timer = null;
     this.turns.delete(sessionId);
     if (live.get(sessionId)?.turnId === state.turnId) live.delete(sessionId);
     this.events.deleteTurnMessages(state.turnId);
