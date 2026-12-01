@@ -46,19 +46,15 @@ describe("inFront", () => {
     expect(inFront(procs, 4242, "/dev/ttys009")).toBe(false);
   });
 
-  test("a session in a background host, shown in the tab by a `claude` viewer in front: in front", () => {
+  test("another claude in front of a tab that isn't the session's own or a wrapper's: not in front", () => {
     const procs = parseProcs(
       [
         " 6000  6000     0 ??       claude --bg-pty-host",
         " 6001  6001  6001 ttys020  claude --resume",
         " 4242  4242  4242 ttys021  claude",
-        " 5000  5000  6001 ttys020  -zsh",
       ].join("\n"),
     );
-    expect(inFront(procs, 4242, "/dev/ttys020")).toBe(true);
-    // The viewer suspended: the tab's shell is in front.
-    const suspended = procs.map((p) => (p.tty === "ttys020" ? { ...p, tpgid: 5000 } : p));
-    expect(inFront(suspended, 4242, "/dev/ttys020")).toBe(false);
+    expect(inFront(procs, 4242, "/dev/ttys020")).toBe(false);
   });
 
   test("Linux terminals", () => {

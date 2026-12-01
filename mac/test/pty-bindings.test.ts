@@ -11,12 +11,10 @@ import {
   type KeyOps,
   pressEscape,
   type TypeOps,
-  viewerTtyOf,
 } from "../src/daemon/inject.ts";
 import { listAgents } from "../src/daemon/ledger.ts";
 import { attachTarget, PtyBindings, resolveAttach } from "../src/daemon/ptyBindings.ts";
 import { publicSession, Registry } from "../src/daemon/registry.ts";
-import { parseProcs } from "../src/platform/foreground.ts";
 
 // A `relay wrap` terminal offers itself to the helper; sessions held by Claude Code's daemon get its route.
 
@@ -284,14 +282,7 @@ describe("routes that stay put", () => {
 });
 
 describe("a daemon session reached through a registered viewer", () => {
-  // daemon -> bg-pty-host -> bg-spare runs the session (the hook's pid); the viewer under relay wrap is another tree.
-  const TREE = [
-    "  100     1   100   -1 ??       claude daemon",
-    "  200   100   200   -1 ??       claude --bg-pty-host",
-    "  300   200   300   -1 ??       claude --bg-spare",
-    "  600   590   600  600 ttys021  claude attach 7c5dcf5d",
-  ].join("\n");
-  const procs = async () => parseProcs(TREE, true);
+  // The session's pid is a bg-spare under Claude Code's daemon; the viewer under relay wrap is another tree.
 
   test("the session's pid is the bg-spare, the viewer is not in its tree, and the route is still typed", async () => {
     const rows = [{ id: "7c5dcf5d", name: "fix-login", sessionId: UUID }];
@@ -301,9 +292,6 @@ describe("a daemon session reached through a registered viewer", () => {
     const s = registry.get(UUID) as NonNullable<ReturnType<typeof registry.get>>;
     expect(s.pid).toBe(300);
     expect(publicSession(s).replyRoute).toBe("typed");
-    // the process tree says the pid is a host's session, and the viewer there is not in the session's folder
-    expect(await viewerTtyOf(300, "/work", [], procs)).toBeNull();
-    expect(await viewerTtyOf(300, "/work", [600], procs)).toBeNull();
   });
 
   test("a reply and an Esc arrive at the viewer's socket as typed input", async () => {
@@ -319,7 +307,6 @@ describe("a daemon session reached through a registered viewer", () => {
     const ops: TypeOps = {
       ...defaultTypeOps,
       routes: () => [],
-      viewerTtyOf: (pid, cwd) => viewerTtyOf(pid, cwd, [], procs),
       sleep: async () => {},
       inFront: async () => true,
       ptyScreen: async () => screen,
@@ -343,7 +330,6 @@ describe("a daemon session reached through a registered viewer", () => {
         return true;
       },
       ttyOf: async () => "/dev/ttys021",
-      viewerTtyOf: (pid, cwd) => viewerTtyOf(pid, cwd, [], procs),
     };
     const opts: DeliverOptions = { userTypingNow: false, preferTyping: true };
     const session = registry.get(UUID) as NonNullable<ReturnType<typeof registry.get>>;

@@ -21,7 +21,7 @@ const screenOf = (prompt: string) => ["⏺ …", RULE, `❯ ${prompt}`, RULE, " 
 
 const ITERM: HookEnv = { termProgram: "iTerm.app", claudePid: 4242 };
 
-/** A working iTerm2 session whose own tab is gone (`known` are the tabs that exist) and a viewer tab. */
+/** A working iTerm2 session whose own tab is gone (`known` are the tabs that exist) and a wrapper's tab. */
 async function setup(known: string[], shown: string | null = null) {
   const dir = mkdtempSync(join(tmpdir(), "relay-missed-"));
   dirs.push(dir);
@@ -38,7 +38,7 @@ async function setup(known: string[], shown: string | null = null) {
     tmux: async () => {},
     routes: () => ["iterm"],
     ttyOf: async () => "/dev/ttys010",
-    viewerTtyOf: async () => "/dev/ttys014",
+    wrapperTtysOf: async () => [{ tty: "/dev/ttys014", by: "wrapper" }],
     inFront: async () => true,
     peek: async (_r, tty) =>
       known.includes(tty) ? { front: true, screen: shown === null ? "⏺ working…" : screenOf(shown) } : null,
@@ -74,7 +74,7 @@ async function setup(known: string[], shown: string | null = null) {
 }
 
 test("Stop: Esc that lands in no tab of the session is an error, not a stop", async () => {
-  // Only the viewer tab exists, and it never shows an interrupt marker.
+  // Only the wrapper tab exists, and it never shows an interrupt marker.
   const { stopper, pressed, registry } = await setup(["/dev/ttys099"]);
   const err = await stopper.interrupt("s1", "d").catch((e) => e);
   expect(err).toBeInstanceOf(StopError);

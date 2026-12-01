@@ -190,14 +190,12 @@ export interface TypeOps {
   paneInfo?(target: PaneTarget): Promise<PaneInfo | null>;
   routes(termProgram: string | null): TypingRoute[];
   ttyOf(pid: number | null, procs?: Procs): Promise<string | null>;
-  /** The tty of the tab showing a session that runs in a background host (`--bg-pty-host`); null when unknown. */
-  viewerTtyOf?(pid: number, cwd: string, procs?: Procs): Promise<string | null>;
   /** The terminals of the wrappers Claude Code runs under (its own pty), nearest first. */
   wrapperTtysOf?(pid: number, procs?: Procs): Promise<WrapperTty[]>;
   peek(route: TypingRoute, tty: string): Promise<TabView | null>;
   type(route: TypingRoute, tty: string, text: string): Promise<boolean>;
   /** Whether process `pid` is in front in its terminal (`tty` null: tmux) or tab; otherwise keys would reach a shell. */
-  inFront(pid: number, tty: string | null, others?: number[], procs?: Procs): Promise<boolean>;
+  inFront(pid: number, tty: string | null, procs?: Procs): Promise<boolean>;
   /** Enter alone, for a message that sat typed and unsent. Absent: no check is made. */
   enterPty?(socketPath: string, token: string, pid: number): Promise<TypeReply>;
   tmuxEnter?(socket: string, pane: string): Promise<void>;
@@ -254,7 +252,6 @@ export const defaultTypeOps: TypeOps = {
   paneInfo,
   routes: (t) => platform.typing.routes(t),
   ttyOf,
-  viewerTtyOf: (pid, cwd, procs) => viewerTtyOf(pid, cwd, undefined, procs),
   wrapperTtysOf,
   peek: (route, tty) => platform.typing.peek(route, tty),
   type: (route, tty, text) => platform.typing.type(route, tty, text),
@@ -690,9 +687,8 @@ interface Wire {
   tabType?: TypeOps["type"];
   tabKey?(route: TypingRoute, tty: string, key: KeyName): Promise<boolean>;
   ttyOf: TypeOps["ttyOf"];
-  viewerTtyOf?: TypeOps["viewerTtyOf"];
   wrapperTtysOf?(pid: number): Promise<WrapperTty[]>;
-  inFront(pid: number, tty: string | null, others?: number[]): Promise<boolean>;
+  inFront(pid: number, tty: string | null): Promise<boolean>;
 }
 
 /** One wire per delivery attempt: its checks share one `ps` snapshot and the tty tmux told with the screen. */
@@ -794,10 +790,8 @@ function typeWire(ops: TypeOps): Wire {
                   ? ops.arrow(route, tty, key)
                   : false,
     ttyOf: (pid) => ops.ttyOf(pid, procs),
-    viewerTtyOf:
-      ops.viewerTtyOf && ((pid, cwd) => ops.viewerTtyOf?.(pid, cwd, procs) ?? Promise.resolve(null)),
     wrapperTtysOf: ops.wrapperTtysOf && ((pid) => ops.wrapperTtysOf?.(pid, procs) ?? Promise.resolve([])),
-    inFront: (pid, tty, others) => ops.inFront(pid, tty, others, procs),
+    inFront: (pid, tty) => ops.inFront(pid, tty, procs),
   };
 }
 
@@ -822,10 +816,21 @@ function keyWire(ops: KeyOps): Wire {
     tabPeek: ops.peek,
     tabKey: async (route, tty, key) => (key === "escape" ? ops.app(route, tty) : false),
     ttyOf: ops.ttyOf,
-    viewerTtyOf: ops.viewerTtyOf,
     wrapperTtysOf: ops.wrapperTtysOf,
     inFront: ops.inFront ?? (async () => false),
   };
+}
+
+interface HiddenRoute {
+  can(s: SessionRecord): boolean;
+  open(sessionId: string): Promise<{ socket: string; token: string } | null>;
+  peek(sessionId: string): { socket: string; token: string } | null;
+  touchSocket(socket: string): boolean;
+}
+let hiddenAttach: HiddenRoute | null = null;
+/** The daemon says how to open the helper's own `claude attach` for a session Claude Code's daemon holds. */
+export function setHiddenAttach(h: HiddenRoute | null): void {
+  hiddenAttach = h;
 }
 
 // Which routes exist needs no I/O, so the reply and model flags can read it.
@@ -838,39 +843,48 @@ function routesFor(session: SessionRecord, wire: Wire): ReplyRoute[] {
       return fallback;
     }
   };
-  if (session.ptySocket) {
-    const { ptySocket: socketPath } = session;
-    const token = session.ptyToken ?? "";
+  // A session Claude Code's daemon holds that no wrap shows: the helper opens its own `claude attach` when it types.
+  const hidden = !session.ptySocket && hiddenAttach?.can(session) ? hiddenAttach : null;
+  if (session.ptySocket || hidden) {
     const pid = session.pid ?? 0;
+    const target = async (): Promise<{ socket: string; token: string } | null> =>
+      session.ptySocket
+        ? { socket: session.ptySocket, token: session.ptyToken ?? "" }
+        : ((await hidden?.open(session.id).catch(() => null)) ?? null);
     routes.push({
       kind: "pty",
       plainText: false,
       read: async () => {
         const read = wire.ptyScreen;
-        const screen = read && token ? await guarded(() => read(socketPath, token), null) : null;
+        // Reading never opens a hidden client: only typing and keys do.
+        const t = session.ptySocket ? await target() : (hidden?.peek(session.id) ?? null);
+        const screen = read && t?.token ? await guarded(() => read(t.socket, t.token), null) : null;
         return screen === null ? null : { screen };
       },
       // `relay shell` checks for itself that Claude Code is in front of its terminal.
-      probe: async () =>
-        !session.ptyToken || !session.pid
-          ? null
-          : {
-              screen: null,
-              type: async (text) => {
-                let reply: TypeReply | null = null;
-                try {
-                  reply = (await wire.ptyType?.(socketPath, token, pid, text)) ?? null;
-                } catch {
-                  // the tab is gone; try the next route
-                }
-                if (reply?.ok) return "sent";
-                if (reply && !reply.ok && reply.reason === "typed_not_sent") return "partial";
-                return "failed";
-              },
-              // A `relay shell` from before key requests answers bad_request (no text): the next route.
-              key: (key) =>
-                guarded(async () => (await wire.ptyKey?.(socketPath, token, pid, key))?.ok === true, false),
-            },
+      probe: async () => {
+        if (!hidden && (!session.ptyToken || !session.pid)) return null;
+        const t = await target();
+        if (!t) return null;
+        hiddenAttach?.touchSocket(t.socket);
+        return {
+          screen: null,
+          type: async (text) => {
+            let reply: TypeReply | null = null;
+            try {
+              reply = (await wire.ptyType?.(t.socket, t.token, pid, text)) ?? null;
+            } catch {
+              // the tab is gone; try the next route
+            }
+            if (reply?.ok) return "sent";
+            if (reply && !reply.ok && reply.reason === "typed_not_sent") return "partial";
+            return "failed";
+          },
+          // A `relay shell` from before key requests answers bad_request (no text): the next route.
+          key: (key) =>
+            guarded(async () => (await wire.ptyKey?.(t.socket, t.token, pid, key))?.ok === true, false),
+        };
+      },
     });
   }
   if (session.tmuxPane && session.tmuxSocket) {
@@ -1027,22 +1041,10 @@ export function terminalRoutesOf(session: SessionRecord, opts: { promised?: bool
 async function claudeIsInFront(
   session: SessionRecord,
   tty: string | null,
-  ops: Pick<TypeOps, "inFront" | "ttyOf" | "viewerTtyOf" | "wrapperTtysOf">,
+  ops: Pick<TypeOps, "inFront">,
   what = "typing",
 ): Promise<boolean> {
-  let front = session.pid ? await ops.inFront(session.pid, tty, knownPids()).catch(() => false) : false;
-  // A tab that isn't the process's own terminal (the one it was typed into before, or its viewer's) is this
-  // session's only while its viewer is still there: another session may run in it now, in a background host too.
-  if (front && tty !== null && session.pid && ops.viewerTtyOf) {
-    const own = await ops.ttyOf(session.pid).catch(() => null);
-    if (own !== tty) {
-      const wrapped = await ops.wrapperTtysOf?.(session.pid).catch(() => []);
-      if (!wrapped?.some((w) => w.tty === tty)) {
-        const viewer = await ops.viewerTtyOf(session.pid, session.cwd).catch(() => null);
-        front = viewer === tty;
-      }
-    }
-  }
+  const front = session.pid ? await ops.inFront(session.pid, tty).catch(() => false) : false;
   if (!front)
     log.info(`not ${what}: Claude Code isn't the program in front of its terminal`, {
       sessionId: session.id,
@@ -1108,7 +1110,7 @@ const foundTty = new Map<string, string>();
 /** The ttys a session may be in, in order: its process's, the last one typed into, then its background host's tab. */
 export async function candidateTtys(
   session: SessionRecord,
-  ops: Pick<TypeOps, "ttyOf" | "viewerTtyOf" | "wrapperTtysOf">,
+  ops: Pick<TypeOps, "ttyOf" | "wrapperTtysOf">,
 ): Promise<{ ttys: { tty: string; by: string }[]; missing: string[] }> {
   const ttys: { tty: string; by: string }[] = [];
   const missing: string[] = [];
@@ -1122,10 +1124,6 @@ export async function candidateTtys(
   if (session.pid && ops.wrapperTtysOf)
     for (const w of await ops.wrapperTtysOf(session.pid).catch(() => [])) add(w.tty, w.by);
   add(foundTty.get(session.id) ?? null, "earlier tab");
-  if (session.pid && ops.viewerTtyOf) {
-    const viewer = await ops.viewerTtyOf(session.pid, session.cwd).catch(() => null);
-    add(viewer, "attached tab");
-  }
   return { ttys, missing };
 }
 
@@ -1581,11 +1579,10 @@ export interface KeyOps {
   paneInfo?(target: PaneTarget): Promise<PaneInfo | null>;
   /** As in TypeOps: when present, Esc goes to the pane only if Claude Code is in front there. */
   tmuxPaneTty?(socket: string, pane: string): Promise<string | null>;
-  inFront(pid: number, tty: string | null, others?: number[]): Promise<boolean>;
+  inFront(pid: number, tty: string | null): Promise<boolean>;
   routes(termProgram: string | null): TypingRoute[];
   app(route: TypingRoute, tty: string): Promise<boolean>;
   ttyOf(pid: number | null): Promise<string | null>;
-  viewerTtyOf?(pid: number, cwd: string): Promise<string | null>;
   wrapperTtysOf?(pid: number): Promise<WrapperTty[]>;
   /** Looks at a tab, to see whether Esc put the stopped prompt back. */
   peek?(route: TypingRoute, tty: string): Promise<TabView | null>;
@@ -1604,7 +1601,6 @@ export const defaultKeyOps: KeyOps = {
   routes: (t) => platform.typing.routes(t),
   app: (route, tty) => platform.typing.key(route, tty, "escape"),
   ttyOf,
-  viewerTtyOf: (pid, cwd) => viewerTtyOf(pid, cwd),
   wrapperTtysOf: (pid) => wrapperTtysOf(pid),
   peek: (route, tty) => platform.typing.peek(route, tty),
 };
@@ -1752,55 +1748,6 @@ export function fullTty(psName: string): string | null {
 export function sameTty(a: string | null, b: string | null): boolean {
   if (!a || !b) return false;
   return a.replace(/^\/dev\//, "") === b.replace(/^\/dev\//, "");
-}
-
-/**
- * The tab of a session in a background host: its pty has no tab, and only the folder links it to the viewer `claude`.
- * The viewer counts only when it is the one such process in that folder that no other known session uses.
- */
-export async function viewerTtyOf(
-  pid: number,
-  cwd: string,
-  /** Processes of other sessions Relay knows, which are not this session's viewer. */
-  others: number[] = knownPids(),
-  snapshot?: Procs,
-): Promise<string | null> {
-  const procs = snapshot ? await snapshot() : parseProcs(await sh(PS_SNAPSHOT_ARGS), true);
-  const mine = procs.find((p) => p.pid === pid);
-  const host = mine ? procs.find((p) => p.pid === mine.ppid) : undefined;
-  if (!host?.command.includes("--bg-pty-host")) return null;
-  const viewers = procs.filter(
-    (p) =>
-      PS_TTY.test(p.tty) &&
-      p.pid !== pid &&
-      !others.includes(p.pid) &&
-      /^(\S*\/)?claude(\s|$)/.test(p.command) &&
-      !p.command.includes("--bg-pty-host"),
-  );
-  if (!viewers.length) return null;
-  const cwds = await sh(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", viewers.map((v) => v.pid).join(",")]);
-  const inFolder = new Set<number>();
-  let cur = 0;
-  for (const line of cwds.split("\n")) {
-    if (line.startsWith("p")) cur = Number(line.slice(1));
-    else if (line.startsWith("n") && line.slice(1) === cwd) inFolder.add(cur);
-  }
-  const hits = viewers.filter((v) => inFolder.has(v.pid));
-  return hits.length === 1 ? `/dev/${hits[0]?.tty}` : null;
-}
-
-let knownPidsProvider: () => number[] = () => [];
-/** The daemon tells where to look up the processes of the sessions it tracks. */
-export function setKnownPids(provider: () => number[]): void {
-  knownPidsProvider = provider;
-}
-const knownPids = () => knownPidsProvider();
-
-async function sh(cmd: string[]): Promise<string> {
-  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", env: { PATH: CHILD_PATH } });
-  const out = await new Response(proc.stdout).text();
-  await proc.exited;
-  return out;
 }
 
 /** Wire format: an optional auth line, then one JSON line per message. Claude Code drops idle connections after 30 s. */

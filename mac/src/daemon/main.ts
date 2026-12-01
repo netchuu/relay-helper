@@ -17,8 +17,9 @@ import { EventLog } from "./events.ts";
 import { Handover } from "./handover.ts";
 import { HeadlessSessions, IDLE_CHECK_MS } from "./headless.ts";
 import { HeldReplies } from "./held.ts";
+import { HiddenAttach } from "./hiddenAttach.ts";
 import { HookHandler } from "./hooks.ts";
-import { setKnownPids } from "./inject.ts";
+import { setHiddenAttach } from "./inject.ts";
 import { listAgents, SessionLedger, ShadowCheck, takeSnapshot, worthLooking } from "./ledger.ts";
 import { lockDaemon } from "./lock.ts";
 import { MessageTracker } from "./messages.ts";
@@ -52,7 +53,6 @@ export async function runDaemon(): Promise<void> {
   const events = new EventLog(db);
   setTypingPreferred(config.preferTyping);
   const registry = new Registry(db, events);
-  setKnownPids(() => registry.list().flatMap((s) => (s.pid ? [s.pid] : [])));
   let syncStatus = (_sessionId: string): void => {};
   const broker = new Broker(db, events, (sessionId) => syncStatus(sessionId));
   syncStatus = promptStatusSync(registry, broker);
@@ -83,6 +83,9 @@ export async function runDaemon(): Promise<void> {
   const terminal = hostLauncher();
   const ledger = new SessionLedger();
   const ptys = new PtyBindings(registry, undefined, claudeBin ? () => listAgents(claudeBin) : undefined);
+  const hiddenAttach = new HiddenAttach({ registry, ptys, claudeBin: () => claudeBin });
+  hiddenAttach.sweep();
+  setHiddenAttach(hiddenAttach);
   const baseDeps = { db, events, registry, broker, presence, config, notifier, claudeBin, terminal };
   setCanStartSessions(Boolean(claudeBin));
   const steps = new StepTracker(events);
@@ -332,6 +335,7 @@ export async function runDaemon(): Promise<void> {
     relayLink?.stop();
     // The Claude Code processes this daemon started for resumed sessions go with it.
     headless.stopAll();
+    hiddenAttach.closeAll();
     local.stop(true);
     app.stop(true);
     try {

@@ -48,11 +48,8 @@ export async function snapshotProcs(): Promise<Proc[]> {
   return res.code === 0 ? parseProcs(res.out, true) : [];
 }
 
-/** How a `claude` program shows in `ps` (the same test viewerTtyOf uses for a session's viewer). */
-const CLAUDE_COMMAND = /^(\S*\/)?claude(\s|$)/;
-
-/** Whether `pid` is in front of its terminal, or of `tty` when a `claude` viewer there stands in for it. */
-export function inFront(procs: Proc[], pid: number, tty: string | null, others: number[] = []): boolean {
+/** Whether `pid` is in front of its terminal, or of `tty` when a wrapper of its own owns that terminal. */
+export function inFront(procs: Proc[], pid: number, tty: string | null): boolean {
   const me = procs.find((p) => p.pid === pid);
   if (!me) return false;
   const name = tty === null ? me.tty : tty.replace(/^\/dev\//, "");
@@ -61,10 +58,7 @@ export function inFront(procs: Proc[], pid: number, tty: string | null, others: 
   const onTty = procs.filter((p) => p.tty === name);
   const fg = onTty[0]?.tpgid ?? 0;
   if (wrapperChain(procs, me).some((w) => w.tty === name)) return wrapperFront(procs, me, name, fg);
-  // A `claude` that is another known session's own process is not this session's viewer.
-  return (
-    fg > 0 && onTty.some((p) => p.pgid === fg && CLAUDE_COMMAND.test(p.command) && !others.includes(p.pid))
-  );
+  return false;
 }
 
 const SHELL = /^-?(\S*\/)?(sh|bash|zsh|fish|dash|ksh|tcsh|csh)(\s|$)/;
@@ -112,10 +106,9 @@ function wrapperFront(procs: Proc[], me: Proc, name: string, fg: number): boolea
 export async function claudeInFront(
   pid: number,
   tty: string | null,
-  others: number[] = [],
   procs?: () => Promise<Proc[]>,
 ): Promise<boolean> {
-  if (procs) return inFront(await procs(), pid, tty, others);
+  if (procs) return inFront(await procs(), pid, tty);
   const res = await run(PS_SNAPSHOT_ARGS, { timeoutMs: 5000 });
-  return res.code === 0 && inFront(parseProcs(res.out, true), pid, tty, others);
+  return res.code === 0 && inFront(parseProcs(res.out, true), pid, tty);
 }

@@ -38,11 +38,10 @@ function ops(procs: ReturnType<typeof tree>, tabs: string[], typed: string[]): T
     tmux: async () => {},
     routes: () => ["iterm"],
     ttyOf: (pid) => ttyOf(pid, snap),
-    viewerTtyOf: async () => null,
     wrapperTtysOf: (pid) => wrapperTtysOf(pid, snap),
     peek: async (_r, tty): Promise<TabView | null> =>
       tabs.includes(tty) ? { front: true, screen: PROMPT } : null,
-    inFront: async (pid, tty, others) => inFront(procs, pid, tty, others),
+    inFront: async (pid, tty) => inFront(procs, pid, tty),
     type: async (_r, tty, text) => {
       typed.push(`${tty}:${text}`);
       return true;
@@ -124,9 +123,8 @@ test("Stop: Esc goes to the wrapper's tab too", async () => {
     tmux: async () => {},
     routes: () => ["iterm"],
     ttyOf: (pid) => ttyOf(pid, snap),
-    viewerTtyOf: async () => null,
     wrapperTtysOf: (pid) => wrapperTtysOf(pid, snap),
-    inFront: async (pid, tty, others) => inFront(procs, pid, tty, others),
+    inFront: async (pid, tty) => inFront(procs, pid, tty),
     app: async (_r, tty) => {
       if (tty !== "/dev/ttys013") return false;
       sent.push(tty);
