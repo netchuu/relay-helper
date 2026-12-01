@@ -210,6 +210,8 @@ const MIGRATIONS: string[] = [
   // 28: the background agent a turn typed by the helper stops; the phone shows a small line for such a turn.
   // `stopped` is whether Claude's TaskStop for it went through, NULL while the turn runs.
   `CREATE TABLE IF NOT EXISTS turn_agent_stops (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, name TEXT NOT NULL, stopped INTEGER);`,
+  // 29: the phone's commands by their cmdId (commands.ts): started before the command runs, finished after, so an id never runs twice.
+  `CREATE TABLE IF NOT EXISTS commands (cmd_id TEXT PRIMARY KEY, method TEXT NOT NULL, state TEXT NOT NULL, outcome_json TEXT, at INTEGER NOT NULL);`,
 ];
 
 /** The schema version a fully migrated database has. Tests compare with this, not a number. */

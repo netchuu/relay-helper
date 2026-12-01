@@ -52,6 +52,8 @@ export interface HostInfo {
   canStopBackground?: boolean;
   /** Present (true) when a running agent can be stopped from the phone too. */
   canStopBackgroundAgents?: boolean;
+  /** What this helper does beyond the base protocol; the phone ignores a name it doesn't know. */
+  capabilities?: string[];
 }
 
 /** Terminal apps Relay can type into besides tmux. */

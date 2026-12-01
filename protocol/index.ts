@@ -1197,8 +1197,9 @@ export const CommandStatus = z.object({
 });
 export type CommandStatus = z.infer<typeof CommandStatus>;
 
-/** `resume`'s result; `events`, `latestSeq`, `more` and `eventLogId` are as in `sync`. */
+/** `resume`'s result; `snapshot`, `events`, `latestSeq`, `more` and `eventLogId` are as in `sync`. */
 export const ResumeResult = z.object({
+  snapshot: z.object({ sessions: z.array(Session), prompts: z.array(Prompt), presence: Presence }).optional(),
   events: z.array(RelayEvent),
   latestSeq: z.number(),
   more: z.boolean().optional(),

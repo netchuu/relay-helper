@@ -38,6 +38,7 @@ import { ensurePushKey, revokeDevice } from "./auth.ts";
 import { type BackgroundTracker, backgroundOf } from "./background.ts";
 import type { Broker } from "./broker.ts";
 import { listChats } from "./chats.ts";
+import { type CommandOutcome, Commands } from "./commands.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
@@ -371,48 +372,50 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     }
   };
 
+  function syncSince(sinceSeq: number, opts: RpcOpts) {
+    const oldest = d.events.oldestSeq();
+    const latestSeq = d.events.latestSeq();
+    const eventLogId = getSetting<string | null>(d.db, "eventLogId", null);
+    const logId = eventLogId ? { eventLogId } : {};
+    // First connect, too far behind (events pruned) or ahead of a log that started again: a snapshot plus the current seq.
+    if (sinceSeq === 0 || sinceSeq < oldest - 1 || sinceSeq > latestSeq) {
+      const sessions = d.registry.list().map(publicSession);
+      const presence = d.presence.get();
+      // The prompts get what the sessions and presence leave of one reply; long texts in them are cut if needed.
+      const room = REPLY_DATA_BYTES - Buffer.byteLength(JSON.stringify({ sessions, presence })) - 1024;
+      return {
+        snapshot: {
+          sessions,
+          prompts:
+            opts.overRelay && !opts.pieces
+              ? fitPrompts(d.broker.listOpen(), Math.max(room, 0), "first")
+              : d.broker.listOpen(),
+          presence,
+        },
+        events: [],
+        latestSeq,
+        ...logId,
+      };
+    }
+    // A replay cut by count or size says so, and its latestSeq is the last event sent, so the phone asks again.
+    const page = d.events.syncPage(sinceSeq, {
+      maxBytes: REPLY_DATA_BYTES,
+      keepOversized: opts.pieces,
+      fit: opts.overRelay && !opts.pieces ? fitEvent : undefined,
+      dropped: (event, bytes) =>
+        log.warn("sync left out an event too big for one reply", {
+          seq: event.seq,
+          type: event.type,
+          bytes,
+        }),
+    });
+    return page.more
+      ? { events: page.events, latestSeq: page.latestSeq, more: true, ...logId }
+      : { events: page.events, latestSeq: page.latestSeq, ...logId };
+  }
+
   const handlers: { [M in RpcMethod]: Handler<M> } = {
-    sync: ({ sinceSeq }, _actor, opts) => {
-      const oldest = d.events.oldestSeq();
-      const latestSeq = d.events.latestSeq();
-      const eventLogId = getSetting<string | null>(d.db, "eventLogId", null);
-      const logId = eventLogId ? { eventLogId } : {};
-      // First connect, too far behind (events pruned) or ahead of a log that started again: a snapshot plus the current seq.
-      if (sinceSeq === 0 || sinceSeq < oldest - 1 || sinceSeq > latestSeq) {
-        const sessions = d.registry.list().map(publicSession);
-        const presence = d.presence.get();
-        // The prompts get what the sessions and presence leave of one reply; long texts in them are cut if needed.
-        const room = REPLY_DATA_BYTES - Buffer.byteLength(JSON.stringify({ sessions, presence })) - 1024;
-        return {
-          snapshot: {
-            sessions,
-            prompts:
-              opts.overRelay && !opts.pieces
-                ? fitPrompts(d.broker.listOpen(), Math.max(room, 0), "first")
-                : d.broker.listOpen(),
-            presence,
-          },
-          events: [],
-          latestSeq,
-          ...logId,
-        };
-      }
-      // A replay cut by count or size says so, and its latestSeq is the last event sent, so the phone asks again.
-      const page = d.events.syncPage(sinceSeq, {
-        maxBytes: REPLY_DATA_BYTES,
-        keepOversized: opts.pieces,
-        fit: opts.overRelay && !opts.pieces ? fitEvent : undefined,
-        dropped: (event, bytes) =>
-          log.warn("sync left out an event too big for one reply", {
-            seq: event.seq,
-            type: event.type,
-            bytes,
-          }),
-      });
-      return page.more
-        ? { events: page.events, latestSeq: page.latestSeq, more: true, ...logId }
-        : { events: page.events, latestSeq: page.latestSeq, ...logId };
-    },
+    sync: ({ sinceSeq }, _actor, opts) => syncSince(sinceSeq, opts),
 
     "sessions.list": ({ includeEnded }) => d.registry.list(includeEnded).map(publicSession),
 
@@ -833,9 +836,10 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       return { ok: true, pushEnabled: Boolean(d.notifier?.supports(platform)) };
     },
 
-    resume: () => {
-      throw new RpcFailure("unavailable", "This computer doesn't resume yet.");
-    },
+    resume: ({ eventCursor, pendingCmdIds }, _actor, opts) => ({
+      ...syncSince(eventCursor, opts),
+      commands: commands.status(pendingCmdIds),
+    }),
     "device.unpair": (_params, actor) => {
       const deviceId = actor.startsWith("device:") ? actor.slice("device:".length) : null;
       if (!deviceId) throw new RpcFailure("bad_request", "only a paired device can unpair itself");
@@ -865,6 +869,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
   };
 
   const sent = new SentMessages(undefined, undefined, undefined, d.db);
+  const commands = new Commands(d.db);
   /** Per resume with a sendId: settles true once its text is on stdin, false when the resume ends without that. */
   const resumeWritten = new Map<string, Promise<boolean>>();
 
@@ -1193,7 +1198,31 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       };
     try {
       const handler = handlers[m] as Handler<typeof m>;
-      return { result: await handler(parsed.data as never, actor, opts) };
+      const run = () => handler(parsed.data as never, actor, opts);
+      const cmdId = m === "resume" ? undefined : (parsed.data as { cmdId?: string }).cmdId;
+      if (!cmdId) return await attemptCall(method, run);
+      const once = await commands.once(cmdId, method, () => attemptCall(method, run));
+      if ("unknown" in once)
+        return {
+          error: {
+            code: "conflict",
+            message:
+              "The computer stopped while this ran, so it can't say whether it happened. Look in the chat.",
+          },
+        };
+      // A repeated send says so, as one answered from the sent-messages record does.
+      return once.repeat && m === "session.send" && "result" in once.outcome
+        ? { result: { ...(once.outcome.result as object), repeat: true } }
+        : once.outcome;
+    } catch (err) {
+      log.error("rpc failed", { method, err: errMessage(err) });
+      return { error: { code: "internal", message: "internal error" } };
+    }
+  };
+
+  async function attemptCall(method: string, run: () => Promise<unknown> | unknown): Promise<CommandOutcome> {
+    try {
+      return { result: await run() };
     } catch (err) {
       if (err instanceof RpcFailure)
         return {
@@ -1206,7 +1235,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       log.error("rpc failed", { method, err: errMessage(err) });
       return { error: { code: "internal", message: "internal error" } };
     }
-  };
+  }
   return Object.assign(call, { applyPicks, sendingNow: (sessionId: string) => sending.has(sessionId) });
 }
 
