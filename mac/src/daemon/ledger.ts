@@ -191,12 +191,11 @@ export interface RegistryView {
   id: string;
   status: string;
   kind?: string;
-  runsInHelper?: boolean;
 }
 
-/** Snapshots cost CPU, so they run only while a live session exists that the helper doesn't run itself. */
+/** Snapshots cost CPU, so they run only while a live session exists. */
 export function worthLooking(sessions: RegistryView[]): boolean {
-  return sessions.some((s) => s.status !== "ended" && !s.runsInHelper);
+  return sessions.some((s) => s.status !== "ended");
 }
 
 /** Compares the ledger with the registry's sessions and logs one line for each disagreement that held for two looks in a row. */
@@ -216,7 +215,7 @@ export class ShadowCheck {
     const live = new Set<string>();
     for (const s of sessions) {
       const entry = this.ledger.get(s.id);
-      if (!entry || s.runsInHelper) continue;
+      if (!entry) continue;
       const kind = s.kind ?? "interactive";
       const diff: string[] = [];
       if (entry.status !== s.status) diff.push(`status ledger=${entry.status} registry=${s.status}`);

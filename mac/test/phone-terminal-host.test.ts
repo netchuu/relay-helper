@@ -171,8 +171,11 @@ setInterval(() => {}, 1000);
     expect(err).toBeInstanceOf(StartError);
     expect((err as StartError).message).toBe("Claude Code couldn't start: Workspace not trusted.");
     expect(t.registry.list().length).toBe(0);
-    const leftovers = existsSync(t.home) ? Bun.spawnSync(["ls", t.home]).stdout.toString().trim() : "";
-    expect(leftovers).toBe("");
+    // The host removes its files just after the phone hears the refusal.
+    const leftovers = () =>
+      existsSync(t.home) ? Bun.spawnSync(["ls", t.home]).stdout.toString().trim() : "";
+    await t.waitFor(() => leftovers() === "");
+    expect(leftovers()).toBe("");
   });
 
   test("many chats at once each have their own terminal", async () => {

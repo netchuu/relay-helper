@@ -37,13 +37,12 @@ import {
 import { ensurePushKey, revokeDevice } from "./auth.ts";
 import { type BackgroundTracker, backgroundOf } from "./background.ts";
 import type { Broker } from "./broker.ts";
-import { listChats } from "./chats.ts";
+import { chatFile, listChats } from "./chats.ts";
 import { type CommandOutcome, Commands } from "./commands.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import type { Handover } from "./handover.ts";
-import { type HeadlessSessions, ResumeError } from "./headless.ts";
 import type { HeldReplies } from "./held.ts";
 import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
 import {
@@ -123,8 +122,6 @@ export interface RpcDeps {
   attachments?: AttachmentStore;
   /** How replies reach terminals; tests swap them. */
   typeOps?: TypeOps;
-  /** Claude Code processes the helper owns for sessions continued without a terminal (`session.resume`). */
-  headless?: HeadlessSessions;
   /** Whether a session's conversation is still on disk, so it can be resumed; tests replace the check. */
   hasTranscript?: (session: SessionRecord) => boolean;
   /** Claude Code's suggested next message per session; a message sent from the phone drops it. */
@@ -241,36 +238,22 @@ type RpcCall = (method: string, params: unknown, actor: string, opts?: RpcOpts) 
 export type DaemonRpc = RpcCall & {
   /** Types the model and effort picks that waited for Claude to go idle; the daemon calls it before it drains queued replies. */
   applyPicks: (sessionId?: string) => Promise<void>;
-  /** Whether a message to the session is being delivered right now. */
-  sendingNow: (sessionId: string) => boolean;
 };
 
 /** Claude started working between the check and the typing: the pick waits. */
 class StillBusy extends Error {}
 
 export function createRpc(d: RpcDeps): DaemonRpc {
-  /** The process ended without reading a message already answered as delivered: say so and let Try Again resend it. */
-  function lostMessage(sessionId: string, session: SessionRecord, sendId?: string): void {
-    if (sendId) sent.forget(sessionId, sendId);
-    d.events.emit({
-      type: "session.notice",
-      sessionId,
-      level: "error",
-      text: `Claude Code stopped before it got your message to ${session.name ?? session.project ?? "the session"}. Send it again.`,
-    });
-  }
-
   async function resumeSession(
     { sessionId, text }: { sessionId: string; text: string },
     actor: string,
-    onWritten?: () => void,
     sendId?: string,
   ): Promise<SessionResumed> {
     const session = d.registry.get(sessionId);
     if (!session) throw new RpcFailure("not_found", "session not found");
-    if (!d.headless) throw new RpcFailure("unavailable", "Sessions can't be continued on this computer.");
-    if (d.headless.has(sessionId))
-      throw new RpcFailure("conflict", "This session already runs in Relay. Send the message as a reply.");
+    if (!text.trim()) throw new RpcFailure("bad_request", "Write a message to continue the session with.");
+    if (!d.terminal || !d.claudeBin)
+      throw new RpcFailure("unavailable", "Sessions can't be continued on this computer.");
     // Never a second copy of a session that is still alive: its terminal, app or editor has the process.
     if (holdsProcess(session))
       throw new RpcFailure(
@@ -284,18 +267,21 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       );
     if (!hasTranscript(session))
       throw new RpcFailure("not_found", "This session's conversation is no longer on the computer.");
-    await inOrder(sessionId, async () => {
-      notePhoneTyped(sessionId, text, false, undefined, true);
-      try {
-        await (d.headless as HeadlessSessions).resume(session, text, onWritten, () =>
-          lostMessage(sessionId, session, sendId),
-        );
-      } catch (err) {
-        dropPhoneTyped(sessionId, text);
-        if (err instanceof ResumeError) throw new RpcFailure(err.code, err.message);
-        throw err;
-      }
-    });
+    // The chat opens in a terminal of Relay's own, an ordinary Claude Code session, and the text is typed into it.
+    try {
+      await openChat({
+        registry: d.registry,
+        claudeBin: d.claudeBin,
+        terminal: d.terminal,
+        sessionId,
+        chatId: sessionId,
+        chatExists: true,
+      });
+    } catch (err) {
+      if (err instanceof StartError) throw new RpcFailure(err.code, err.message);
+      throw err;
+    }
+    await send(sessionId, text, undefined, actor, sendId, true);
     audit(d.db, actor, "session.resume", { sessionId, chars: text.length });
     return { via: "headless" } satisfies SessionResumed;
   }
@@ -492,29 +478,13 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
     "session.resume": async (params, actor) => {
       const { sessionId, sendId } = params;
-      // A repeat (the first call's reply was lost, or it is still starting Claude Code) never starts a second message.
+      // A repeat (the first call's reply was lost, or the terminal is still starting) never types a second message.
       if (sendId) {
         const earlier = sent.get(sessionId, sendId);
         if (earlier && (await earlier.catch(() => null))) return { via: "headless" } satisfies SessionResumed;
       }
-      if (!sendId) return await resumeSession(params, actor);
-      const k = `${sessionId}\u0000${sendId}`;
-      let written: (ok: boolean) => void = () => {};
-      resumeWritten.set(
-        k,
-        new Promise<boolean>((resolve) => {
-          written = resolve;
-        }),
-      );
-      const resuming = resumeSession(params, actor, () => written(true), sendId);
-      // A start that fails after the write ends the process and forgets the id: the phone watches for the turn and
-      // offers Try Again as a new send if none comes.
-      const done = () => {
-        written(false);
-        resumeWritten.delete(k);
-      };
-      resuming.then(done, done);
-      return await sent.track(sessionId, sendId, resuming);
+      const resuming = resumeSession(params, actor, sendId);
+      return await (sendId ? sent.track(sessionId, sendId, resuming) : resuming);
     },
 
     "session.turns": ({ sessionId, limit, before, withLive }, _actor, opts) => {
@@ -589,15 +559,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     },
 
     "session.delivered": async ({ sessionId, sendId }) => {
-      const pending = sent.get(sessionId, sendId)?.catch(() => null);
-      const wrote = resumeWritten.get(`${sessionId}\u0000${sendId}`);
-      // A resume whose text is already on stdin counts as delivered while it still waits for system/init.
-      const first = pending
-        ? await Promise.race([
-            pending,
-            wrote?.then((ok) => (ok ? { via: "headless" as const } : pending)) ?? pending,
-          ])
-        : null;
+      const first = await sent.get(sessionId, sendId)?.catch(() => null);
       return (first ? { delivered: true, via: first.via } : { delivered: false }) satisfies DeliveryCheck;
     },
 
@@ -748,9 +710,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     "session.commands": ({ sessionId, withMenus }) => {
       const session = d.registry.get(sessionId);
       if (!session) throw new RpcFailure("not_found", "session not found");
-      const route = d.headless?.has(session.id)
-        ? "helper"
-        : (commandRouteOf(session) ?? (canResume(session) ? "resume" : null));
+      const route = commandRouteOf(session) ?? (canResume(session) ? "resume" : null);
       return {
         commands: slashCommandsFor(session.cwd, withMenus === true),
         run: route !== null && route !== "inbox",
@@ -870,8 +830,6 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
   const sent = new SentMessages(undefined, undefined, undefined, d.db);
   const commands = new Commands(d.db);
-  /** Per resume with a sendId: settles true once its text is on stdin, false when the resume ends without that. */
-  const resumeWritten = new Map<string, Promise<boolean>>();
 
   /** session.send without its `sendId`: checks the message, then types it in (or queues it) after earlier ones. */
   async function send(
@@ -885,9 +843,8 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     const withFiles = (ids?.length ?? 0) > 0;
     if (!withFiles && !message) throw new RpcFailure("bad_request", words.empty);
     const session = d.registry.get(sessionId);
-    // A session the helper is continuing right now still reads 'ended' until its process announces itself.
     const gone = (s: SessionRecord | null | undefined): boolean =>
-      !s || ((s.status === "ended" || s.idleStopped === true) && !d.headless?.has(sessionId));
+      !s || s.status === "ended" || s.idleStopped === true;
     const goneError = (s: SessionRecord | null | undefined) =>
       new RpcFailure(
         "not_found",
@@ -948,7 +905,9 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     });
   }
 
-  const hasTranscript = d.hasTranscript ?? ((s: SessionRecord) => transcriptPathFor(s) !== null);
+  const hasTranscript =
+    d.hasTranscript ??
+    ((s: SessionRecord) => transcriptPathFor(s) !== null || chatFile(s.cwd, s.id) !== null);
 
   /** A cleared chat keeps the pid of the Claude Code process that went on in its successor, so that process is not its own. */
   function holdsProcess(session: SessionRecord): boolean {
@@ -958,7 +917,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
   /** The session has no live Claude Code process and its conversation is on disk: `session.resume` can continue it. */
   function canResume(session: SessionRecord): boolean {
-    if (!d.headless || !d.claudeBin || d.headless.has(session.id)) return false;
+    if (!d.terminal || !d.claudeBin) return false;
     if (holdsProcess(session)) return false;
     if (session.status !== "ended" && session.pid === null && !session.idleStopped) return false;
     return hasTranscript(session);
@@ -998,27 +957,6 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     dialogs = false,
   ): Promise<{ via: string; heldAtMac?: true; reason?: "dialog" }> {
     const sessionId = session.id;
-    // A session the helper runs itself: no terminal to wait for, the message goes straight to its process.
-    if (d.headless?.has(sessionId)) {
-      notePhoneTyped(sessionId, text, false, sendId, true);
-      d.stopper?.forgetStop(sessionId);
-      try {
-        return await deliver(
-          session,
-          text,
-          {
-            userTypingNow: false,
-            preferTyping: false,
-            headless: d.headless,
-            onLost: () => lostMessage(sessionId, session, sendId),
-          },
-          d.typeOps,
-        );
-      } catch (err) {
-        dropPhoneTyped(sessionId, text);
-        throw err;
-      }
-    }
     // The text waits for the prompt to come back (a phone that knows the reason), or the send is refused.
     const holdForDialog = (err: DialogOpen): { via: "queued"; reason: "dialog" } => {
       if (!dialogs || !d.replies) throw new RpcFailure("conflict", err.message);
@@ -1046,7 +984,6 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           userTypingNow: idleSeconds !== null && idleSeconds < 8,
           preferTyping: d.config.preferTyping,
           locked: locked === true,
-          headless: d.headless,
         },
         d.typeOps,
       );
@@ -1236,7 +1173,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       return { error: { code: "internal", message: "internal error" } };
     }
   }
-  return Object.assign(call, { applyPicks, sendingNow: (sessionId: string) => sending.has(sessionId) });
+  return Object.assign(call, { applyPicks });
 }
 
 /** Runs an attachment step, turning its refusal into the RPC error with the same plain sentence. */

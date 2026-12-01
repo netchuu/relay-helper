@@ -16,13 +16,6 @@ export class Handover {
       stop?: (sessionId: string) => Promise<unknown>;
       /** The id of the chat's open turn, if any. */
       openTurn?: (sessionId: string) => string | null;
-      /** The processes the helper runs itself (headless.ts). */
-      headless?: {
-        has(sessionId: string): boolean;
-        pidOf(sessionId: string): number | null;
-        release(sessionId: string): void;
-        holdStatus(sessionId: string): void;
-      };
     },
   ) {}
 
@@ -44,12 +37,6 @@ export class Handover {
   /** Stops Relay's copy when this hook comes from another process in the person's own terminal. Never throws. */
   async resumed(sessionId: string, env: HookEnv): Promise<void> {
     const session = this.d.registry.get(sessionId);
-    const ownPid = this.d.headless?.has(sessionId) ? this.d.headless.pidOf(sessionId) : null;
-    if (session && ownPid !== null) {
-      // Without a pid on the hook there is no telling the helper's copy from another one: leave it running.
-      if (typeof env.claudePid !== "number" || env.claudePid === ownPid) return;
-      return this.track(sessionId, this.moveHeadless(sessionId, session.status, ownPid, env));
-    }
     const address = session?.channel?.address;
     const socket = address?.ptySocket;
     if (!session || !address?.hostId || !socket || !address.ptyToken || (env.pty ?? null) === socket) return;
@@ -66,23 +53,6 @@ export class Handover {
     } finally {
       if (this.running.get(sessionId) === run) this.running.delete(sessionId);
     }
-  }
-
-  private async moveHeadless(sessionId: string, status: string, pid: number, env: HookEnv): Promise<void> {
-    log.info("chat continued in the person's terminal", { sessionId });
-    this.left.set(sessionId, { pid });
-    this.d.headless?.holdStatus(sessionId);
-    const turnBefore = this.d.openTurn?.(sessionId) ?? null;
-    if (status === "working" || status === "waiting") {
-      try {
-        await this.d.stop?.(sessionId);
-      } catch (err) {
-        log.warn("handover: stop", { err: String(err) });
-      }
-    }
-    this.d.registry.resolveChannel(sessionId, env, true);
-    this.d.headless?.release(sessionId);
-    this.settleStatus(sessionId, turnBefore);
   }
 
   private async move(

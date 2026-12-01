@@ -10,15 +10,7 @@ import type { DB } from "./db.ts";
 import type { EventLog } from "./events.ts";
 import type { HeldReplies } from "./held.ts";
 import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
-import {
-  DeliveryError,
-  DialogOpen,
-  deliver,
-  type HeadlessRoute,
-  OpenEditorPanel,
-  PHONE_PREFIX,
-  type TypeOps,
-} from "./inject.ts";
+import { DeliveryError, DialogOpen, deliver, OpenEditorPanel, PHONE_PREFIX, type TypeOps } from "./inject.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 
 /** A reply older than this is dropped, with a notice: the person has moved on. */
@@ -191,8 +183,6 @@ export function deliverQueued(opts: {
   /** The session is asking a question at the Mac (broker): typing now would answer it. */
   hasOpenPrompt(sessionId: string): boolean;
   typeOps?: TypeOps;
-  /** Processes the helper runs itself: a queued reply for one of their sessions goes to its stdin. */
-  headless?: HeadlessRoute;
   /** Replies Claude Code holds at the Mac: a queued reply that ends up in the inbox is watched like a direct one. */
   held?: HeldReplies;
 }): Deliver {
@@ -213,7 +203,6 @@ export function deliverQueued(opts: {
           userTypingNow: false,
           preferTyping: opts.preferTyping,
           locked: locked === true,
-          headless: opts.headless,
         },
         opts.typeOps,
       );

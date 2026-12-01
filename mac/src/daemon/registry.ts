@@ -263,11 +263,8 @@ export function publicSession(s: SessionRecord): Session {
       : {}),
     ...commandsRunField(s),
     ...(s.status === "ended" ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
-    ...(s.runsInHelper && s.status !== "ended" ? { runsInHelper: true as const } : {}),
-    ...(s.idleStopped && !s.runsInHelper && s.status !== "ended" ? { idleStopped: true as const } : {}),
-    ...(s.movedAt != null && s.status !== "ended" && !s.runsInHelper
-      ? { movedToTerminal: true as const }
-      : {}),
+    ...(s.idleStopped && s.status !== "ended" ? { idleStopped: true as const } : {}),
+    ...(s.movedAt != null && s.status !== "ended" ? { movedToTerminal: true as const } : {}),
     // The menu of modes the phone can switch to: only where the helper can press Shift+Tab in the session's terminal.
     ...(s.status === "ended" || !modeChangeable(s) ? {} : { permissionModes: offeredModes(s.id) }),
     // Model and effort as Claude Code reports them; left out for app sessions, which get no model picker.
@@ -301,8 +298,7 @@ export function replyRouteOf(s: SessionRecord): {
   replyFix?: "accessibility";
 } {
   if (s.status === "ended") return {};
-  // A message to the helper's own process is an ordinary user message.
-  if (s.runsInHelper || s.idleStopped) return { replyRoute: "typed" };
+  if (s.idleStopped) return { replyRoute: "typed" };
   if (!typingPreferred) return inboxUsable(s) ? { replyRoute: "labelled" } : {};
   if (terminalRoutesOf(s, { promised: true }).length > 0) return { replyRoute: "typed" };
   if (process.platform !== "darwin") return inboxUsable(s) ? { replyRoute: "labelled" } : {};
@@ -319,7 +315,6 @@ export function commandRouteOf(
   app: { isApp(s: SessionRecord): boolean; allowed(): boolean } = { isApp: isAppSession, allowed: axAllowed },
 ): CommandRoute | null {
   if (s.status === "ended") return null;
-  if (s.runsInHelper) return "helper";
   // No process to type into: the next message continues it.
   if (s.idleStopped) return null;
   if (!typingPreferred) return inboxUsable(s) ? "inbox" : null;
@@ -361,14 +356,14 @@ export function appRouteOf(s: SessionRecord): "desktop app" | "editor extension"
 
 /** Whether `/model` can be typed into the session's own terminal (not the desktop app, editors or inbox), so the phone may offer the picker. */
 function modelChangeable(s: SessionRecord): boolean {
-  if (s.runsInHelper || s.idleStopped) return false;
+  if (s.idleStopped) return false;
   // An app session that names no terminal has none to find a tab in.
   return terminalRoutesOf(s, { promised: isAppSession(s) }).length > 0;
 }
 
 /** Whether Shift+Tab can reach the session: a Relay host or `relay wrap`, or a terminal the helper types into and reads (iTerm, tmux, WezTerm, kitty). */
 function modeChangeable(s: SessionRecord): boolean {
-  if (s.runsInHelper || s.idleStopped) return false;
+  if (s.idleStopped) return false;
   if (s.ptySocket) return !!s.ptyToken && !!s.pid;
   return terminalRoutesOf(s, { promised: true }).length > 0;
 }
@@ -405,21 +400,10 @@ export class Registry {
   private readonly workingAt = new Map<string, number>();
   /** Ticks when a hook last touched a session: a check that began earlier can't say the session is gone. */
   private readonly touchedAt = new Map<string, number>();
-  /** Processes the helper stopped for being idle, kept in memory after a resume so their late hooks still say nothing. */
-  private readonly stoppedPids = new Map<string, Set<number>>();
-
-  /** Whether the helper itself runs this session's process (headless.ts); it is never ended for missing from `claude agents`. */
-  ownedByHelper: (id: string) => boolean = () => false;
-
-  private mark(r: SessionRecord): SessionRecord {
-    return r.status !== "ended" && this.ownedByHelper(r.id)
-      ? { ...r, canReceive: true, runsInHelper: true }
-      : r;
-  }
 
   get(id: string): SessionRecord | null {
     const row = this.db.query(`${SELECT_SESSIONS} WHERE s.id = ?`).get(id) as SessionRow | null;
-    return row ? this.mark(toRecord(row)) : null;
+    return row ? toRecord(row) : null;
   }
 
   list(includeEnded = false): SessionRecord[] {
@@ -430,7 +414,7 @@ export class Registry {
           : `${SELECT_SESSIONS} WHERE s.status != 'ended' ORDER BY s.updated_at DESC`,
       )
       .all() as SessionRow[];
-    return rows.map((r) => this.mark(toRecord(r)));
+    return rows.map(toRecord);
   }
 
   /** Creates or refreshes a session from any hook event. Returns the record and whether it is new. */
@@ -451,9 +435,7 @@ export class Registry {
     const now = Date.now();
     if (activity) this.touchedAt.set(id, ++this.tick);
     const existing = this.get(id);
-    let env = fields.env ?? {};
-    // A list of Claude Code's processes taken before the stop still names the stopped one: it is not the chat's now.
-    if (env.claudePid && this.stoppedPids.get(id)?.has(env.claudePid)) env = { ...env, claudePid: undefined };
+    const env = fields.env ?? {};
     if (!existing) {
       const cwd = fields.cwd ?? process.env.HOME ?? "/";
       this.db
@@ -573,24 +555,6 @@ export class Registry {
     return row?.id ?? null;
   }
 
-  /**
-   * The helper stopped this chat's idle process (pid `stoppedPid`): the chat stays listed as idle, without a terminal
-   * or a process, and the next message continues it.
-   */
-  keepOpen(id: string, stoppedPid: number | null): void {
-    if (stoppedPid) this.stoppedPids.set(id, (this.stoppedPids.get(id) ?? new Set()).add(stoppedPid));
-    this.db
-      .query(
-        "INSERT OR REPLACE INTO idle_stopped_sessions (session_id, stopped_at, stopped_pid) VALUES (?, ?, ?)",
-      )
-      .run(id, Date.now(), stoppedPid);
-    this.db.query("UPDATE sessions SET pid = NULL, status = 'idle', ended_at = NULL WHERE id = ?").run(id);
-    this.db.query("DELETE FROM session_pid_starts WHERE session_id = ?").run(id);
-    const prev = this.channel(id);
-    if (prev) this.saveChannel(id, EMPTY_ADDRESS, prev.movedAt);
-    this.publish(id);
-  }
-
   /** The chat runs again (or ended): it is no longer kept open without a process. */
   clearKeptOpen(id: string): void {
     this.db.query("DELETE FROM idle_stopped_sessions WHERE session_id = ?").run(id);
@@ -601,11 +565,9 @@ export class Registry {
     const row = this.db
       .query("SELECT stopped_pid FROM idle_stopped_sessions WHERE session_id = ?")
       .get(id) as { stopped_pid: number | null } | null;
-    if (typeof claudePid === "number")
-      return claudePid === row?.stopped_pid || this.stoppedPids.get(id)?.has(claudePid) === true;
-    if (event !== "SessionEnd") return false;
-    // A pid-less SessionEnd is the killed process's hook outliving it; headless sees its own process exit.
-    return row != null || (this.ownedByHelper(id) && (this.stoppedPids.get(id)?.size ?? 0) > 0);
+    if (typeof claudePid === "number") return claudePid === row?.stopped_pid;
+    // A pid-less SessionEnd is the killed process's hook outliving it.
+    return event === "SessionEnd" && row != null;
   }
 
   /** The hooks recorded turns for this session and every one of them has ended. */
@@ -627,7 +589,7 @@ export class Registry {
   /** Without `claude agents`: a session whose process is gone has ended; "working" with nothing written for half an hour was left open. */
   private sweep(): void {
     for (const s of this.list()) {
-      if (s.runsInHelper || s.idleStopped || this.parked.has(s.id)) continue;
+      if (s.idleStopped || this.parked.has(s.id)) continue;
       if (s.pid && !sessionAlive(s)) {
         this.endDead(s);
         continue;
@@ -819,8 +781,6 @@ export class Registry {
       // (A hook that really resumed it has already moved it out of "ended".)
       if (this.get(s.sessionId)?.status === "ended" && (this.touchedAt.get(s.sessionId) ?? 0) > askedAt)
         continue;
-      // Listed before the helper stopped it: the process is gone, and the chat stays as the stop left it.
-      if (s.pid && this.stoppedPids.get(s.sessionId)?.has(s.pid)) continue;
       const kind: SessionKind = s.kind === "background" ? "background" : "interactive";
       const { session, created } = this.touch(
         s.sessionId,
@@ -852,7 +812,7 @@ export class Registry {
       } else if (times.changed) this.publish(s.sessionId);
     }
     for (const s of this.list()) {
-      if (liveIds.has(s.id) || s.runsInHelper || s.idleStopped || this.parked.has(s.id)) continue;
+      if (liveIds.has(s.id) || s.idleStopped || this.parked.has(s.id)) continue;
       // Started or resumed while the check ran: the list is older than the session.
       if (Math.max(this.touchedAt.get(s.id) ?? 0, this.workingAt.get(s.id) ?? 0) > askedAt) continue;
       this.endDead(s);

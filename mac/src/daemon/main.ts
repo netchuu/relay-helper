@@ -15,7 +15,6 @@ import { DialogWatcher } from "./dialogWatch.ts";
 import { loadOrCreateIdentity } from "./e2e.ts";
 import { EventLog } from "./events.ts";
 import { Handover } from "./handover.ts";
-import { HeadlessSessions, IDLE_CHECK_MS } from "./headless.ts";
 import { HeldReplies } from "./held.ts";
 import { HiddenAttach } from "./hiddenAttach.ts";
 import { HookHandler } from "./hooks.ts";
@@ -134,26 +133,6 @@ export async function runDaemon(): Promise<void> {
     }
   };
   sweepAttachments();
-  // Sessions continued without a terminal (`session.resume`): Claude Code processes this daemon owns.
-  const headless = new HeadlessSessions({
-    registry,
-    claudeBin,
-    idleMs: config.idleStopSeconds * 1000,
-    checkMs: Math.min(IDLE_CHECK_MS, (config.idleStopSeconds * 1000) / 4),
-    openPrompt: (input, signal) => hooks.openPrompt(input, signal),
-    notice: (sessionId, text) => events.emit({ type: "session.notice", sessionId, level: "error", text }),
-    turns: {
-      openId: (id) =>
-        db
-          .query<{ id: string }, [string]>(
-            "SELECT id FROM turns WHERE session_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
-          )
-          .get(id)?.id ?? null,
-      fail: (turnId, text) => void stopper.endFailed(turnId, text),
-    },
-  });
-  registry.ownedByHelper = (id) => headless.has(id);
-  stopper.headless = headless;
   const suggestions = new SuggestionWatcher({ registry, phoneConnected: () => phones.connected });
   phones.onFirst(() => suggestions.lookNow());
   const dialogs = new DialogWatcher({
@@ -169,7 +148,6 @@ export async function runDaemon(): Promise<void> {
     registry,
     terminal,
     stop: (id) => stopper.interrupt(id, "handover"),
-    headless,
     openTurn: (id) =>
       db
         .query<{ id: string }, [string]>(
@@ -187,7 +165,6 @@ export async function runDaemon(): Promise<void> {
     background,
     replies,
     attachments,
-    headless,
     suggestions,
     dialogs,
     turnShadow: process.env.RELAY_TURN_SHADOW === "0" ? undefined : new TurnShadow(db),
@@ -199,7 +176,6 @@ export async function runDaemon(): Promise<void> {
   const shadow = new ShadowCheck(ledger);
   hooks.resumeOpenTurns();
   const rpc = createRpc(deps);
-  headless.busy = (id) => rpc.sendingNow(id) || broker.hasOpen(id) || replies.list(id).length > 0;
 
   // Prompts from before a restart have no waiting hook any more; their terminals still show the dialog.
   broker.closeOrphans();
@@ -253,7 +229,6 @@ export async function runDaemon(): Promise<void> {
               deliverQueued({
                 preferTyping: config.preferTyping,
                 hasOpenPrompt: (id) => broker.hasOpen(id),
-                headless,
                 held,
               }),
             ),
@@ -333,8 +308,6 @@ export async function runDaemon(): Promise<void> {
     presence.stop();
     dialogs.stop();
     relayLink?.stop();
-    // The Claude Code processes this daemon started for resumed sessions go with it.
-    headless.stopAll();
     hiddenAttach.closeAll();
     local.stop(true);
     app.stop(true);

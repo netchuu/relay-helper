@@ -362,16 +362,19 @@ export function openChat(opts: {
   terminal: TerminalLauncher | null | undefined;
   sessionId: string;
   chatId: string;
+  /** The caller has found the chat's file already (it may live outside the folder `chatFile` looks in). */
+  chatExists?: boolean;
   readyTimeoutMs?: number;
   pollMs?: number;
 }): Promise<{ sessionId: string; alreadyOpen?: true }> {
   const { registry, chatId } = opts;
   const from = registry.get(opts.sessionId);
   if (!from) return Promise.reject(new StartError("not_found", "That chat isn't open any more."));
-  if (!chatFile(from.cwd, chatId))
+  if (!opts.chatExists && !chatFile(from.cwd, chatId))
     return Promise.reject(new StartError("not_found", "That chat isn't in this folder any more."));
   const open = registry.get(chatId);
-  if (open && open.status !== "ended") return Promise.resolve({ sessionId: chatId, alreadyOpen: true });
+  if (open && open.status !== "ended" && !open.idleStopped)
+    return Promise.resolve({ sessionId: chatId, alreadyOpen: true });
   const running = opening.get(chatId);
   if (running) return running;
   if (!opts.claudeBin || !opts.terminal)

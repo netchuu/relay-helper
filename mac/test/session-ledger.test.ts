@@ -209,15 +209,6 @@ test("the shadow check logs one line per disagreement that holds for two looks",
   expect(check.check([{ id: "s1", status: "idle", kind: "background" }])).toHaveLength(1);
 });
 
-test("the shadow check skips sessions the helper runs itself", () => {
-  const l = new SessionLedger();
-  const check = new ShadowCheck(l, () => {});
-  l.snapshot([idle], 10);
-  const reg = [{ id: "s1", status: "working", runsInHelper: true }];
-  check.check(reg);
-  expect(check.check(reg)).toEqual([]);
-});
-
 test("the shadow check treats an unknown registry kind as no claim", () => {
   const l = new SessionLedger();
   const check = new ShadowCheck(l, () => {});
@@ -245,9 +236,8 @@ test("a snapshot that still lists a session ended by SessionEnd does not wake it
   expect(l.status("s1")).toBe("idle");
 });
 
-test("snapshots are taken only while a live session runs outside the helper", () => {
+test("snapshots are taken only while a live session exists", () => {
   expect(worthLooking([])).toBe(false);
-  expect(worthLooking([{ id: "a", status: "idle", runsInHelper: true }])).toBe(false);
   expect(worthLooking([{ id: "a", status: "ended" }])).toBe(false);
   expect(worthLooking([{ id: "a", status: "idle" }])).toBe(true);
 });

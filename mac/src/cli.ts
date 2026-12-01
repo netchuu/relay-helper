@@ -116,8 +116,14 @@ async function admin<T>(method: string, params: unknown = {}): Promise<T> {
   }).catch(() => {
     throw new Error("the relay daemon is not running (start it with `relay install` or `relay daemon`)");
   });
-  const body = (await res.json()) as { result?: T; error?: { code: string; message: string } };
-  if (body.error) throw new Error(`${body.error.code}: ${body.error.message}`);
+  const body = (await res.json()) as {
+    result?: T;
+    error?: { code: string; message: string; canResume?: true };
+  };
+  if (body.error)
+    throw Object.assign(new Error(`${body.error.code}: ${body.error.message}`), {
+      canResume: body.error.canResume === true,
+    });
   return body.result as T;
 }
 
@@ -760,21 +766,30 @@ async function send(args: string[]): Promise<void> {
   const [target, ...words] = rest;
   if (!target || (!words.length && !files.length))
     throw new Error("usage: relay send <session id or name> [--attach <file>]… [text]");
-  const list = await admin<Session[]>("sessions.list");
-  const matches = list.filter(
-    (s) => s.id.startsWith(target) || s.name === target || s.name?.startsWith(target),
-  );
+  const named = (list: Session[]) =>
+    list.filter((s) => s.id.startsWith(target) || s.name === target || s.name?.startsWith(target));
+  // A chat with no terminal is found too, but only when no live session answers to the name.
+  let matches = named(await admin<Session[]>("sessions.list"));
+  if (matches.length === 0) matches = named(await admin<Session[]>("sessions.list", { includeEnded: true }));
   if (matches.length !== 1)
-    throw new Error(matches.length ? "ambiguous session; use more of the id" : "no such live session");
+    throw new Error(matches.length ? "ambiguous session; use more of the id" : "no such session");
   const sessionId = matches[0]?.id as string;
   const attachments: string[] = [];
   for (const file of files) attachments.push((await uploadAttachment(sessionId, file)).id);
-  const res = await admin<{ via: string }>("session.send", {
-    sessionId,
-    text: words.join(" "),
-    ...(attachments.length ? { attachments } : {}),
-  });
-  console.log(`delivered via ${res.via}`);
+  const text = words.join(" ");
+  try {
+    const res = await admin<{ via: string }>("session.send", {
+      sessionId,
+      text,
+      ...(attachments.length ? { attachments } : {}),
+    });
+    console.log(`delivered via ${res.via}`);
+  } catch (err) {
+    // A chat with no terminal opens in one of Relay's own, as the phone does.
+    if (!(err as { canResume?: boolean }).canResume || attachments.length) throw err;
+    await admin("session.resume", { sessionId, text });
+    console.log("continued in a terminal of its own; `relay attach` opens it");
+  }
 }
 
 /** Uploads a local file in chunks, as a phone does (attachment.begin → attachment.chunk… → attachment.end). */

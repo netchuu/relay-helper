@@ -484,7 +484,7 @@ export class HookHandler {
         const prompt = instructions ? `/compact ${instructions}` : "/compact";
         const typed = (phoneTyped.get(sessionId) ?? []).findLast((e) => matchesPhoneTyped(e, prompt));
         if (typed) removeTyped(sessionId, typed);
-        else if (!this.d.registry.ownedByHelper(sessionId)) this.d.presence.noteLocalActivity();
+        else this.d.presence.noteLocalActivity();
         this.d.suggestions?.clear(sessionId);
         this.d.held?.seen(sessionId, prompt);
         const turnId = this.beginTurn(sessionId, prompt, null, session.cwd, [], typed?.sendId);
@@ -552,12 +552,7 @@ export class HookHandler {
           this.heldNotice.set(sessionId, { at: Date.now(), text: raw, withId: inRunningTurn });
           return NO_OUTPUT;
         }
-        // A session the helper runs has no keyboard: every prompt is the phone's, and several can be waiting.
-        const owned = this.d.registry.ownedByHelper(sessionId);
-        const waiting = phoneTyped.get(sessionId) ?? [];
-        const typed = owned
-          ? (waiting.find((e) => matchesPhoneTyped(e, prompt)) ?? waiting.find((e) => e.delivering))
-          : waiting.at(-1);
+        const typed = (phoneTyped.get(sessionId) ?? []).at(-1);
         // Whether this prompt is what the phone typed: the photo goes with it however late Claude Code reports it
         // (an unsent message the person submits at the Mac later). Only a recent one counts as the phone's own
         // typing for presence.
@@ -592,7 +587,7 @@ export class HookHandler {
         if (typedPaths.length > 0) this.photoTurns.set(sessionId, { paths: typedPaths, at: Date.now() });
         // The stop message the helper sent through the inbox: it cut the old turn off, which ends as stopped.
         const inboxStop = this.d.stopper?.takeInboxStop(sessionId, prompt) ?? null;
-        if (!fromPhone && !inboxStop && !system && !owned) this.d.presence.noteLocalActivity();
+        if (!fromPhone && !inboxStop && !system) this.d.presence.noteLocalActivity();
         this.beginTurn(
           sessionId,
           prompt,
@@ -615,8 +610,6 @@ export class HookHandler {
 
       case "PermissionRequest":
         this.openSkippedPhoto(sessionId, session);
-        // A process the helper runs asks over its own channel too (can_use_tool): one prompt, not two.
-        if (this.d.registry.ownedByHelper(sessionId)) return NO_OUTPUT;
         return this.permissionRequest(p as unknown as PermissionRequestInput, signal);
 
       case "Elicitation":
@@ -929,7 +922,6 @@ export class HookHandler {
 
   /** An MCP server asks the person something: a one-field choice goes to the phone when you're away, the rest stays at the Mac. */
   private async elicitation(input: ElicitationInput, signal: AbortSignal): Promise<HookReply> {
-    if (this.d.registry.ownedByHelper(input.session_id)) return NO_OUTPUT;
     const asked = elicitationQuestion(input);
     if (!asked) {
       const type = input.mode === "url" ? "elicitation_url_dialog" : "elicitation_dialog";
@@ -1034,7 +1026,7 @@ export class HookHandler {
         (e) => squash(e.text).replace(/^! ?/, "") === squash(event.command),
       );
       if (typed) removeTyped(sessionId, typed);
-      else if (!this.d.registry.ownedByHelper(sessionId)) this.d.presence.noteLocalActivity();
+      else this.d.presence.noteLocalActivity();
       markShownAsTurn(event.uuid);
       const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);
       this.bashRuns.set(sessionId, turnId);
@@ -1113,7 +1105,7 @@ export class HookHandler {
     const line = `/${command.name}${command.args ? ` ${command.args}` : ""}`;
     const typed = (phoneTyped.get(sessionId) ?? []).findLast((e) => squash(e.text) === squash(line));
     if (typed) removeTyped(sessionId, typed);
-    else if (!this.d.registry.ownedByHelper(sessionId)) this.d.presence.noteLocalActivity();
+    else this.d.presence.noteLocalActivity();
     markShownAsTurn(...command.uuids);
     const printed = shownOutput(command.output ?? "").output;
     const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);

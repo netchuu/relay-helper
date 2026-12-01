@@ -62,22 +62,7 @@ import {
 import { readTasksPanel, sameCommand, type TasksPanel } from "./tasksPanel.ts";
 import { transcriptPathFor } from "./transcript.ts";
 
-export type DeliveryRoute =
-  | "pty"
-  | "tmux"
-  | "wezterm"
-  | "kitty"
-  | "iterm"
-  | "desktop"
-  | "ide"
-  | "socket"
-  | "headless";
-
-/** The Claude Code processes the helper owns (headless.ts): a message for one of their sessions goes to its stdin. */
-export interface HeadlessRoute {
-  has(sessionId: string): boolean;
-  send(sessionId: string, text: string, onLost?: () => void): Promise<void>;
-}
+export type DeliveryRoute = "pty" | "tmux" | "wezterm" | "kitty" | "iterm" | "desktop" | "ide" | "socket";
 
 export interface DeliveryResult {
   via: DeliveryRoute;
@@ -127,10 +112,6 @@ export interface DeliverOptions {
    * the inbox): none Relay can type into throws a DeliveryError.
    */
   terminalOnly?: boolean;
-  /** Processes the helper runs itself: a session among them gets the message on its stdin, before any other route. */
-  headless?: HeadlessRoute;
-  /** A message to a process the helper runs was answered as delivered, then the process ended without reading it. */
-  onLost?: () => void;
 }
 
 /** After an Esc Claude Code is still handling the interrupt and loses keys; a message waits for its screen to settle, this long at most. */
@@ -310,13 +291,6 @@ export async function deliver(
   ops: TypeOps = defaultTypeOps,
 ): Promise<DeliveryResult> {
   const text = cleanTypedText(raw);
-  if (opts.headless?.has(session.id)) {
-    if (opts.terminalOnly) throw new DeliveryError("This session runs in Relay, without a terminal.");
-    await opts.headless.send(session.id, text, opts.onLost).catch((err) => {
-      throw new DeliveryError(err instanceof Error ? err.message : "the session didn't take the message");
-    });
-    return { via: "headless" };
-  }
   let noPanel = false;
   // macOS hides the desktop app's and the editor's windows while the Mac is locked, so they can't be typed into.
   let hidden = false;

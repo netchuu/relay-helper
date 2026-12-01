@@ -376,7 +376,6 @@ describe("whether a typed command runs", () => {
     tmuxPane: null,
     tmuxSocket: null,
     socketPath: null,
-    runsInHelper: false,
     transcript: null,
   };
   const s = (o: Record<string, unknown>) => ({ ...base, ...o }) as unknown as SessionRecord;
@@ -418,7 +417,6 @@ describe("whether a typed command runs", () => {
     try {
       expect(commandRouteOf(s({ tmuxPane: "%1", tmuxSocket: "/t", socketPath: "/i" }), noApp)).toBe("inbox");
       expect(commandRouteOf(s({ tmuxPane: "%1", tmuxSocket: "/t" }), noApp)).toBeNull();
-      expect(commandRouteOf(s({ runsInHelper: true }), noApp)).toBe("helper");
       const db = openDb(":memory:");
       const rec = new Registry(db, new EventLog(db)).touch("t", {
         cwd: "/p",
@@ -428,10 +426,6 @@ describe("whether a typed command runs", () => {
     } finally {
       setTypingPreferred(true);
     }
-  });
-
-  test("the helper's own Claude Code runs it", () => {
-    expect(commandRouteOf(s({ runsInHelper: true }), noApp)).toBe("helper");
   });
 
   test("the inbox only shows a labelled note; no route means no way to send", () => {
@@ -446,7 +440,6 @@ describe("whether a typed command runs", () => {
     const registry = new Registry(db, new EventLog(db));
     const rec = registry.touch("n", { cwd: "/p", env: { socket: "/i" } }).session;
     expect(publicSession(rec).commandsRun).toBe(false);
-    expect(publicSession({ ...rec, runsInHelper: true }).commandsRun).toBe(true);
     expect(publicSession({ ...rec, status: "ended" })).not.toHaveProperty("commandsRun");
   });
 });
@@ -483,21 +476,13 @@ describe("session.commands", () => {
   test("an ended session whose conversation is on disk runs it by resuming", async () => {
     const { registry, rpc } = setup({
       claudeBin: "/bin/claude",
-      headless: { has: () => false },
+      terminal: {},
       hasTranscript: () => true,
     } as never);
     registry.touch("s1", { cwd: project });
     registry.setStatus("s1", "ended");
     const r = result(await rpc("session.commands", { sessionId: "s1" }, "device:a"));
     expect(r).toMatchObject({ run: true, route: "resume" });
-  });
-
-  test("an ended session the helper is resuming right now runs it through the helper", async () => {
-    const { registry, rpc } = setup({ headless: { has: () => true } } as never);
-    registry.touch("s1", { cwd: project });
-    registry.setStatus("s1", "ended");
-    const r = result(await rpc("session.commands", { sessionId: "s1" }, "device:a"));
-    expect(r).toMatchObject({ run: true, route: "helper" });
   });
 
   test("an ended session with nothing to resume has no route", async () => {

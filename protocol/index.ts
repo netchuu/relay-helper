@@ -382,9 +382,9 @@ export const Session = z.object({
   replyFix: z.enum(["accessibility"]).optional(),
   /** True when a typed `/name` runs as a command in this session, false when it would arrive as a note; absent on older helpers and for ended sessions. See `session.commands`. */
   commandsRun: z.boolean().optional(),
-  /** True only while the session runs in a Claude Code process the helper started (`session.resume`); replies go to it. */
+  /** Set by older helpers while a session ran in a headless Claude Code process they started; current helpers continue a chat in a terminal of their own and never set it. */
   runsInHelper: z.literal(true).optional(),
-  /** True when the helper stopped an idle chat it was running: no terminal and no process, still listed, and a message continues it (`session.resume`). */
+  /** Set by older helpers for an idle chat they stopped: no terminal and no process, still listed, and a message continues it (`session.resume`). */
   idleStopped: z.literal(true).optional(),
   /** True when the chat started from the phone and was then continued in the person's own terminal (`terminal` says which). */
   movedToTerminal: z.literal(true).optional(),
@@ -757,7 +757,7 @@ export type ChatList = z.infer<typeof ChatList>;
 export const ChatOpened = z.object({ sessionId: z.string(), alreadyOpen: z.boolean().optional() });
 export type ChatOpened = z.infer<typeof ChatOpened>;
 
-/** `session.resume`'s result: the message went to a Claude Code process the helper started (`via: "headless"`). */
+/** `session.resume`'s result: the chat opened in a terminal of the helper's own and the message was typed into it (`via` keeps the name phones already decode). */
 export const SessionResumed = z.object({ via: z.literal("headless") });
 export type SessionResumed = z.infer<typeof SessionResumed>;
 

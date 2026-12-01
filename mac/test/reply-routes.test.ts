@@ -168,7 +168,6 @@ describe("the table", () => {
     try {
       expect(publicSession(row(WEZ_ENV))).toHaveProperty("model");
       expect(publicSession(row(KITTY_ENV))).toHaveProperty("model");
-      expect(publicSession({ ...row(WEZ_ENV), runsInHelper: true })).not.toHaveProperty("model");
       expect(terminalRoutesOf(row({ termProgram: "Apple_Terminal", claudePid: 4242 }))).toEqual([]);
       expect(publicSession(row({ termProgram: "Apple_Terminal", claudePid: 4242 }))).not.toHaveProperty(
         "model",
