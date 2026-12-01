@@ -46,6 +46,7 @@ import {
   isSystemMessage,
   transcriptPathFor,
 } from "./transcript.ts";
+import type { TurnShadow } from "./turnShadow.ts";
 import {
   CONTEXT_FULL,
   forgetUsage,
@@ -85,6 +86,8 @@ export interface HookDeps {
   held?: HeldReplies;
   /** Stops Relay's own terminal copy of a chat resumed in the person's terminal; absent in tests that don't need it. */
   handover?: Handover;
+  /** Follows transcripts with the turn reader and logs where it differs from the rows; absent in most tests. */
+  turnShadow?: TurnShadow;
   /** Shadow ledger of session facts with observation times; it only feeds a disagreement log. */
   ledger?: SessionLedger;
 }
@@ -408,6 +411,12 @@ export class HookHandler {
     if ((event === "UserPromptSubmit" || event === "Stop") && !sessionModels.has(sessionId))
       sessionModels.setModel(sessionId, modelFromTranscript(session.transcript ?? str("transcript_path")));
 
+    this.d.turnShadow?.onHook(
+      sessionId,
+      event,
+      session.transcript ?? str("transcript_path") ?? null,
+      str("prompt_id") ?? null,
+    );
     this.scanCommands(sessionId, session.transcript ?? str("transcript_path") ?? null, session.cwd);
     if (event === "UserPromptSubmit" || event === "PreCompact") this.flushCommands(sessionId, session.cwd);
 
@@ -772,6 +781,7 @@ export class HookHandler {
               : endReasonOf(str("reason")),
         });
         sessionModels.forget(sessionId);
+        this.d.turnShadow?.forget(sessionId);
         if (endedBefore?.status !== "ended") this.noteEndedForLink(sessionId, str("reason"), envelope.env);
         return NO_OUTPUT;
 

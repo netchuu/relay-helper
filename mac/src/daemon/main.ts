@@ -37,6 +37,7 @@ import { TurnStopper } from "./stop.ts";
 import { SuggestionWatcher } from "./suggestion.ts";
 import { bindSuggestionSeen } from "./suggestionSeen.ts";
 import { hostLauncher } from "./terminalHost.ts";
+import { TurnShadow } from "./turnShadow.ts";
 
 export async function runDaemon(): Promise<void> {
   ensureHome();
@@ -181,8 +182,10 @@ export async function runDaemon(): Promise<void> {
     headless,
     suggestions,
     dialogs,
+    turnShadow: process.env.RELAY_TURN_SHADOW === "0" ? undefined : new TurnShadow(db),
     ledger,
   };
+  registry.onEnded = (id) => deps.turnShadow?.forget(id);
   const hooks = new HookHandler(deps);
   const shadow = new ShadowCheck(ledger);
   hooks.resumeOpenTurns();

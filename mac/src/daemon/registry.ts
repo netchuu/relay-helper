@@ -640,6 +640,9 @@ export class Registry {
     return { changed: true, lastActivity };
   }
 
+  /** Called whenever a session becomes ended, whoever ended it. */
+  onEnded?: (id: string) => void;
+
   setStatus(
     id: string,
     status: SessionStatus,
@@ -677,6 +680,7 @@ export class Registry {
       this.db
         .query("INSERT OR IGNORE INTO session_end_reasons (session_id, reason) VALUES (?, ?)")
         .run(id, extra?.endReason ?? "other");
+    if (status === "ended") this.onEnded?.(id);
     this.publish(id);
   }
 
