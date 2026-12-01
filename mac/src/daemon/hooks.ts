@@ -35,6 +35,7 @@ import type { PtyBindings } from "./ptyBindings.ts";
 import { redact } from "./redact.ts";
 import { type EndReason, endReasonOf, type HookEnv, type Registry } from "./registry.ts";
 import { compact, turnFromTranscript, withoutIdeContext } from "./render.ts";
+import { type SentMessages, sendIdsField, squash } from "./sentMessages.ts";
 import { StepTracker, stepsJsonOf, type ToolCall, timelineFields } from "./steps.ts";
 import type { TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
@@ -61,6 +62,8 @@ export interface HookEnvelope {
 }
 
 export interface HookDeps {
+  /** The phone messages' ledger: a prompt binds to the sends it is made of. */
+  sent?: SentMessages;
   db: DB;
   events: EventLog;
   registry: Registry;
@@ -112,14 +115,6 @@ function removeTyped(sessionId: string, entry: PhoneTyped): void {
   const rest = (phoneTyped.get(sessionId) ?? []).filter((e) => e !== entry);
   if (rest.length > 0) phoneTyped.set(sessionId, rest);
   else phoneTyped.delete(sessionId);
-}
-
-/** Whitespace squashed and zero-width characters dropped, so two renderings of one message compare equal. */
-function squash(t: string): string {
-  return t
-    .replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 /**
@@ -445,7 +440,19 @@ export class HookHandler {
             : undefined;
         if (typed) {
           removeTyped(sessionId, typed);
-          compacting = this.beginTurn(sessionId, typed.text, null, session.cwd, [], typed.sendId);
+          compacting = this.beginTurn(
+            sessionId,
+            typed.text,
+            null,
+            session.cwd,
+            [],
+            typed.sendId,
+            undefined,
+            undefined,
+            {
+              bind: typed.text,
+            },
+          );
         }
         const open = compacting ? this.openTurn(sessionId) : null;
         if (open && open.id === compacting) {
@@ -489,7 +496,19 @@ export class HookHandler {
         else this.d.presence.noteLocalActivity();
         this.d.suggestions?.clear(sessionId);
         this.d.held?.seen(sessionId, prompt);
-        const turnId = this.beginTurn(sessionId, prompt, null, session.cwd, [], typed?.sendId);
+        const turnId = this.beginTurn(
+          sessionId,
+          prompt,
+          null,
+          session.cwd,
+          [],
+          typed?.sendId,
+          undefined,
+          undefined,
+          {
+            bind: prompt,
+          },
+        );
         this.compacting.set(sessionId, turnId);
         this.d.registry.setStatus(sessionId, "working");
         // Compacting can fail (it needs room itself) and nothing says so: the turn isn't left running for ever.
@@ -599,7 +618,7 @@ export class HookHandler {
           typedSendId,
           agentStop ?? undefined,
           undefined,
-          { promptId: known ? null : promptId, queued: inRunningTurn },
+          { promptId: known ? null : promptId, queued: inRunningTurn, ...(system ? {} : { bind: raw }) },
         );
         inboxStop?.finish();
         this.d.registry.setStatus(
@@ -847,7 +866,9 @@ export class HookHandler {
     if (ending && (reason === "clear" || typed)) {
       const line = typed ? squash(typed.text) : reason === "clear" ? "/clear" : "/exit";
       const name = line.slice(1).split(" ")[0] ?? "";
-      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);
+      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
+        bind: line,
+      });
       const open = this.openTurn(sessionId);
       if (open && open.id === turnId)
         this.finishTurn(sessionId, open, reason === "clear" ? CLEARED : QUIT, false, null, cwd, undefined, {
@@ -1041,7 +1062,9 @@ export class HookHandler {
       if (typed) removeTyped(sessionId, typed);
       else this.d.presence.noteLocalActivity();
       markShownAsTurn(event.uuid);
-      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);
+      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
+        bind: line,
+      });
       this.bashRuns.set(sessionId, turnId);
       this.d.registry.setStatus(sessionId, "working", { title: oneLine(redact(line), 120) });
       return;
@@ -1121,7 +1144,9 @@ export class HookHandler {
     else this.d.presence.noteLocalActivity();
     markShownAsTurn(...command.uuids);
     const printed = shownOutput(command.output ?? "").output;
-    const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId);
+    const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
+      bind: line,
+    });
     const open = this.openTurn(sessionId);
     if (!open || open.id !== turnId) return;
     const args = command.args ? redact(command.args) : "";
@@ -1200,12 +1225,18 @@ export class HookHandler {
   ): { turnId: string; startedAt: number } {
     const now = at ?? Date.now();
     // A prompt queued inside a running turn leaves that turn open: its Stop closes both.
-    if (!ids?.queued)
+    if (!ids?.queued) {
+      const closing = this.d.db
+        .query<{ id: string }, [string]>("SELECT id FROM turns WHERE session_id = ? AND ended_at IS NULL")
+        .all(sessionId);
       this.d.db
         .query("UPDATE turns SET ended_at = ? WHERE session_id = ? AND ended_at IS NULL")
         .run(now, sessionId);
+      for (const { id } of closing) this.d.sent?.ended(id);
+    }
     const turnId = newId("t");
     const shown = redact(prompt);
+    const sendIds = ids?.bind === undefined ? [] : (this.d.sent?.bind(sessionId, ids.bind, turnId) ?? []);
     this.d.db
       .query("INSERT INTO turns (id, session_id, prompt, started_at) VALUES (?, ?, ?, ?)")
       .run(turnId, sessionId, shown, now);
@@ -1226,7 +1257,8 @@ export class HookHandler {
       prompt: shown,
       startedAt: now,
       ...attachmentFields(this.d.db, sessionId, shown, turnId),
-      ...(sendId ? { sendId } : {}),
+      ...((sendId ?? sendIds[0]) ? { sendId: sendId ?? sendIds[0] } : {}),
+      ...(sendIds.length > 0 ? { sendIds } : {}),
       ...(agentStop ? { agentStop } : {}),
     });
     return { turnId, startedAt: now };
@@ -1415,7 +1447,10 @@ export class HookHandler {
             ? readTurn(transcript, r.started_at, Number.POSITIVE_INFINITY, cwd, r.prompt)
             : null;
         if (info?.interrupted && this.d.stopper) this.d.stopper.endStopped(r.id, info);
-        else close.run(now, r.id);
+        else {
+          close.run(now, r.id);
+          this.d.sent?.ended(r.id);
+        }
       }
       return {
         owner: row,
@@ -1430,7 +1465,11 @@ export class HookHandler {
       if (i >= 0) merged.push(...left.splice(i, 1));
     }
     const owner = merged.at(-1) ?? own;
-    for (const r of [own, ...merged]) if (r.id !== owner.id) close.run(now, r.id);
+    for (const r of [own, ...merged]) {
+      if (r.id === owner.id) continue;
+      close.run(now, r.id);
+      this.d.sent?.ended(r.id);
+    }
     return { owner, window: { prompt: own.prompt, startedAt: own.started_at, until } };
   }
 
@@ -1584,8 +1623,10 @@ export class HookHandler {
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, sessionId, open?.prompt, open?.id),
+      ...sendIdsField(this.d.sent ? this.d.db : undefined, id),
     };
     this.d.events.emit({ type: "turn.done", turn });
+    this.d.sent?.ended(id);
     return turn;
   }
 }
@@ -1598,9 +1639,11 @@ interface OpenTurn {
 
 interface TurnIds {
   /** Claude Code's id of the turn this row starts. */
-  promptId: string | null;
+  promptId?: string | null;
   /** A prompt inside a turn that still runs. */
-  queued: boolean;
+  queued?: boolean;
+  /** The prompt as Claude Code reported it: the phone messages it is made of bind to this turn. */
+  bind?: string;
 }
 
 interface TurnWindow {

@@ -75,7 +75,7 @@ import {
 } from "./registry.ts";
 import { withoutIdeContext } from "./render.ts";
 import type { ReplyQueue } from "./replyQueue.ts";
-import { SentMessages } from "./sentMessages.ts";
+import { SentMessages, sendIdsField } from "./sentMessages.ts";
 import { slashCommandsFor } from "./slashCommands.ts";
 import { openChat, StartError, sessionDirectories, startSession } from "./startSession.ts";
 import { liveStep, parseStepsJson } from "./steps.ts";
@@ -96,6 +96,8 @@ import {
 } from "./transcript.ts";
 
 export interface RpcDeps {
+  /** The phone messages' ledger; one is made when absent. */
+  sent?: SentMessages;
   /** Sends for a chat wait while it moves to the person's terminal. */
   handover?: Handover;
   db: DB;
@@ -302,6 +304,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     const actions = liveActions(sessionId, row.id);
     return {
       ...agentStopField(d.db, row.id),
+      ...sendIdsField(d.db, row.id),
       turnId: row.id,
       prompt: row.prompt ?? "",
       startedAt: row.started_at,
@@ -498,6 +501,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         const recorded = rows.map((r) => ({
           ...toTurn(r),
           ...attachmentFields(d.db, sessionId, r.prompt, r.id),
+          ...sendIdsField(d.db, r.id),
           ...commandField(d.db, r.id),
           ...bashField(d.db, r.id),
           ...agentStopField(d.db, r.id),
@@ -830,9 +834,11 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     },
   };
 
-  const sent = new SentMessages(undefined, undefined, undefined, d.db, (c) =>
-    d.events.emit({ type: "message.state", ...c }),
-  );
+  const sent =
+    d.sent ??
+    new SentMessages(undefined, undefined, undefined, d.db, (c) =>
+      d.events.emit({ type: "message.state", ...c }),
+    );
   const commands = new Commands(d.db);
 
   /** session.send without its `sendId`: checks the message, then types it in (or queues it) after earlier ones. */
@@ -977,6 +983,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     });
     // Before typing: the UserPromptSubmit hook arrives before deliver() returns and must know it came from the phone.
     notePhoneTyped(sessionId, text, true, sendId);
+    if (sendId) sent.noteText(sessionId, sendId, text);
     // Watching for the hook before the post: a message through the inbox that Claude Code doesn't take is held.
     const watch = d.held?.expect(sessionId, `${PHONE_PREFIX}\n${text}`, { sendId });
     try {
@@ -1008,6 +1015,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       watch?.cancel();
       // Nothing was typed: a prompt the person types at the Mac next must not match this message.
       dropPhoneTyped(sessionId, text);
+      if (sendId) sent.dropText(sessionId, sendId);
       if (err instanceof DialogOpen) return holdForDialog(err);
       // The chat moved to the person's terminal while this was typing into the one Relay ran: send it there.
       const moved = d.registry.get(sessionId);

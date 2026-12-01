@@ -35,6 +35,7 @@ import { RelayApns, RelayFcm } from "./relayPush.ts";
 import { deliverQueued, ReplyQueue } from "./replyQueue.ts";
 import { createRpc } from "./rpc.ts";
 import { anySessionWorking, brewCandidates, SelfUpdater, underServiceManager } from "./selfUpdate.ts";
+import { SentMessages } from "./sentMessages.ts";
 import { StepTracker } from "./steps.ts";
 import { TurnStopper } from "./stop.ts";
 import { SuggestionWatcher } from "./suggestion.ts";
@@ -97,7 +98,10 @@ export async function runDaemon(): Promise<void> {
     return Boolean(s && s.status !== "ended");
   });
   const held = new HeldReplies({ events, registry });
-  const stopper = new TurnStopper({ db, events, registry, broker, config, steps, messages, held });
+  const sent = new SentMessages(undefined, undefined, undefined, db, (c) =>
+    events.emit({ type: "message.state", ...c }),
+  );
+  const stopper = new TurnStopper({ db, events, registry, broker, config, steps, messages, held, sent });
   const replies = new ReplyQueue(db, events, registry);
   // Claude desktop app users: macOS asks for the Accessibility relay needs to type replies in as them, at
   // startup and again (at most daily) when a reply needs it.
@@ -160,6 +164,7 @@ export async function runDaemon(): Promise<void> {
     ...baseDeps,
     handover,
     held,
+    sent,
     stopper,
     steps,
     messages,
@@ -231,6 +236,7 @@ export async function runDaemon(): Promise<void> {
                 preferTyping: config.preferTyping,
                 hasOpenPrompt: (id) => broker.hasOpen(id),
                 held,
+                sent,
               }),
             ),
           ),

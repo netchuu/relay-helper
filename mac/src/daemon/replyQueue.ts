@@ -12,6 +12,7 @@ import type { HeldReplies } from "./held.ts";
 import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
 import { DeliveryError, DialogOpen, deliver, OpenEditorPanel, PHONE_PREFIX, type TypeOps } from "./inject.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
+import type { SentMessages } from "./sentMessages.ts";
 
 /** A reply older than this is dropped, with a notice: the person has moved on. */
 export const QUEUE_MAX_AGE_MS = 24 * 3_600_000;
@@ -185,6 +186,8 @@ export function deliverQueued(opts: {
   typeOps?: TypeOps;
   /** Replies Claude Code holds at the Mac: a queued reply that ends up in the inbox is watched like a direct one. */
   held?: HeldReplies;
+  /** The ledger a message's prompt binds to. */
+  sent?: SentMessages;
 }): Deliver {
   return async (session, text, reply) => {
     if (opts.hasOpenPrompt(session.id)) throw new PromptOpen();
@@ -192,6 +195,7 @@ export function deliverQueued(opts: {
       tmuxSockets: session.tmuxSocket ? [session.tmuxSocket] : [],
     });
     notePhoneTyped(session.id, text, true, reply.sendId);
+    if (reply.sendId) opts.sent?.noteText(session.id, reply.sendId, text);
     const watch = opts.held?.expect(session.id, `${PHONE_PREFIX}\n${text}`, { sendId: reply.sendId });
     let res: Awaited<ReturnType<typeof deliver>>;
     try {
@@ -211,6 +215,7 @@ export function deliverQueued(opts: {
       watch?.cancel();
       // Nothing was typed: a prompt the person types at the Mac next must not match this message.
       dropPhoneTyped(session.id, text);
+      if (reply.sendId) opts.sent?.dropText(session.id, reply.sendId);
       throw err;
     }
     // Through the inbox: the watch runs on without holding the queue up, and tells the phone if it is held.

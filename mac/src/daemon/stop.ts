@@ -28,6 +28,7 @@ import { finishedMessages, type MessageTracker, messagesJson, turnMessageFields 
 import { redact } from "./redact.ts";
 import type { Registry } from "./registry.ts";
 import { compact } from "./render.ts";
+import { type SentMessages, sendIdsField } from "./sentMessages.ts";
 import { type StepTracker, stepsJsonOf, timelineFields } from "./steps.ts";
 import { readTurn, type TurnInfo, transcriptPathFor } from "./transcript.ts";
 import { CONTEXT_FULL, noteContextFull } from "./usage.ts";
@@ -80,6 +81,8 @@ export class StopError extends Error {
 }
 
 export interface StopDeps {
+  /** The phone messages' ledger: a turn put back returns its messages to typed. */
+  sent?: SentMessages;
   db: DB;
   events: EventLog;
   registry: Registry;
@@ -504,8 +507,11 @@ export class TurnStopper {
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, row.session_id, row.prompt, row.id),
+      ...sendIdsField(this.d.sent ? this.d.db : undefined, row.id),
     };
     this.d.events.emit({ type: "turn.done", turn });
+    if (putBack) this.d.sent?.putBack(row.id);
+    else this.d.sent?.ended(row.id);
     // Claude Code kept nothing of it, so nor does the history.
     if (putBack) this.d.db.query("DELETE FROM turns WHERE id = ?").run(row.id);
     if (row.ended_at === null) {
