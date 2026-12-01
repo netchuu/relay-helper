@@ -32,8 +32,6 @@ const WATCHDOG_MS = 1_000;
 const WAKE_JUMP_MS = 5_000;
 /** The network interfaces are compared every NETWORK_POLL_MS. */
 const NETWORK_POLL_MS = 2_000;
-/** After an interface change on a live link, the room has this long to answer a ping before the link is dropped. */
-const NETWORK_VERIFY_MS = 4_000;
 /** An attempt that fails sooner than this is a refused or unroutable connection, not a stalled one. */
 const FAST_FAIL_MS = 1_000;
 /** Backoff: 0.5 s doubling to 5 s after fast failures, 1 s doubling to 15 s otherwise; jitter stays inside the cap. */
@@ -100,7 +98,6 @@ export class RelayLink {
   /** Unanswered room control pings on this connection; the room must answer within two intervals. */
   private roomMissed = 0;
   private awaitingRoomPong = false;
-  private verifyTimer: unknown = null;
   /** Bytes handed to send() not yet assumed to have left, and when that was last updated. */
   private backlog = 0;
   private backlogAt = 0;
@@ -165,27 +162,11 @@ export class RelayLink {
         const next = this.safeSignature();
         if (next !== net) {
           net = next;
-          this.onNetworkChanged();
+          log.info("network changed; reconnecting now");
+          this.reconnectNow();
         }
       }
     }, WATCHDOG_MS);
-  }
-
-  /** A live link that still gets answers keeps its streams; only a silent one is dropped. */
-  private onNetworkChanged(): void {
-    const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      log.info("network changed; reconnecting now");
-      this.reconnectNow();
-      return;
-    }
-    if (this.verifyTimer) return;
-    this.sendFrame(0, new TextEncoder().encode(JSON.stringify({ type: "ping" })));
-    this.verifyTimer = this.clock.setTimeout(() => {
-      this.verifyTimer = null;
-      log.info("network changed and the room is silent; reconnecting now");
-      this.reconnectNow();
-    }, NETWORK_VERIFY_MS);
   }
 
   private safeSignature(): string {
@@ -341,8 +322,6 @@ export class RelayLink {
   }
 
   private stopKeepalive(): void {
-    if (this.verifyTimer) this.clock.clearTimeout(this.verifyTimer);
-    this.verifyTimer = null;
     if (this.keepalive) this.clock.clearInterval(this.keepalive);
     this.keepalive = null;
   }
@@ -391,8 +370,6 @@ export class RelayLink {
       return;
     }
     if (msg.type === "pong") {
-      if (this.verifyTimer) this.clock.clearTimeout(this.verifyTimer);
-      this.verifyTimer = null;
       this.awaitingRoomPong = false;
       this.roomMissed = 0;
       return;

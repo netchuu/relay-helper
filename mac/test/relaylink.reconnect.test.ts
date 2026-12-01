@@ -363,8 +363,7 @@ test("a network change reconnects at once, during backoff and while connected", 
   sockets[5]!.open();
   keepAlive(clock, sockets[5]!, 3000);
   net.v = "wifi";
-  // the room stops answering: dropped after the verifying ping goes unanswered
-  for (let i = 0; i < 8; i++) clock.advance(1000);
+  keepAlive(clock, sockets[5]!, 2000);
   expect(sockets[5]!.terminated).toBe(true);
   expect(sockets.length).toBe(7);
   // no change: no reconnect
@@ -502,20 +501,5 @@ test("a control frame that isn't a JSON object is ignored and the link stays con
   }
   clock.advance(100);
   expect(link.connected).toBe(true);
-  expect(sockets.length).toBe(1);
-});
-
-test("an interface change on a link whose room still answers keeps the socket", () => {
-  const { clock, sockets, link, net } = setup();
-  current = link;
-  link.start();
-  sockets[0]!.open();
-  keepAlive(clock, sockets[0]!, 6000);
-  net.v = "wifi,awdl0/fe80::1";
-  keepAlive(clock, sockets[0]!, 3000);
-  expect(sockets[0]!.terminated).toBe(false);
-  expect(sockets.length).toBe(1);
-  net.v = "wifi";
-  keepAlive(clock, sockets[0]!, 10_000);
   expect(sockets.length).toBe(1);
 });
