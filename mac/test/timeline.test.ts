@@ -308,21 +308,6 @@ describe("live", () => {
     expect(stored?.steps?.[0]?.detail).toBe("swift build");
   });
 
-  test("without a transcript, the hooks' steps still get their id, tool, title and detail", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: "/nonexistent.jsonl" });
-    await t.hook("PreToolUse", {
-      ...hookTool("h1", "Bash", { command: "make", description: "Build it" }),
-      transcript_path: "/nonexistent.jsonl",
-    });
-    await t.hook("PostToolUse", {
-      ...hookTool("h1", "Bash", { command: "make", description: "Build it" }),
-      transcript_path: "/nonexistent.jsonl",
-    });
-    await t.hook("Stop", { last_assistant_message: "Built.", transcript_path: "/nonexistent.jsonl" });
-    expect(t.done().steps?.[0]).toMatchObject({ id: "h1", tool: "Bash", title: "Build it", detail: "make" });
-  });
-
   test("relay tail prints an action as one line", () => {
     const line = formatEvent({
       seq: 9,

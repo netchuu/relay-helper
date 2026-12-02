@@ -150,35 +150,15 @@ describe("per-session rev", () => {
     expect(pinned.result.rev).toBe(s.events.rev("a"));
   });
 
-  test("a late tool hook of an ended turn is not a step of the turn running now", async () => {
-    const s = setup();
-    s.line({ type: "user", promptId: "P1", promptSource: "typed", message: { content: "one" } });
-    await s.hook("a", "UserPromptSubmit", { prompt: "one", prompt_id: "P1" });
-    await s.hook("a", "Stop", { prompt_id: "P1", last_assistant_message: "done" });
-    s.line({ type: "user", promptId: "P2", promptSource: "typed", message: { content: "two" } });
-    await s.hook("a", "UserPromptSubmit", { prompt: "two", prompt_id: "P2" });
-    const steps = () => s.seen.filter((e) => e.type === "turn.step").length;
-    const before = steps();
-    await s.hook("a", "PreToolUse", {
-      prompt_id: "P1",
-      tool_name: "Bash",
-      tool_use_id: "late",
-      tool_input: { command: "ls" },
-    });
-    expect(steps()).toBe(before);
-    await s.hook("a", "PreToolUse", {
-      prompt_id: "P2",
-      tool_name: "Bash",
-      tool_use_id: "now",
-      tool_input: { command: "ls" },
-    });
-    expect(steps()).toBeGreaterThan(before);
-  });
-
   test("a Claude Code without prompt_id still gets revs and its tool hooks run as before", async () => {
     const s = setup();
     await s.hook("a", "UserPromptSubmit", { prompt: "go" });
     const before = s.seen.filter((e) => e.type === "turn.step").length;
+    s.line({
+      type: "assistant",
+      timestamp: new Date().toISOString(),
+      message: { content: [{ type: "tool_use", id: "t", name: "Bash", input: { command: "ls" } }] },
+    });
     await s.hook("a", "PreToolUse", { tool_name: "Bash", tool_use_id: "t", tool_input: { command: "ls" } });
     expect(s.seen.filter((e) => e.type === "turn.step").length).toBeGreaterThan(before);
     expect(s.seen.every((e) => e.rev === undefined || e.rev > 0)).toBe(true);

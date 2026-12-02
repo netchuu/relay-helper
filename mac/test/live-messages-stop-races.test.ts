@@ -102,23 +102,6 @@ test("a ```` fence with ``` lines inside is closed with ````", () => {
   expect(openFenceAt(compact(raw, 600).text)).toBeNull();
 });
 
-test("no transcript, queued prompt during Stop's wait: the first turn keeps the steps its hooks saw", async () => {
-  const t = setup();
-  await t.hook("UserPromptSubmit", { prompt: "First" });
-  await t.hook("PreToolUse", hookTool("a"));
-  await t.hook("PostToolUse", hookTool("a"));
-  const stop = t.hook("Stop", { last_assistant_message: "Turn one done." });
-  await Bun.sleep(50);
-  await t.hook("UserPromptSubmit", { prompt: "Second" });
-  await stop;
-  const [first] = t.turnIds() as [string];
-  const one = t.dones().find((d) => d.id === first);
-  expect(one?.summary).toBe("Turn one done.");
-  expect(t.registry.get("s1")?.status).toBe("working");
-  expect(one?.steps?.length).toBe(1); // got undefined
-  expect(one?.stats.toolCalls).toBe(1); // got 0
-});
-
 test("Stop for a turn the helper never saw start, with a prompt queued during the wait: the new turn keeps its live messages", async () => {
   const t = setup();
   const path = tempFile();

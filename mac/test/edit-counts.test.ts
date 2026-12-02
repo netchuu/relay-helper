@@ -367,26 +367,4 @@ describe("live and finished", () => {
     expect(t.done().steps?.map((x) => [x.id, x.failed, counts(x)])).toEqual([["f", true, {}]]);
     expect(bare(t.seen)).not.toContain("MARKER");
   });
-
-  test("without a transcript, the hooks' steps carry the same counts, and a failed one none", async () => {
-    const t = setup();
-    const none = { transcript_path: "/nonexistent.jsonl" };
-    await t.hook("UserPromptSubmit", { prompt: "x", ...none });
-    for (const [id, name, input] of EDITS) {
-      await t.hook("PreToolUse", { ...hookTool(id, name, input), ...none });
-      await t.hook("PostToolUse", { ...hookTool(id, name, input), ...none });
-    }
-    const failing = hookTool("f", "Edit", { file_path: FILE, old_string: OLD, new_string: NEW });
-    await t.hook("PreToolUse", { ...failing, ...none });
-    await t.hook("PostToolUseFailure", { ...failing, ...none });
-    await t.hook("Stop", { last_assistant_message: "Done.", ...none });
-    const steps = t.done().steps ?? [];
-    expect(steps.map((x) => [x.id, x.kind, counts(x)])).toEqual([
-      ...EDITS.map(([id, , , c]) => [id, "edit", c]),
-      ["f", "edit", {}],
-    ]);
-    expect(steps.at(-1)?.failed).toBe(true);
-    for (const step of steps) expect(TurnStep.safeParse(step).success).toBe(true);
-    expect(bare(t.seen)).not.toContain("MARKER");
-  });
 });

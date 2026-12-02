@@ -17,7 +17,12 @@ import type { Broker, HookReply } from "./broker.ts";
 import { terminalKey } from "./channel.ts";
 import { type BashEvent, type HookTrace, type LocalCommand, LocalCommandReader } from "./commandTurns.ts";
 import { agentStopField, type DB } from "./db.ts";
-import { type ElicitationInput, elicitationQuestion, type PermissionRequestInput } from "./decisions.ts";
+import {
+  type ElicitationInput,
+  elicitationQuestion,
+  type PermissionRequestInput,
+  stopHookOutput,
+} from "./decisions.ts";
 import { type DialogWatcher, HOOK_DIALOGS } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import { failureLine, noticeFor } from "./failureWords.ts";
@@ -195,6 +200,8 @@ export class HookHandler {
   constructor(private readonly d: HookDeps) {
     this.steps = d.steps ?? new StepTracker(d.events);
     this.messages = d.messages ?? new MessageTracker(d.events);
+    this.messages.onTools = (sessionId, turnId, running) =>
+      this.steps.toolsRunning(sessionId, turnId, running);
     this.background = d.background ?? new BackgroundTracker(d.events);
     this.sent = d.sent ?? new SentMessages(undefined, undefined, undefined, d.db);
     // A slash command's transcript is read from before its echo.
@@ -454,12 +461,8 @@ export class HookHandler {
       case "PreToolUse": {
         this.openSkippedPhoto(sessionId, session);
         const call = toolCall(p, session.cwd);
-        if (!this.endedTurnHook(sessionId, p)) this.steps.toolStarted(sessionId, call);
         this.d.suggestions?.duringTurn(sessionId);
         this.messages.poll(sessionId);
-        // A denied tool has no end hook, so the next tool starting is the first sign Claude went on.
-        if (!call.agentId && session.status === "waiting" && !this.d.broker.hasOpen(sessionId))
-          this.d.registry.setStatus(sessionId, "working");
         if (!call.agentId) this.background.launched(sessionId, call.toolName, call.input ?? {});
         // A background agent's tool call: what that agent is doing now (background-work).
         if (call.agentId)
@@ -478,8 +481,6 @@ export class HookHandler {
           toolResponse: p.tool_response,
         });
         const ended = toolCall(p, session.cwd);
-        if (!this.endedTurnHook(sessionId, p))
-          this.steps.toolEnded(sessionId, ended, event !== "PostToolUse");
         this.d.suggestions?.duringTurn(sessionId);
         // A background agent's finished tool call is its activity too, until its next one (background-work).
         if (ended.agentId)
@@ -495,8 +496,6 @@ export class HookHandler {
         if (ended.toolName === "TaskStop" && !ended.agentId && typeof stopId === "string")
           this.background.taskStopEnded(sessionId, stopId, event !== "PostToolUse", str("error") ?? null);
         this.messages.poll(sessionId);
-        if (session.status === "waiting" && !this.d.broker.hasOpen(sessionId))
-          this.d.registry.setStatus(sessionId, "working");
         return NO_OUTPUT;
       }
 
@@ -781,13 +780,24 @@ export class HookHandler {
     const { prompt, reply } = this.d.broker.openElicitation(input.session_id, asked.question, asked.ask);
     this.d.registry.setStatus(input.session_id, "waiting");
     log.info("prompt opened", { promptId: prompt.id, kind: prompt.kind, tool: "Elicitation" });
+    void reply.then((r) => this.promptClosed(input.session_id, null, r));
     const aborted = new Promise<HookReply>((resolve) =>
       signal.addEventListener("abort", () => {
         this.d.broker.close(prompt.id, "mac");
+        this.promptClosed(input.session_id, null);
         resolve(NO_OUTPUT);
       }),
     );
     return Promise.race([reply, aborted]);
+  }
+
+  /** The last open prompt of a session closed (answered anywhere): Claude Code goes on, and no tool hook is sure to say so. */
+  private promptClosed(sessionId: string, handle: object | null, reply?: HookReply): void {
+    if (handle) this.steps.promptClosed(sessionId, handle);
+    // A phone Stop ends the turn itself; "working" in between would flash.
+    if (reply && (reply.stopped || reply.stdout === stopHookOutput())) return;
+    if (this.d.registry.get(sessionId)?.status === "waiting" && !this.d.broker.hasOpen(sessionId))
+      this.d.registry.setStatus(sessionId, "working");
   }
 
   private async permissionRequest(input: PermissionRequestInput, signal: AbortSignal): Promise<HookReply> {
@@ -803,11 +813,9 @@ export class HookHandler {
     const { prompt, reply } = this.d.broker.open(input, approvalModes);
     this.d.registry.setStatus(input.session_id, "waiting");
     log.info("prompt opened", { promptId: prompt.id, kind: prompt.kind, tool: input.tool_name });
-    // The hook ends when the dialog is answered in the terminal; nothing else follows a No or Esc, so close it here.
-    // PreToolUse(dN) comes right before PermissionRequest(dN): tie the prompt to its tool.
-    // A subagent's tools never reach the step tracker, so its prompt isn't tracked either.
+    // A subagent's tools aren't the session's live step, so its prompt isn't either.
     const agentId = (input as unknown as Record<string, unknown>).agent_id;
-    const toolId =
+    const handle =
       typeof agentId === "string" && agentId
         ? null
         : this.steps.promptOpened(
@@ -816,17 +824,12 @@ export class HookHandler {
             input.tool_input as Record<string, unknown> | undefined,
             this.d.registry.get(input.session_id)?.cwd ?? null,
           );
-    // A phone Allow marks nothing: the tool runs and its end hook follows. A phone Deny (or plan changes)
-    // is the same as a terminal No: the tool never runs, so mark it and let the next tool replace it.
-    let answered = false;
-    void reply.then((r) => {
-      answered = true;
-      if (isDenyReply(r)) this.steps.toolDenied(input.session_id, toolId);
-    });
+    // The hook ends when the dialog is answered in the terminal; nothing else follows a No or Esc, so close it here.
+    void reply.then((r) => this.promptClosed(input.session_id, handle, r));
     const aborted = new Promise<HookReply>((resolve) =>
       signal.addEventListener("abort", () => {
         this.d.broker.close(prompt.id, "mac");
-        if (!answered) this.steps.promptClosed(input.session_id, toolId);
+        this.promptClosed(input.session_id, handle);
         resolve(NO_OUTPUT);
       }),
     );
@@ -1153,13 +1156,6 @@ export class HookHandler {
       .get(sessionId) as OpenTurn | null;
   }
 
-  /** A tool hook that arrives late, after the turn its prompt_id names has ended: it isn't a step of the turn running now. */
-  private endedTurnHook(sessionId: string, p: Record<string, unknown>): boolean {
-    const promptId = typeof p.prompt_id === "string" ? p.prompt_id : null;
-    const known = promptId ? this.turnByPromptId(sessionId, promptId) : null;
-    return known !== null && known.ended_at !== null;
-  }
-
   private turnByPromptId(
     sessionId: string,
     promptId: string,
@@ -1333,14 +1329,9 @@ export class HookHandler {
       toolCalls: 0,
       filesEdited: [],
     };
-    // The transcript is the full record; without one, the steps the hooks saw.
     // No turn known (the helper started mid-turn): whatever the trackers follow is a newer turn; leave it.
-    const hookSteps = open ? this.steps.endTurn(sessionId, open.id) : [];
-    const timeline = timelineFields(
-      fromTranscript ? fromTranscript.steps : hookSteps,
-      fromTranscript?.thoughts ?? [],
-    );
-    if (!fromTranscript && hookSteps.length) stats.toolCalls = hookSteps.length;
+    if (open) this.steps.endTurn(sessionId, open.id);
+    const timeline = timelineFields(fromTranscript?.steps ?? [], fromTranscript?.thoughts ?? []);
     const stepsJson = stepsJsonOf(timeline);
     // The transcript's messages without the final answer, else what was sent live (live-messages).
     const liveSent = open ? this.messages.endTurn(sessionId, open.id) : [];
@@ -1507,14 +1498,4 @@ export function newId(prefix: string): string {
 function oneLine(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${head(line, max - 1)}…` : line;
-}
-
-/** Whether a PermissionRequest reply denies the tool (a phone Deny, or plan changes sent back). */
-function isDenyReply(reply: HookReply): boolean {
-  try {
-    const out = JSON.parse(reply.stdout) as { hookSpecificOutput?: { decision?: { behavior?: string } } };
-    return out.hookSpecificOutput?.decision?.behavior === "deny";
-  } catch {
-    return false;
-  }
 }

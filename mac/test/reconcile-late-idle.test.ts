@@ -10,14 +10,17 @@ import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
+import { StepTranscript } from "./support/step-transcript.ts";
 
 // A prompt that starts while the 20 s `claude agents --json` check is running is newer than that check's idle
 // report. Applying the report cleared the turn's trackers, so the phone showed no live steps until the next prompt.
 
 const dirs: string[] = [];
+const transcripts: StepTranscript[] = [];
 afterEach(() => {
   resetLiveSteps();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const t of transcripts.splice(0)) t.remove();
 });
 
 function setup(status: string) {
@@ -62,12 +65,17 @@ function setup(status: string) {
 test("an idle report taken before the latest prompt leaves the turn working, with its live steps", async () => {
   const t = setup("idle");
   await t.hook("SessionStart");
+  const tr = new StepTranscript();
+  transcripts.push(tr);
+  tr.prompt("go");
   const reconciling = t.registry.reconcile(t.bin);
-  await t.hook("UserPromptSubmit", { prompt: "go" });
+  await t.hook("UserPromptSubmit", { prompt: "go", transcript_path: tr.path });
   t.release();
   await reconciling;
   expect(t.session()?.status).toBe("working");
+  tr.hook("PreToolUse", "a", "Read", { file_path: "/Users/me/project/a.ts" });
   await t.hook("PreToolUse", {
+    transcript_path: tr.path,
     tool_use_id: "a",
     tool_name: "Read",
     tool_input: { file_path: "/Users/me/project/a.ts" },

@@ -10,14 +10,17 @@ import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
+import { StepTranscript } from "./support/step-transcript.ts";
 
 // A session started or resumed while the 20 s `claude agents --json` check runs is newer than its list: the check
 // must not end it, or the turn's live trackers are cleared and the phone shows a working session as ended.
 
 const dirs: string[] = [];
+const transcripts: StepTranscript[] = [];
 afterEach(() => {
   resetLiveSteps();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  for (const t of transcripts.splice(0)) t.remove();
 });
 
 function setup() {
@@ -63,11 +66,16 @@ test("a session started while the check ran is not ended by that check", async (
   await t.hook("s1", "SessionStart");
   const reconciling = t.registry.reconcile(t.bin);
   await t.hook("s2", "SessionStart");
-  await t.hook("s2", "UserPromptSubmit", { prompt: "go" });
+  const tr = new StepTranscript();
+  transcripts.push(tr);
+  tr.prompt("go");
+  await t.hook("s2", "UserPromptSubmit", { prompt: "go", transcript_path: tr.path });
   t.release();
   await reconciling;
   expect(t.registry.get("s2")?.status).toBe("working");
+  tr.hook("PreToolUse", "a", "Read", { file_path: "/Users/me/project/a.ts" });
   await t.hook("s2", "PreToolUse", {
+    transcript_path: tr.path,
     tool_use_id: "a",
     tool_name: "Read",
     tool_input: { file_path: "/Users/me/project/a.ts" },

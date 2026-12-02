@@ -30,6 +30,8 @@ import { redact, redactDeep } from "./redact.ts";
 /** What the waiting PermissionRequest hook prints. Empty stdout means "no decision": Claude Code keeps its own dialog. */
 export interface HookReply {
   stdout: string;
+  /** Closed by a phone Stop: the turn ends next, so the session must not flip to working. */
+  stopped?: true;
 }
 
 interface Waiter {
@@ -379,7 +381,11 @@ export class Broker {
     waiter?.resolve({
       stdout: answered.tool_name === "Elicitation" ? elicitationDeclineOutput() : stopHookOutput(),
     });
-    for (const r of rows) if (r.id !== answered.id) this.close(r.id, "superseded");
+    for (const r of rows) {
+      if (r.id === answered.id) continue;
+      this.waiters.get(r.id)?.resolve({ stdout: "", stopped: true });
+      this.close(r.id, "superseded");
+    }
     audit(this.db, actor, "prompt.stop", { promptId: answered.id, kind: answered.kind });
     return answered.id;
   }

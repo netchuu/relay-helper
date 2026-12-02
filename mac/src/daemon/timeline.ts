@@ -535,6 +535,8 @@ export class TimelineReader {
   readonly thoughts: TurnStep[] = [];
   private readonly byId = new Map<string, TurnStep>();
   private readonly liveLabels = new Map<string, string>();
+  /** Tool calls the transcript has no result for yet, in the live wording, oldest first. */
+  private readonly open = new Map<string, TurnStep>();
   private readonly agents: AgentRuns;
   private readonly sidechain: boolean;
   private readonly transcriptPath: string | null;
@@ -638,6 +640,11 @@ export class TimelineReader {
     return this.liveLabels.get(id) ?? null;
   }
 
+  /** The tool calls still waiting for their result ("Running npm test"), oldest first; a denied or stopped call gets a result, so it leaves. */
+  running(): { id: string; step: TurnStep }[] {
+    return [...this.open].map(([id, step]) => ({ id, step }));
+  }
+
   /** Reads what the agents' transcripts have now; the agent steps that changed. */
   refreshAgents(): TurnStep[] {
     return this.agents.refresh();
@@ -689,12 +696,23 @@ export class TimelineReader {
           this.actions.push(step);
           if (toolId) {
             this.byId.set(toolId, step);
+            if (!this.sidechain) {
+              // The phone words the row as it will read once the action lands, so the tool and title ride along.
+              const { tool, title } = actionFields(name, input, this.cwd);
+              this.open.set(toolId, {
+                ...stepFor(name, input, this.cwd, "live"),
+                tool,
+                ...(title && name === "Bash" ? { title } : {}),
+                at,
+              });
+            }
             if (this.sidechain) this.liveLabels.set(toolId, stepFor(name, input, this.cwd, "live").label);
           }
           if (toolId && (isAgentTool(name) || name === "Workflow") && !this.sidechain)
             this.agents.start(step, name, input, entry.uuid);
           changed.push(step);
         } else if (entry.type === "user" && block.type === "tool_result" && block.tool_use_id) {
+          this.open.delete(block.tool_use_id);
           const step = this.byId.get(block.tool_use_id);
           if (!step || step.kind === "thinking") return;
           let touched = false;

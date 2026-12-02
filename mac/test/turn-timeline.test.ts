@@ -1081,51 +1081,6 @@ describe("finished turns", () => {
   });
 });
 
-describe("hook-only steps (no transcript)", () => {
-  const NONE = { transcript_path: "/nonexistent/t.jsonl" };
-  const call = (id: string, name: string, input: object, extra: object = {}) => ({
-    ...NONE,
-    tool_use_id: id,
-    tool_name: name,
-    tool_input: input,
-    ...extra,
-  });
-
-  test("failed calls are marked, subagent calls left out, secrets redacted, paths shortened", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", ...NONE });
-    await t.hook(
-      "PreToolUse",
-      call("h1", "Bash", { command: `export T=${GH}; make`, description: `use ${ANT}` }),
-    );
-    await t.hook(
-      "PostToolUseFailure",
-      call("h1", "Bash", { command: `export T=${GH}; make`, description: `use ${ANT}` }),
-    );
-    await t.hook("PostToolUse", call("h2", "Read", { file_path: `${HOME}/notes.txt` }));
-    await t.hook("PostToolUse", call("h3", "Bash", { command: "subagent" }, { agent_id: "ag1" }));
-    await t.hook("PostToolUse", call("h4", "WebSearch", { query: "PRIVATE QUERY" }));
-    await t.hook("Stop", { last_assistant_message: "Done.", ...NONE });
-    const done = t.dones()[0] as Turn;
-    expect(done.steps?.map((x) => x.id)).toEqual(["h1", "h2", "h4"]);
-    expect(done.steps?.[0]).toMatchObject({ failed: true, tool: "Bash" });
-    expect(JSON.stringify(done.steps)).not.toMatch(/ghp_A|sk-ant-api/);
-    expect(done.steps?.map((x) => x.label).join("\n")).not.toContain("PRIVATE QUERY");
-    expect(done.steps?.[1]?.detail).toBe("~/notes.txt");
-    expect(done.thoughts).toBeUndefined();
-    expect(Turn.safeParse(done).success).toBe(true);
-  });
-
-  test("no turn.action is sent live without a transcript (the turn.step line still is)", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", ...NONE });
-    await t.hook("PreToolUse", call("h1", "Bash", { command: "make" }));
-    await t.hook("PostToolUse", call("h1", "Bash", { command: "make" }));
-    expect(t.actions()).toHaveLength(0);
-    expect(t.seen.some((e) => e.type === "turn.step")).toBe(true);
-  });
-});
-
 // The tool-call count, repeated hooks, missing timestamps, and clean-up after a restart
 
 describe("toolCalls follows the distinct actions on every path", () => {
@@ -1203,54 +1158,6 @@ describe("toolCalls follows the distinct actions on every path", () => {
     expect(done.stats.toolCalls).toBe(110);
     expect(done.stepsMore).toBe(10);
     expect((done.steps?.length ?? 0) + (done.stepsMore ?? 0)).toBe(done.stats.toolCalls);
-  });
-});
-
-describe("hook-only steps with repeated hooks", () => {
-  const NONE = { transcript_path: "/nonexistent/t.jsonl" };
-  const call = (id: string | null, extra: object = {}) => ({
-    ...NONE,
-    ...(id ? { tool_use_id: id } : {}),
-    tool_name: "Bash",
-    tool_input: { command: "make" },
-    ...extra,
-  });
-
-  test("PermissionDenied then PostToolUseFailure for one id is one failed step; other ids are kept", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", ...NONE });
-    await t.hook("PreToolUse", call("h1"));
-    await t.hook("PermissionDenied", call("h1"));
-    await t.hook("PostToolUseFailure", call("h1"));
-    await t.hook("PreToolUse", call("h2"));
-    await t.hook("PostToolUse", call("h2"));
-    await t.hook("Stop", { last_assistant_message: "Done.", ...NONE });
-    const done = t.dones()[0] as Turn;
-    expect(done.steps?.map((x) => [x.id, x.failed ?? false])).toEqual([
-      ["h1", true],
-      ["h2", false],
-    ]);
-    expect(done.stats.toolCalls).toBe(2);
-  });
-
-  test("calls without a tool_use_id aren't merged: two hooks, two steps", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", ...NONE });
-    await t.hook("PostToolUse", call(null));
-    await t.hook("PostToolUse", call(null));
-    await t.hook("Stop", { last_assistant_message: "Done.", ...NONE });
-    expect(t.dones()[0]?.steps).toHaveLength(2);
-  });
-
-  test("a repeated PostToolUse doesn't bring back the live line of a finished tool", async () => {
-    const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", ...NONE });
-    await t.hook("PreToolUse", call("h1"));
-    await t.hook("PostToolUse", call("h1"));
-    await t.hook("PreToolUse", call("h2", { tool_input: { command: "swift build" } }));
-    await t.hook("PostToolUse", call("h1"));
-    const lines = t.seen.flatMap((e) => (e.type === "turn.step" ? [e.step.label] : []));
-    expect(lines.at(-1)).toBe("Running swift build");
   });
 });
 

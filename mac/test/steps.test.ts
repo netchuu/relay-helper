@@ -16,6 +16,7 @@ import { resetLiveSteps, StepTracker, shortCommand, shortPath, stepFor } from ".
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { relayHooks } from "../src/install.ts";
 import { FakeClock } from "./support/fake-clock.ts";
+import { StepTranscript } from "./support/step-transcript.ts";
 
 // Turn steps: the words the phones show for what Claude is doing, live and in the finished turn.
 
@@ -158,6 +159,8 @@ describe("step words", () => {
 
 // ---------------------------------------------------------------------------------------------------
 
+const opened: StepTranscript[] = [];
+
 function setup(opts: { throttleMs?: number; thinkingDelayMs?: number } = {}) {
   resetLiveSteps();
   const clock = new FakeClock();
@@ -177,19 +180,43 @@ function setup(opts: { throttleMs?: number; thinkingDelayMs?: number } = {}) {
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const signal = new AbortController().signal;
-  const hook = (event: string, fields: Record<string, unknown> = {}, hookSignal = signal) =>
-    hooks.handle(
-      { payload: { hook_event_name: event, session_id: "s1", cwd: CWD, ...fields }, env: {} },
+  const transcript = new StepTranscript();
+  opened.push(transcript);
+  const hook = (event: string, fields: Record<string, unknown> = {}, hookSignal = signal) => {
+    if (event === "UserPromptSubmit" && typeof fields.prompt === "string") transcript.prompt(fields.prompt);
+    return hooks.handle(
+      {
+        payload: {
+          hook_event_name: event,
+          session_id: "s1",
+          cwd: CWD,
+          transcript_path: transcript.path,
+          ...fields,
+        },
+        env: {},
+      },
       hookSignal,
     );
-  const tool = (event: string, id: string, name: string, input: Record<string, unknown> = {}, extra = {}) =>
-    hook(event, { tool_use_id: id, tool_name: name, tool_input: input, ...extra });
+  };
+  const tool = (
+    event: string,
+    id: string,
+    name: string,
+    input: Record<string, unknown> = {},
+    extra: Record<string, unknown> = {},
+  ) => {
+    transcript.hook(event, id, name, input, Boolean(extra.agent_id));
+    return hook(event, { tool_use_id: id, tool_name: name, tool_input: input, ...extra });
+  };
   const labels = () => seen.flatMap((e) => (e.type === "turn.step" ? [e.step.label] : []));
   const session = () => publicSession(registry.get("s1") as SessionRecord);
   return { clock, db, events, registry, rpc, seen, hook, tool, labels, session };
 }
 
-afterEach(() => resetLiveSteps());
+afterEach(() => {
+  resetLiveSteps();
+  for (const t of opened.splice(0)) t.remove();
+});
 
 describe("live steps", () => {
   test("a turn starts with Thinking, a tool shows while it runs, Thinking comes back after it", async () => {
@@ -230,100 +257,6 @@ describe("live steps", () => {
     expect(t.session().step?.label).toBe("Reading a.ts");
   });
 
-  // Real Claude Code 2.1.325: after "No, and tell Claude..." the hooks were PreToolUse(Bash, id A), PermissionRequest,
-  // then the next tool's hooks; no end hook ever carried id A.
-  test("a tool denied at the terminal stops showing as running", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    const bash = { command: "rm -rf build" };
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "den", "Bash", bash);
-    const dialog = new AbortController();
-    const prompt = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog.signal);
-    expect(t.session().status).toBe("waiting");
-    dialog.abort();
-    await prompt;
-    await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    expect(t.session().status).toBe("working");
-    expect(t.session().step?.label).toBe("Reading a.ts");
-    await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    t.clock.advance(60);
-    expect(t.session().step?.label).toBe("Thinking");
-    expect(t.session().status).toBe("working");
-  });
-
-  test("two same-label tools, the first denied at the terminal, the second allowed: Thinking returns", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    const bash = { command: "grep -rn hello" };
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "d1", "Bash", bash);
-    const dialog1 = new AbortController();
-    const p1 = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog1.signal);
-    await t.tool("PreToolUse", "d2", "Bash", bash);
-    const dialog2 = new AbortController();
-    const p2 = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog2.signal);
-    dialog1.abort();
-    await p1;
-    dialog2.abort();
-    await p2;
-    await t.tool("PostToolUse", "d2", "Bash", bash);
-    await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    t.clock.advance(60);
-    expect(t.session().step?.label).toBe("Thinking");
-  });
-
-  test("two prompted same-label tools, the first allowed elsewhere, the second denied at the terminal: Thinking returns", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    const bash = { command: "grep -rn hello" };
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "d1", "Bash", bash);
-    const dialog1 = new AbortController();
-    const p1 = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog1.signal);
-    await t.tool("PreToolUse", "d2", "Bash", bash);
-    const dialog2 = new AbortController();
-    const p2 = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog2.signal);
-    dialog2.abort();
-    await p2;
-    await t.tool("PostToolUse", "d1", "Bash", bash);
-    await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    t.clock.advance(60);
-    expect(t.session().step?.label).toBe("Thinking");
-    dialog1.abort();
-    await p1;
-  });
-
-  test("a same-label tool run without a prompt is not marked when another one's prompt closes", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    const bash = { command: "grep -rn hello" };
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "d1", "Bash", bash);
-    await t.tool("PreToolUse", "d2", "Bash", bash);
-    const dialog2 = new AbortController();
-    const p2 = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog2.signal);
-    dialog2.abort();
-    await p2;
-    await t.tool("PostToolUse", "d1", "Bash", bash);
-    await t.tool("PreToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "rd", "Read", { file_path: `${CWD}/a.ts` });
-    t.clock.advance(60);
-    expect(t.session().step?.label).toBe("Thinking");
-  });
-
-  test("a tool answered Yes at the terminal still ends normally", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    const bash = { command: "ls" };
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "yes", "Bash", bash);
-    const dialog = new AbortController();
-    const prompt = t.hook("PermissionRequest", { tool_name: "Bash", tool_input: bash }, dialog.signal);
-    dialog.abort();
-    await prompt;
-    await t.tool("PostToolUse", "yes", "Bash", bash);
-    t.clock.advance(60);
-    expect(t.session().step?.label).toBe("Thinking");
-  });
-
   test("throttled: at most one a second, the newest wins, the same label never twice", async () => {
     const t = setup({ throttleMs: 200 });
     await t.hook("UserPromptSubmit", { prompt: "x" });
@@ -335,17 +268,6 @@ describe("live steps", () => {
     await t.tool("PreToolUse", "again", "Read", { file_path: `${CWD}/f19.ts` });
     t.clock.advance(260);
     expect(t.labels()).toEqual(["Thinking", "Reading f19.ts"]);
-  });
-
-  test("a PreToolUse arriving after its PostToolUse is ignored", async () => {
-    const t = setup({ thinkingDelayMs: 20 });
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "b", "Bash", { command: "ls" });
-    await t.tool("PreToolUse", "b", "Bash", { command: "ls" });
-    t.clock.advance(50);
-    expect(t.session().step?.label).toBe("Thinking");
   });
 
   test("a subagent's tools (agent_id) don't change the line", async () => {
@@ -361,15 +283,6 @@ describe("live steps", () => {
     );
     await t.tool("PostToolUse", "in", "Bash", { command: "date" }, { agent_id: "a34f" });
     expect(t.labels()).toEqual(["Thinking", "Running an agent: Print the date"]);
-  });
-
-  test("a session without PreToolUse still moves, and stays on its last tool", async () => {
-    const t = setup({ thinkingDelayMs: 10 });
-    await t.hook("UserPromptSubmit", { prompt: "x" });
-    await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    await t.tool("PostToolUse", "b", "Bash", { command: "bun test" });
-    t.clock.advance(40);
-    expect(t.labels()).toEqual(["Thinking", "Reading a.ts", "Running bun test"]);
   });
 
   test("steps without an open turn are dropped", async () => {
@@ -444,9 +357,9 @@ describe("finished steps", () => {
     expect("result" in listed && (listed.result as Turn[])[0]?.steps).toEqual(turn.steps as TurnStep[]);
   });
 
-  test("without a transcript: the steps the hooks saw", async () => {
+  test("a failed tool is a failed step in the finished list", async () => {
     const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: "/nonexistent.jsonl" });
+    await t.hook("UserPromptSubmit", { prompt: "x" });
     await t.tool("PreToolUse", "a", "Edit", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUseFailure", "a", "Edit", { file_path: `${CWD}/a.ts` });
     const turn = await stopWith(t, null);
@@ -486,7 +399,7 @@ describe("finished steps", () => {
 describe("what phones get when they connect", () => {
   test("session.live and Session.step carry the step while working, not after Stop", async () => {
     const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: "/nonexistent.jsonl" });
+    await t.hook("UserPromptSubmit", { prompt: "x" });
     await t.tool("PreToolUse", "a", "Bash", { command: "bun test" });
     const liveNow = await t.rpc("session.live", { sessionId: "s1" }, "device:x");
     expect("result" in liveNow && (liveNow.result as { step?: TurnStep }).step?.label).toBe(
@@ -509,7 +422,7 @@ describe("what phones get when they connect", () => {
 
   test("sync replays only the newest step of a running turn; a finished turn's steps are deleted", async () => {
     const t = setup();
-    await t.hook("UserPromptSubmit", { prompt: "one", transcript_path: "/nonexistent.jsonl" });
+    await t.hook("UserPromptSubmit", { prompt: "one" });
     for (let i = 0; i < 5; i++) await t.tool("PreToolUse", `a${i}`, "Read", { file_path: `${CWD}/f${i}.ts` });
     await t.hook("Stop", { last_assistant_message: "Done." });
     const stored = () =>

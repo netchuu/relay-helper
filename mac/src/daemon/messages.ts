@@ -155,7 +155,14 @@ interface Following {
   commands: unknown[];
   /** Settles when the long outputs met so far have been read from their files (command-output). */
   outputs: Promise<void>;
+  /** Reads the transcript between hooks: it is written a moment after a tool hook, so the hooks alone see each step late. */
+  timer: ReturnType<typeof setInterval> | null;
+  /** The ids of the running tool calls last passed to `onTools`. */
+  runningKey: string;
 }
+
+/** How often a running turn's transcript is read between hooks. */
+const FOLLOW_MS = 300;
 
 /** The running turn's messages, actions and thinking lines so far, per session, for `session.live`. */
 const live = new Map<string, { turnId: string; messages: TurnMessage[]; actions: TurnStep[] }>();
@@ -179,6 +186,8 @@ export function resetLiveMessages(): void {
 /** Follows each running turn's transcript, emitting `turn.message` and `turn.action` once each, on every tool hook. */
 export class MessageTracker {
   private readonly turns = new Map<string, Following>();
+  /** Told, after a read, which tool calls have no result yet (the live step). Set when the tracker is wired in. */
+  onTools: ((sessionId: string, turnId: string, running: TurnStep[]) => void) | null = null;
 
   constructor(private readonly events: EventLog) {
     // Going idle or ending without a Stop: the turn is over.
@@ -211,10 +220,16 @@ export class MessageTracker {
       actionIds: new Set(),
       commands: [],
       outputs: Promise.resolve(),
+      timer: null,
+      runningKey: "",
     };
     if (path && !resumed) this.holdEarlierCommands(state, state.offset);
     this.turns.set(sessionId, state);
     live.set(sessionId, { turnId, messages: state.sent, actions: state.actions });
+    if (path) {
+      state.timer = setInterval(() => this.poll(sessionId), FOLLOW_MS);
+      state.timer.unref?.();
+    }
   }
 
   /** Something happened in the session (a tool hook): read what the transcript has now. */
@@ -252,6 +267,7 @@ export class MessageTracker {
   }
 
   private end(sessionId: string, state: Following): void {
+    if (state.timer) clearInterval(state.timer);
     this.turns.delete(sessionId);
     if (live.get(sessionId)?.turnId === state.turnId) live.delete(sessionId);
     this.events.deleteTurnMessages(state.turnId);
@@ -335,6 +351,19 @@ export class MessageTracker {
     this.readMain(sessionId, state);
     this.readOutputs(sessionId, state);
     if (this.turns.get(sessionId) === state) this.readAgents(sessionId, state);
+    if (this.turns.get(sessionId) === state) this.reportTools(sessionId, state);
+  }
+
+  private reportTools(sessionId: string, state: Following): void {
+    const running = state.timeline.running();
+    const key = running.map((r) => r.id).join(",");
+    if (key === state.runningKey) return;
+    state.runningKey = key;
+    this.onTools?.(
+      sessionId,
+      state.turnId,
+      running.map((r) => r.step),
+    );
   }
 
   /** A long output's step is sent again once its end has been read from the file Claude Code saved. */

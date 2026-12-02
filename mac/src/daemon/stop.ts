@@ -450,10 +450,8 @@ export class TurnStopper {
       toolCalls: info?.toolCalls ?? 0,
       filesEdited: info?.files ?? [],
     };
-    // The transcript's tool calls, else what the hooks saw (turn-steps).
-    const hookSteps = this.d.steps?.endTurn(row.session_id, row.id) ?? [];
-    const timeline = timelineFields(info ? info.steps : hookSteps, info?.thoughts ?? []);
-    if (!info && hookSteps.length) stats.toolCalls = hookSteps.length;
+    this.d.steps?.endTurn(row.session_id, row.id);
+    const timeline = timelineFields(info?.steps ?? [], info?.thoughts ?? []);
     const stepsJson = stepsJsonOf(timeline);
     // The transcript's messages without the answer, else what was sent live (live-messages).
     const liveSent = this.d.messages?.endTurn(row.session_id, row.id) ?? [];

@@ -552,21 +552,6 @@ describe("live and finished", () => {
     await t.hook("Stop", { last_assistant_message: "Done." });
     expect(t.actions().every((e) => e.step.output === undefined)).toBe(true);
   });
-
-  test("without a transcript, the hooks' steps have no output, whatever the hook carries", async () => {
-    const t = setup();
-    const none = { transcript_path: "/nonexistent.jsonl" };
-    await t.hook("UserPromptSubmit", { prompt: "x", ...none });
-    await t.hook("PreToolUse", { ...hookTool("h", "bun test"), ...none });
-    await t.hook("PostToolUse", {
-      ...hookTool("h", "bun test"),
-      ...none,
-      tool_response: { stdout: MARKER, stderr: MARKER, interrupted: false, isImage: false },
-    });
-    await t.hook("Stop", { last_assistant_message: "Done.", ...none });
-    expect(t.done().turn.steps?.map((x) => [x.id, x.kind, outputOf(x)])).toEqual([["h", "run", {}]]);
-    expect(JSON.stringify(t.seen)).not.toContain(MARKER);
-  });
 });
 
 describe("phones that take a message in one frame", () => {

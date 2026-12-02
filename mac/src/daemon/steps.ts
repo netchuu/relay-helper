@@ -300,45 +300,21 @@ export interface ToolCall {
   agentId: string | null;
 }
 
-interface PendingPrompt {
-  label: string;
-  outcome: "open" | "denied" | "closed";
-  /** The tool this prompt got tied to once its PreToolUse came. */
-  toolId: string | null;
-}
-
-let pendingSeq = 0;
-
 interface TurnState {
   turnId: string;
-  running: Map<string, TurnStep>;
-  /** Tools whose permission prompt closed at the terminal: after a No no end hook follows, so the next tool to start drops them. */
-  unresolved: Set<string>;
-  /** Tools dropped from `running` without an end hook (denied, or answered at the terminal): a late end hook is only recorded. */
-  dropped: Set<string>;
-  /** Running tools a permission prompt is tied to. */
-  prompted: Set<string>;
-  /** Prompts that opened before their tool's PreToolUse arrived: the first matching PreToolUse takes them over. */
-  pendingPrompts: Map<string, PendingPrompt>;
-  ended: Set<string>;
-  sawPre: boolean;
+  /** The newest tool call the transcript has no result for; null between tools. */
+  running: TurnStep[];
+  sawTool: boolean;
+  /** The tool a permission prompt asks about: the live step while the prompt is open, before the transcript has the call. */
+  prompt: TurnStep | null;
   current: TurnStep;
   lastSent: string | null;
   lastSentAt: number;
   trailing: unknown;
   thinking: unknown;
-  /** Finished steps as the hooks saw them: the list when there's no transcript. */
-  done: TurnStep[];
   /** The label of a note the screen or a hook put as the live step (a limit wait, a retry, compacting). */
   note: string | null;
 }
-
-/**
- * Follows each running turn's tool hooks and emits `turn.step`, throttled per session, never the same label twice in a row.
- * Async hooks arrive late and out of order, so a PreToolUse whose tool already finished is ignored.
- */
-/** How many replaced turns keep their steps for a late Stop. */
-const SUPERSEDED_KEPT = 32;
 
 /** Time and timers, injectable so tests move them by hand. */
 export interface StepClock {
@@ -353,11 +329,15 @@ const realClock: StepClock = {
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 
+/**
+ * The live step of each running turn: the newest tool call the transcript has no result for, else "Thinking" (after
+ * a short delay, so a quick next tool doesn't flicker). Emits `turn.step`, throttled per session, never the same
+ * label twice in a row. The calls come from the transcript (`toolsRunning`); a permission prompt that is open shows
+ * its tool before the transcript has it.
+ */
 export class StepTracker {
   private readonly clock: StepClock;
   private readonly turns = new Map<string, TurnState>();
-  /** Steps of turns a new prompt replaced before their Stop, by turn id; only a few are kept. */
-  private readonly superseded = new Map<string, TurnStep[]>();
   private readonly throttleMs: number;
   private readonly thinkingDelayMs: number;
 
@@ -368,7 +348,7 @@ export class StepTracker {
     this.clock = opts.clock ?? realClock;
     this.throttleMs = opts.throttleMs ?? 1000;
     this.thinkingDelayMs = opts.thinkingDelayMs ?? 1500;
-    // Going idle or ending without a Stop (the reconcile's stale check, an interrupt): the turn is over.
+    // Going idle or ending without a Stop (an interrupt, the idle rule): the turn is over.
     events.subscribe((e) => {
       if (e.type === "session.upsert" && (e.session.status === "idle" || e.session.status === "ended"))
         this.clear(e.session.id);
@@ -377,29 +357,17 @@ export class StepTracker {
 
   turnStarted(sessionId: string, turnId: string): void {
     const previous = this.turns.get(sessionId);
-    if (previous) {
-      this.end(sessionId, previous);
-      this.superseded.set(previous.turnId, previous.done);
-      for (const id of this.superseded.keys()) {
-        if (this.superseded.size <= SUPERSEDED_KEPT) break;
-        this.superseded.delete(id);
-      }
-    }
+    if (previous) this.end(sessionId, previous);
     const state: TurnState = {
       turnId,
-      running: new Map(),
-      unresolved: new Set(),
-      dropped: new Set(),
-      prompted: new Set(),
-      pendingPrompts: new Map(),
-      ended: new Set(),
-      sawPre: false,
+      running: [],
+      sawTool: false,
+      prompt: null,
       current: { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() },
       lastSent: null,
       lastSentAt: 0,
       trailing: null,
       thinking: null,
-      done: [],
       note: null,
     };
     this.turns.set(sessionId, state);
@@ -420,169 +388,64 @@ export class StepTracker {
     const state = this.turns.get(sessionId);
     if (!state || state.note === null || state.current.label !== state.note) return;
     state.note = null;
-    const running = [...state.running.values()].at(-1);
+    const running = state.running.at(-1);
     this.show(sessionId, state, running ?? { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() });
   }
 
-  toolStarted(sessionId: string, call: ToolCall): void {
+  /** The tool calls the transcript has no result for yet, oldest first: the newest is the live step. */
+  toolsRunning(sessionId: string, turnId: string, running: TurnStep[]): void {
     const state = this.turns.get(sessionId);
-    if (!state || call.agentId) return;
-    state.sawPre = true;
-    const id = call.toolUseId ?? `anon-${this.clock.now()}-${Math.random()}`;
-    if (state.ended.has(id)) return;
-    // Prompts come one tool at a time: a new tool starting means the terminal-closed one was answered (a No sends no end hook).
-    for (const stale of state.unresolved) {
-      if (state.running.delete(stale)) state.dropped.add(stale);
+    if (!state || state.turnId !== turnId) return;
+    state.running = running;
+    const newest = running.at(-1);
+    if (newest) {
+      state.sawTool = true;
+      state.note = null;
     }
-    state.unresolved.clear();
-    // The tool and its description ride along, so the phone words the row as it will read once the action lands.
-    const { tool, title } = actionFields(call.toolName, call.input, call.cwd);
-    const step = {
-      ...stepFor(call.toolName, call.input, call.cwd, "live"),
-      tool,
-      ...(title && call.toolName === "Bash" ? { title } : {}),
-      at: this.clock.now(),
-    };
-    // A prompt opened before this PreToolUse arrived: tie it to this tool now.
-    const pending = [...state.pendingPrompts.values()].find((p) => !p.toolId && p.label === step.label);
-    if (pending) {
-      pending.toolId = id;
-      if (pending.outcome === "denied") {
-        // Denied already: the tool never runs, a late end hook is only recorded.
-        state.dropped.add(id);
-        return;
-      }
-    }
-    state.running.set(id, step);
-    if (pending) {
-      if (pending.outcome === "closed") state.unresolved.add(id);
-      else state.prompted.add(id);
-    }
-    this.cancelThinking(state);
-    this.show(sessionId, state, step);
+    if (state.prompt) return;
+    if (newest) {
+      this.cancelThinking(state);
+      this.show(sessionId, state, newest);
+    } else if (state.sawTool) this.scheduleThinking(sessionId, state);
   }
 
-  /** A permission prompt opened. It has no tool_use_id, so it belongs to the newest running tool of the same name and input that has no prompt yet; returns its id. */
+  /** A permission prompt opened for this tool call: the live step says what Claude is asking to do until the prompt closes. */
   promptOpened(
     sessionId: string,
     toolName: string,
     input: Record<string, unknown> | undefined,
     cwd: string | null,
-  ): string | null {
+  ): object | null {
     const state = this.turns.get(sessionId);
     if (!state) return null;
-    const label = stepFor(toolName, input, cwd, "live").label;
-    const match = [...state.running]
-      .reverse()
-      .find(([id, step]) => step.label === label && !state.prompted.has(id));
-    if (!match) {
-      // Its PreToolUse hasn't arrived (async hooks are late and unordered): wait for it.
-      const handle = `pending-${++pendingSeq}`;
-      state.pendingPrompts.set(handle, { label, outcome: "open", toolId: null });
-      return handle;
-    }
-    state.prompted.add(match[0]);
-    return match[0];
-  }
-
-  /** A permission prompt closed at the terminal: marks its tool, if still running. */
-  promptClosed(sessionId: string, toolId: string | null): void {
-    const state = this.turns.get(sessionId);
-    if (!state || !toolId) return;
-    const pending = state.pendingPrompts.get(toolId);
-    if (pending) {
-      pending.outcome = "closed";
-      if (!pending.toolId) return;
-      toolId = pending.toolId;
-    }
-    if (!state.running.has(toolId)) return;
-    state.unresolved.add(toolId);
-  }
-
-  /** The phone denied a tool: it never runs, so stop showing it; a late end hook is recorded without becoming live. */
-  toolDenied(sessionId: string, toolId: string | null): void {
-    const state = this.turns.get(sessionId);
-    if (!state || !toolId) return;
-    const pending = state.pendingPrompts.get(toolId);
-    if (pending) {
-      pending.outcome = "denied";
-      if (!pending.toolId) return;
-      toolId = pending.toolId;
-    }
-    if (!state.running.delete(toolId)) return;
-    state.dropped.add(toolId);
-    state.unresolved.delete(toolId);
-    state.prompted.delete(toolId);
-    const newest = [...state.running.values()].at(-1);
-    if (newest) this.show(sessionId, state, newest);
-    else if (state.sawPre) this.scheduleThinking(sessionId, state);
-  }
-
-  toolEnded(sessionId: string, call: ToolCall, failed: boolean): void {
-    const state = this.turns.get(sessionId);
-    if (!state || call.agentId) return;
-    const id = call.toolUseId;
-    // A PostToolUse delivered twice is one step (ids are unique on the phones).
-    if (id && state.ended.has(id)) return;
-    const late = id ? state.dropped.has(id) : false;
-    const started = id ? state.running.get(id) : undefined;
-    const { added, removed, ...fields } = actionFields(call.toolName, call.input, call.cwd);
-    const doneStep: TurnStep = {
-      ...stepFor(call.toolName, call.input, call.cwd, "done"),
-      ...(call.toolUseId ? { id: call.toolUseId } : {}),
-      ...fields,
-      // A failed edit changed nothing.
-      ...(!failed && added !== undefined ? { added } : {}),
-      ...(!failed && removed !== undefined ? { removed } : {}),
-      at: started?.at ?? this.clock.now(),
-      ...(failed ? { failed: true } : {}),
+    const { tool, title } = actionFields(toolName, input, cwd);
+    const prompt = {
+      ...stepFor(toolName, input, cwd, "live"),
+      tool,
+      ...(title && toolName === "Bash" ? { title } : {}),
+      at: this.clock.now(),
     };
-    state.done.push(doneStep);
-    if (id) {
-      state.ended.add(id);
-      state.running.delete(id);
-    }
-    if (late) return;
-    if (!started) {
-      // A prompt waiting for a PreToolUse that never came for this tool: this end hook is that tool, so the wait is over.
-      const label = stepFor(call.toolName, call.input, call.cwd, "live").label;
-      for (const [handle, p] of state.pendingPrompts) {
-        if (!p.toolId && p.label === label) {
-          state.pendingPrompts.delete(handle);
-          break;
-        }
-      }
-      // No PreToolUse seen (yet, or ever: a session from before the hook): show this tool for now.
-      this.show(sessionId, state, {
-        ...stepFor(call.toolName, call.input, call.cwd, "live"),
-        at: doneStep.at,
-      });
-    } else if (state.running.size > 0) {
-      const newest = [...state.running.values()].at(-1);
-      if (newest) this.show(sessionId, state, newest);
-    }
-    // Without PreToolUse there's no way to tell when the next tool starts, so stay on the last one.
-    if (state.running.size === 0 && state.sawPre) this.scheduleThinking(sessionId, state);
+    state.prompt = prompt;
+    this.cancelThinking(state);
+    this.show(sessionId, state, prompt);
+    return prompt;
   }
 
-  /** The turn finished: returns the steps the hooks saw, and forgets the turn. */
-  turnEnded(sessionId: string): TurnStep[] {
+  /** The prompt `promptOpened` returned closed, answered anywhere: the step goes back to the newest running call. */
+  promptClosed(sessionId: string, handle: object): void {
     const state = this.turns.get(sessionId);
-    if (!state) return [];
-    this.end(sessionId, state);
-    return state.done;
+    if (!state?.prompt || state.prompt !== handle) return;
+    state.prompt = null;
+    const newest = state.running.at(-1);
+    if (newest) this.show(sessionId, state, newest);
+    else this.scheduleThinking(sessionId, state);
   }
 
-  /** A turn ended without a Stop hook (stopped from the phone or with Esc): like turnEnded, for that turn only. */
-  endTurn(sessionId: string, turnId: string): TurnStep[] {
+  /** The turn ended: forgets it, and the events of the live step it left. */
+  endTurn(sessionId: string, turnId: string): void {
     const state = this.turns.get(sessionId);
-    if (!state || state.turnId !== turnId) {
-      this.events.deleteTurnSteps(turnId);
-      const done = this.superseded.get(turnId) ?? [];
-      this.superseded.delete(turnId);
-      return done;
-    }
-    return this.turnEnded(sessionId);
+    if (!state || state.turnId !== turnId) this.events.deleteTurnSteps(turnId);
+    else this.end(sessionId, state);
   }
 
   /** The session ended or went idle without a Stop. */
@@ -608,7 +471,7 @@ export class StepTracker {
     this.cancelThinking(state);
     state.thinking = this.clock.setTimeout(() => {
       state.thinking = null;
-      if (this.turns.get(sessionId) !== state || state.running.size > 0) return;
+      if (this.turns.get(sessionId) !== state || state.running.length > 0) return;
       this.show(sessionId, state, { kind: "thinking", label: THINKING_LABEL, at: this.clock.now() });
     }, this.thinkingDelayMs);
   }

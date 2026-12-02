@@ -9,8 +9,14 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import type { SessionRecord } from "../src/daemon/registry.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { liveStep, resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
+import { StepTranscript } from "./support/step-transcript.ts";
 
-afterEach(() => resetLiveSteps());
+const transcripts: StepTranscript[] = [];
+
+afterEach(() => {
+  resetLiveSteps();
+  for (const t of transcripts.splice(0)) t.remove();
+});
 
 function setup() {
   const db = openDb(":memory:");
@@ -140,10 +146,19 @@ test("auto-compaction mid-turn is the live step until the compaction ends", asyn
 
 test("auto-compaction's step gives way to the next tool", async () => {
   const { hook } = setup();
+  const tr = new StepTranscript();
+  transcripts.push(tr);
+  tr.prompt("go");
   await hook("SessionStart");
-  await hook("UserPromptSubmit", { prompt: "go" });
+  await hook("UserPromptSubmit", { prompt: "go", transcript_path: tr.path });
   await hook("PreCompact", { trigger: "auto" });
-  await hook("PreToolUse", { tool_name: "Bash", tool_use_id: "a", tool_input: { command: "ls" } });
+  tr.hook("PreToolUse", "a", "Bash", { command: "ls" });
+  await hook("PreToolUse", {
+    transcript_path: tr.path,
+    tool_name: "Bash",
+    tool_use_id: "a",
+    tool_input: { command: "ls" },
+  });
   expect(liveStep("ln")?.label).toBe("Running ls");
   await hook("SessionStart", { source: "compact" });
   expect(liveStep("ln")?.label).toBe("Running ls");

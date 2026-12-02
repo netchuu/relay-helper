@@ -137,22 +137,6 @@ test("the same tool_use written twice: the finished list and toolCalls still agr
   expect((done.steps?.length ?? 0) + (done.stepsMore ?? 0)).toBe(done.stats.toolCalls);
 });
 
-test("a PostToolUse hook delivered twice gives one hook-only step per id", async () => {
-  const t = setup(":memory:", "/nonexistent.jsonl");
-  const call = {
-    tool_use_id: "h1",
-    tool_name: "Bash",
-    tool_input: { command: "make" },
-    transcript_path: "/nonexistent.jsonl",
-  };
-  await t.hook("UserPromptSubmit", { prompt: "x", transcript_path: "/nonexistent.jsonl" });
-  await t.hook("PreToolUse", call);
-  await t.hook("PostToolUse", call);
-  await t.hook("PostToolUse", call);
-  await t.hook("Stop", { last_assistant_message: "Done.", transcript_path: "/nonexistent.jsonl" });
-  expect(t.dones()[0]?.steps?.map((s) => s.id)).toEqual(["h1"]);
-});
-
 test("an entry without a timestamp in a finished turn isn't placed at 1970 (before the prompt)", async () => {
   const dir = tempDir();
   const path = join(dir, "t.jsonl");
