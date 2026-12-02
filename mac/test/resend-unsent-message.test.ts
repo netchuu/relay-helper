@@ -166,6 +166,20 @@ describe("Claude's own suggestion on iTerm2", () => {
   });
 });
 
+describe("an unsent copy on iTerm2 with no key pressed at the Mac", () => {
+  test("a second send presses Enter for the copy and types nothing", async () => {
+    const t = terminal();
+    t.ops.noKeySincePrompt = () => true;
+    const s = session(ITERM);
+    expect(await deliver(s, MSG, opts(), t.ops)).toEqual({ via: "iterm", submitted: false });
+    t.state.typed = [];
+    t.state.enterWorks = true;
+    await deliver(s, MSG, opts({ submitted: () => t.state.submitted.length > 0 }), t.ops);
+    expect(t.state.typed).toEqual([]);
+    expect(t.state.submitted).toEqual([MSG]);
+  });
+});
+
 describe("an unsent message submitted at the Mac", () => {
   test("a task notification leaves the unsent message in the prompt", async () => {
     const t = terminal();

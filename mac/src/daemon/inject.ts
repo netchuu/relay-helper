@@ -258,6 +258,34 @@ export async function deliver(
   opts: DeliverOptions,
   ops: TypeOps = defaultTypeOps,
 ): Promise<DeliveryResult> {
+  const why: { reason?: string } = {};
+  try {
+    const res = await deliverVia(session, raw, opts, ops, why);
+    log.info("send", {
+      sessionId: session.id,
+      route: res.via,
+      outcome:
+        res.submitted === false ? "typed, not sent" : why.reason ? "typed, no prompt hook yet" : "sent",
+      ...(why.reason ? { reason: why.reason } : {}),
+    });
+    return res;
+  } catch (err) {
+    log.warn("send", {
+      sessionId: session.id,
+      outcome: err instanceof Error ? err.constructor.name : "error",
+      reason: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
+}
+
+async function deliverVia(
+  session: SessionRecord,
+  raw: string,
+  opts: DeliverOptions,
+  ops: TypeOps,
+  why: { reason?: string },
+): Promise<DeliveryResult> {
   const text = cleanTypedText(raw);
   let noPanel = false;
   // macOS hides the desktop app's and the editor's windows while the Mac is locked, so they can't be typed into.
@@ -266,7 +294,7 @@ export async function deliver(
     await settleAfterEscape(session, ops);
     const typed = await typeIntoTerminal(session, text, opts, ops);
     if (typed) {
-      const submitted = await confirmSubmitted(session, text, typed.route, opts, ops, typed.cleared);
+      const submitted = await confirmSubmitted(session, text, typed.route, opts, ops, typed.cleared, why);
       const unsent = submitted === false || (typed.partial && submitted !== true);
       return unsent ? { via: typed.route, submitted: false } : { via: typed.route };
     }
@@ -416,6 +444,7 @@ async function confirmSubmitted(
   opts: DeliverOptions,
   ops: TypeOps,
   cleared?: Cleared,
+  why: { reason?: string } = {},
 ): Promise<boolean | null> {
   const { submitted } = opts;
   if (!submitted || !ops.sleep) return null;
@@ -432,15 +461,23 @@ async function confirmSubmitted(
   if (text.startsWith("/")) return null;
   const shown = await promptAfterTyping(session, route, ops);
   // Unreadable, or the text is gone (the hook was late): nothing to press.
-  if (shown === undefined || !holdsMessage(shown, text, cleared)) return null;
+  if (shown === undefined || !holdsMessage(shown, text, cleared)) {
+    why.reason = `no prompt hook after the wait; prompt ${shown === undefined ? "unreadable" : "text gone"}`;
+    return null;
+  }
   log.warn("typed message not submitted, pressing Enter again", { sessionId: session.id, route });
-  if (!(await pressEnter(session, route, ops))) return null;
+  if (!(await pressEnter(session, route, ops))) {
+    why.reason = "Enter could not be pressed";
+    return false;
+  }
   if (await waitFor()) return true;
   const after = await promptAfterTyping(session, route, ops);
   if (holdsMessage(after ?? null, text, cleared)) {
     log.warn("typed message still unsent", { sessionId: session.id, route });
+    why.reason = "still in the prompt after Enter";
     return false;
   }
+  why.reason = "no prompt hook after Enter; text gone";
   return null;
 }
 
@@ -555,8 +592,16 @@ async function typeIntoTerminal(
       throw new DialogOpen("Claude Code's prompt isn't showing");
     }
     // The same message sent again while its unsent copy sits there: press Enter for that copy, don't type another.
-    const shown = seen !== null && promptHoldsText(seen) ? promptTextRead(seen) : undefined;
+    // A grey suggestion is not an unsent copy: Enter on it submits nothing, and the chip sends exactly that text.
+    // A plain-text tab can't tell a suggestion from typing: its own unsent copy there is taken as before.
+    const shown =
+      seen !== null &&
+      promptHoldsText(seen) &&
+      (route.plainText || promptDraft(seen, plainOpts(session.id, route, ops)) !== null)
+        ? promptTextRead(seen)
+        : undefined;
     if (shown && isThisMessage(shown, text) && (await ready.key("enter").catch(() => false))) {
+      log.info("send: pressed Enter for the unsent copy", { sessionId: session.id, route: route.kind });
       return { route: route.kind };
     }
     const draft = seen === null ? null : promptDraft(seen);
