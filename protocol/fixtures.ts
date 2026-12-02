@@ -912,6 +912,14 @@ const start = {
     canResumeChats: true,
   }),
   hostOlder: HostInfo.parse({ os: "macos", name: "Ana's MacBook Pro" }),
+  // Claude Code on the computer is below the version Relay needs.
+  hostOldClaude: HostInfo.parse({
+    os: "macos",
+    name: "Ana's MacBook Pro",
+    canStartSessions: true,
+    claudeNotice:
+      'Claude Code 2.1.200 is too old for Relay. Relay needs 2.1.333 or newer. To update, run "claude update" on the computer.',
+  }),
   directoriesParams: RpcSchemas["sessions.directories"].parse({}),
   // One entry per folder, most recently used first.
   directories: z.array(SessionDirectory).parse([

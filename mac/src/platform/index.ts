@@ -17,13 +17,28 @@ export async function hostInfo(): Promise<HostInfo> {
     .then((name) => ({ os: platform.name === "linux" ? "linux" : "macos", name: name.slice(0, 80) }));
   const host = await cachedHost;
   const stops = platform.name === "linux" ? {} : { canStopBackground: true, canStopBackgroundAgents: true };
+  const notice = claudeNoticeText ? { claudeNotice: claudeNoticeText } : {};
   const capabilities = ["promptIdTurns", "rev", "resume", "phonePieces", "attachmentBody", "ledger"];
   return canStartSessions
-    ? { ...host, ...stops, capabilities, canStartSessions: true, canStartEmpty: true, canResumeChats: true }
-    : { ...host, ...stops, capabilities };
+    ? {
+        ...host,
+        ...stops,
+        ...notice,
+        capabilities,
+        canStartSessions: true,
+        canStartEmpty: true,
+        canResumeChats: true,
+      }
+    : { ...host, ...stops, ...notice, capabilities };
 }
 
 let canStartSessions = false;
+let claudeNoticeText: string | null = null;
+
+/** The daemon read a Claude Code older than Relay needs: `hello` and `pair` carry this notice for the phone. */
+export function setClaudeNotice(notice: string | null): void {
+  claudeNoticeText = notice;
+}
 
 /** The daemon found `claude`, so the phone may offer to start sessions (same on macOS and Linux). */
 export function setCanStartSessions(can: boolean): void {

@@ -12,6 +12,12 @@
     "os": "macos",
     "name": "Ana's MacBook Pro"
   },
+  "hostOldClaude": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro",
+    "canStartSessions": true,
+    "claudeNotice": "Claude Code 2.1.200 is too old for Relay. Relay needs 2.1.333 or newer. To update, run \"claude update\" on the computer."
+  },
   "directoriesParams": {},
   "directories": [
     {

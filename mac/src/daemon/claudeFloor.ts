@@ -17,6 +17,13 @@ export function atLedgerFloor(version: string): boolean {
   return true;
 }
 
+/** The notice for a Claude Code older than the floor, or null when it is new enough or unreadable. */
+export function claudeNotice(version: string | null): string | null {
+  const v = version ? parts(version) : null;
+  if (!v || atLedgerFloor(version ?? "")) return null;
+  return `Claude Code ${v.join(".")} is too old for Relay. Relay needs ${LEDGER_FLOOR} or newer. To update, run "claude update" on the computer.`;
+}
+
 /** The text `claude --version` prints, or null when it can't be run. */
 export async function readClaudeVersion(claudeBin: string, timeoutMs = 5_000): Promise<string | null> {
   try {

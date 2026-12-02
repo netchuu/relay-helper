@@ -4,13 +4,13 @@ import { RELAY_BIN } from "../install.ts";
 import { askForAccessibility, axAllowed, setAccessibilityAskStore } from "../integrations/claudeDesktop.ts";
 import { errMessage, log } from "../log.ts";
 import { run } from "../platform/exec.ts";
-import { setCanStartSessions } from "../platform/index.ts";
+import { setCanStartSessions, setClaudeNotice } from "../platform/index.ts";
 import { watchAccessibility } from "./accessibilityWatch.ts";
 import { startAppServer, startLocalServer } from "./api.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { BackgroundTracker } from "./background.ts";
 import { Broker } from "./broker.ts";
-import { atLedgerFloor, readClaudeVersion } from "./claudeFloor.ts";
+import { atLedgerFloor, claudeNotice, readClaudeVersion } from "./claudeFloor.ts";
 import { getSetting, openDb, setSetting } from "./db.ts";
 import { DialogWatcher } from "./dialogWatch.ts";
 import { loadOrCreateIdentity } from "./e2e.ts";
@@ -248,6 +248,7 @@ export async function runDaemon(): Promise<void> {
   ];
   if (claudeBin) {
     const version = await readClaudeVersion(claudeBin);
+    setClaudeNotice(claudeNotice(version));
     if (version && atLedgerFloor(version)) registry.useLedger(ledger);
     else log.info("claude below the ledger floor: the registry keeps its own status logic", { version });
     const reconcile = () =>

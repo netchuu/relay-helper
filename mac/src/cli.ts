@@ -15,6 +15,7 @@ import type {
 import { PROTOCOL_VERSION } from "../../protocol/index.ts";
 import { isHelp, parseArgs } from "./cliArgs.ts";
 import { loadConfig, paths, resolveClaudeBin, saveConfig, VERSION } from "./config.ts";
+import { claudeNotice, readClaudeVersion } from "./daemon/claudeFloor.ts";
 import { openDb } from "./daemon/db.ts";
 import { b64url, loadOrCreateIdentity } from "./daemon/e2e.ts";
 import { EventLog } from "./daemon/events.ts";
@@ -244,6 +245,10 @@ async function install(args: string[]): Promise<void> {
   const config = loadConfig();
   const claudeBin = resolveClaudeBin(config);
   if (!dryRun && claudeBin) saveConfig({ claudeBin });
+  if (claudeBin) {
+    const notice = claudeNotice(await readClaudeVersion(claudeBin));
+    if (notice) console.log(`⚠️  ${notice}`);
+  }
   // New installs use the hosted relay, so the phone reaches the Mac from any network.
   if (!dryRun && !config.relayUrl) saveConfig({ relayUrl: DEFAULT_RELAY_URL });
 
@@ -499,6 +504,13 @@ async function doctor(): Promise<void> {
 
   const claudeBin = resolveClaudeBin(config);
   claudeBin ? ok(`claude: ${claudeBin}`) : bad("claude: binary not found on PATH");
+  if (claudeBin) {
+    const version = await readClaudeVersion(claudeBin);
+    const notice = claudeNotice(version);
+    if (notice) bad(notice);
+    else if (version) ok(`claude version: ${version}`);
+    else warn("claude version: could not be read");
+  }
   existsSync(HOOK_BIN) ? ok(`hook binary: ${HOOK_BIN}`) : bad("hook binary missing — `relay install`");
 
   const app = await fetch(`http://127.0.0.1:${config.port}/health`).then(

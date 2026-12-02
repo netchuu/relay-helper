@@ -718,6 +718,8 @@ export const HostInfo = z.object({
   canStopBackgroundAgents: z.boolean().optional(),
   /** True when `session.chats` and `session.openChat` work here. An older helper lacks it: `/resume` keeps its warning. */
   canResumeChats: z.boolean().optional(),
+  /** Plain words when this computer's Claude Code is older than Relay needs: which version, and how to update. The phone shows it as is. */
+  claudeNotice: z.string().max(300).optional(),
   /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`. A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });

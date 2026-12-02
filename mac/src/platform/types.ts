@@ -54,6 +54,8 @@ export interface HostInfo {
   canStopBackground?: boolean;
   /** Present (true) when a running agent can be stopped from the phone too. */
   canStopBackgroundAgents?: boolean;
+  /** Plain words when the computer's Claude Code is older than Relay needs: which version, and how to update. */
+  claudeNotice?: string;
   /** What this helper does beyond the base protocol; the phone ignores a name it doesn't know. */
   capabilities?: string[];
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
-import { atLedgerFloor } from "../src/daemon/claudeFloor.ts";
+import { atLedgerFloor, claudeNotice } from "../src/daemon/claudeFloor.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { HookHandler } from "../src/daemon/hooks.ts";
@@ -214,4 +214,14 @@ test("the 20 s look brings back a session two snapshots wrongly ended", async ()
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a Claude Code below the floor gets a plain notice, a newer or unreadable one none", () => {
+  expect(claudeNotice("2.1.200 (Claude Code)")).toBe(
+    'Claude Code 2.1.200 is too old for Relay. Relay needs 2.1.333 or newer. To update, run "claude update" on the computer.',
+  );
+  expect(claudeNotice("2.1.333 (Claude Code)")).toBeNull();
+  expect(claudeNotice("3.0.0")).toBeNull();
+  expect(claudeNotice(null)).toBeNull();
+  expect(claudeNotice("garbage")).toBeNull();
 });
