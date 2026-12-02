@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
@@ -98,7 +98,7 @@ describe("hook blocks and errors", () => {
   test("a blocked phone message gets the outcome blocked with the hook's reason", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped(t.sid, "my password is hunter2", false, "send-1");
+    t.hooks.sent.noteText(t.sid, "my password is hunter2", { sendId: "send-1" });
     t.block("no secrets in prompts", "my password is hunter2");
     t.scan();
 
@@ -118,7 +118,7 @@ describe("hook blocks and errors", () => {
   test("a block after the helper's own hook began the turn ends that turn", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped(t.sid, "deploy it", false, "send-2");
+    t.hooks.sent.noteText(t.sid, "deploy it", { sendId: "send-2" });
     await t.hook("UserPromptSubmit", { prompt: "deploy it" });
     t.block("not on Fridays", "deploy it");
     t.scan();
@@ -132,7 +132,7 @@ describe("hook blocks and errors", () => {
   test("a block with no reason still says a hook blocked it", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped(t.sid, "hello", false, "send-3");
+    t.hooks.sent.noteText(t.sid, "hello", { sendId: "send-3" });
     t.block("", "hello");
     t.scan();
     expect(t.outcomes()[0]?.text).toBe("A hook on your computer blocked this message.");
@@ -159,7 +159,7 @@ describe("hook blocks and errors", () => {
   test("the block is found through the session watch list after the helper's hook dropped the phone's entry", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped(t.sid, "deploy it", false, "send-4");
+    t.hooks.sent.noteText(t.sid, "deploy it", { sendId: "send-4" });
     await t.hook("UserPromptSubmit", { prompt: "deploy it" });
     t.block("not on Fridays", "deploy it");
     t.scanPending();
@@ -169,7 +169,7 @@ describe("hook blocks and errors", () => {
   test("a finished turn leaves the watch list", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped(t.sid, "hello there", false, "send-5");
+    t.hooks.sent.noteText(t.sid, "hello there", { sendId: "send-5" });
     await t.hook("UserPromptSubmit", { prompt: "hello there" });
     expect(t.hooks.pendingSlashSessions()).toContain(t.sid);
     await t.hook("Stop", { last_assistant_message: "done" });

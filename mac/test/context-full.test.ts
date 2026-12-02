@@ -9,7 +9,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { COMPACT_FAILED, COMPACTED, HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
+import { COMPACT_FAILED, COMPACTED, HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { CONTEXT_FULL, isContextFullError, resetUsage, usageOf } from "../src/daemon/usage.ts";
@@ -155,7 +155,7 @@ test("compacting makes room: /compact is a turn that ends when the session is co
 test("the phone's /compact is the turn's message, with what it asked to keep", async () => {
   const t = setup();
   await t.hook("SessionStart");
-  notePhoneTyped("s1", "/compact keep the test plan", false, "send-1");
+  t.hooks.sent.noteText("s1", "/compact keep the test plan", { sendId: "send-1" });
   await t.hook("PreCompact", { trigger: "manual", custom_instructions: "keep the test plan" });
   const started = t.started().at(-1);
   expect(started?.prompt).toBe("/compact keep the test plan");
@@ -166,7 +166,7 @@ test("the phone's /compact is the turn's message, with what it asked to keep", a
 test("without the PreCompact hook, the phone's /compact still becomes a finished turn", async () => {
   const t = setup();
   await t.hook("SessionStart");
-  notePhoneTyped("s1", "/compact", false, "send-2");
+  t.hooks.sent.noteText("s1", "/compact", { sendId: "send-2" });
   await t.hook("SessionStart", { source: "compact" });
   expect(t.started().at(-1)).toMatchObject({ prompt: "/compact", sendId: "send-2" });
   expect(t.finished().at(-1)?.summary).toBe(COMPACTED);
@@ -289,7 +289,7 @@ test("no Stop came for the prompt that didn't fit: the phone's /compact still en
   await t.hook("UserPromptSubmit", { prompt: "what does it mean", transcript_path });
   // Claude Code is back at its prompt, but nothing said so: the turn is still open.
   expect(t.finished()).toEqual([]);
-  notePhoneTyped("s1", "/compact", false, "send-3");
+  t.hooks.sent.noteText("s1", "/compact", { sendId: "send-3" });
   await t.hook("PreCompact", { trigger: "manual", custom_instructions: "", transcript_path });
   expect(t.finished().map((turn) => [turn.prompt, turn.summary, turn.failed])).toEqual([
     ["what does it mean", CONTEXT_FULL, true],

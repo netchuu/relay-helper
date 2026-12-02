@@ -117,7 +117,7 @@ describe("a kept draft after the person sent it", () => {
     t.ops.noKeySincePrompt = () => noKey;
     const { session } = rig(ITERM);
     await deliver(session, "one", opts, t.ops);
-    draftSubmitted("s1", "commit this");
+    draftSubmitted("s1", false);
     t.state.log.length = 0;
     noKey = true;
     await deliver(session, "two", opts, t.ops);
@@ -330,7 +330,7 @@ describe("a grey suggestion on iTerm2 is not kept as a draft", () => {
     t.ops.noKeySincePrompt = () => true;
     const { session } = rig(ITERM);
     await deliver(session, "deploy it", opts, t.ops);
-    draftSubmitted("s1", "deploy it");
+    draftSubmitted("s1", true);
     t.state.log.length = 0;
     expect(await deliver(session, "/compact", { ...opts, terminalOnly: true }, t.ops)).toEqual({
       via: "iterm",

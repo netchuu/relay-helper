@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneTyped, phoneTypeDelivered } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import { alertFor } from "../src/daemon/notifier.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
@@ -124,7 +124,7 @@ describe("local slash commands", () => {
   test("an echo and its output make a started and a done turn for the phone's send", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/context", false, "send-1");
+    t.hooks.sent.noteText("s1", "/context", { sendId: "send-1" });
     t.echo("context");
     t.printed("Context: 41k of 200k tokens used (20%)");
     await t.hook("Notification");
@@ -144,7 +144,7 @@ describe("local slash commands", () => {
   test("Claude Code's system local_command entries make the turn too", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/context", false, "send-sys");
+    t.hooks.sent.noteText("s1", "/context", { sendId: "send-sys" });
     t.systemEcho("context");
     t.systemPrinted("Context: 10k of 200k tokens used");
     await t.hook("Notification");
@@ -159,7 +159,7 @@ describe("local slash commands", () => {
     const t = setup();
     await t.hook("SessionStart");
     (t.hooks as unknown as { localCommands: { forget(id: string): void } }).localCommands.forget("s1");
-    notePhoneTyped("s1", "/context", false, "send-3");
+    t.hooks.sent.noteText("s1", "/context", { sendId: "send-3" });
     t.echo("context");
     t.printed("Context: 5k");
     await t.hook("Notification");
@@ -172,7 +172,7 @@ describe("local slash commands", () => {
     const link = `${t.transcript}.link`;
     symlinkSync(t.transcript, link);
     await t.hook("Notification", { transcript_path: link });
-    notePhoneTyped("s1", "/context", false, "send-4");
+    t.hooks.sent.noteText("s1", "/context", { sendId: "send-4" });
     t.echo("context");
     t.printed("Context: 7k");
     await t.hook("Notification", { transcript_path: t.transcript });
@@ -182,7 +182,7 @@ describe("local slash commands", () => {
   test("a command that printed nothing says it ran, with its arguments", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/color blue", false, "send-2");
+    t.hooks.sent.noteText("s1", "/color blue", { sendId: "send-2" });
     t.echo("color", "blue");
     await t.hook("Notification");
     expect(t.started()[0]?.sendId).toBe("send-2");
@@ -261,7 +261,7 @@ describe("local slash commands", () => {
       mkdirSync(projects, { recursive: true });
       const t = setup(undefined, projects);
       await t.hook("SessionStart");
-      notePhoneTyped("s1", "/color blue", false, "send-scan");
+      t.hooks.sent.noteText("s1", "/color blue", { sendId: "send-scan" });
       t.echo("color", "blue");
       expect(t.hooks.pendingSlashSessions()).toContain("s1");
       t.hooks.scanCommands("s1");
@@ -331,7 +331,7 @@ describe("local slash commands", () => {
     const t = setup();
     t.hooks.commandGraceMs = 60_000;
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/color blue", false, "send-c");
+    t.hooks.sent.noteText("s1", "/color blue", { sendId: "send-c" });
     t.echo("color", "blue");
     t.hooks.scanCommands("s1");
     expect(t.started()).toHaveLength(0);
@@ -377,9 +377,9 @@ describe("local slash commands", () => {
   test("a phone /exit gets its command turn before the session ends", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/exit", true, "send-x");
+    t.hooks.sent.noteText("s1", "/exit", { delivering: true, sendId: "send-x" });
     await t.hook("SessionEnd", { reason: "prompt_input_exit" });
-    phoneTypeDelivered("s1", "/exit");
+    t.hooks.sent.delivered("s1", "/exit");
     expect(t.started()).toMatchObject([{ prompt: "/exit", sendId: "send-x" }]);
     expect(t.done()).toMatchObject([{ summary: "Claude Code was quit.", command: { name: "exit" } }]);
     const kinds = t.seen.map((e) => e.type);
@@ -390,9 +390,9 @@ describe("local slash commands", () => {
   test("a phone /clear gets its command turn on the old session", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/clear", true, "send-c");
+    t.hooks.sent.noteText("s1", "/clear", { delivering: true, sendId: "send-c" });
     await t.hook("SessionEnd", { reason: "clear" });
-    phoneTypeDelivered("s1", "/clear");
+    t.hooks.sent.delivered("s1", "/clear");
     expect(t.started()).toMatchObject([{ sessionId: "s1", sendId: "send-c" }]);
     expect(t.done()).toMatchObject([
       { summary: "Cleared. The conversation continues in a new chat.", command: { name: "clear" } },
@@ -402,8 +402,8 @@ describe("local slash commands", () => {
   test("a message pending behind /exit is lost", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "/exit", false, "send-x");
-    notePhoneTyped("s1", "hello", false, "send-h", true);
+    t.hooks.sent.noteText("s1", "/exit", { sendId: "send-x" });
+    t.hooks.sent.noteText("s1", "hello", { sendId: "send-h" });
     await t.hook("SessionEnd", { reason: "prompt_input_exit" });
     expect(t.seen.filter((e) => e.type === "reply.outcome")).toMatchObject([
       { sessionId: "s1", sendId: "send-h", outcome: "lost" },

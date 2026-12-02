@@ -9,6 +9,7 @@ import { HookHandler } from "../src/daemon/hooks.ts";
 import { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 
 const root = mkdtempSync(join(tmpdir(), "relay-start-presence-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -61,8 +62,16 @@ function setup(delay = 0) {
     calls++;
     real();
   };
-  const rpc = createRpc({ db, events, registry, claudeBin: fakeClaude(tools, delay) } as unknown as RpcDeps);
+  const sent = new SentMessages(undefined, undefined, undefined, db);
+  const rpc = createRpc({
+    db,
+    sent,
+    events,
+    registry,
+    claudeBin: fakeClaude(tools, delay),
+  } as unknown as RpcDeps);
   const hooks = new HookHandler({
+    sent,
     db,
     events,
     registry,

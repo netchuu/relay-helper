@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { SentMessages } from "../src/daemon/sentMessages.ts";
@@ -65,8 +65,7 @@ function rig(transcript?: string) {
     send: async (sendId: string, text: string, settle = true) => {
       const result = Promise.resolve({ via: "tmux" as const });
       const tracked = sent.track(sid, sendId, result);
-      notePhoneTyped(sid, text, true, sendId);
-      sent.noteText(sid, sendId, text);
+      sent.noteText(sid, text, { delivering: true, sendId });
       if (settle) await tracked;
     },
     prompt: (text: string, promptId = `p${++prompts}`) =>
@@ -142,6 +141,15 @@ describe("a phone message binds to its prompt", () => {
     await r.stop();
     await r.prompt("continue");
     expect(r.started().map((t) => t.sendIds)).toEqual([["m1"], ["m2"]]);
+  });
+
+  test("an older untracked note of the same text does not take a newer message's prompt", async () => {
+    const r = rig();
+    r.sent.noteText(r.sid, "continue");
+    await r.send("m2", "continue");
+    await r.prompt("continue");
+    expect(r.started().map((t) => t.sendIds)).toEqual([["m2"]]);
+    expect(r.sent.pending(r.sid, "continue")).toBe(false);
   });
 
   test("a prompt typed at the Mac binds to nothing", async () => {

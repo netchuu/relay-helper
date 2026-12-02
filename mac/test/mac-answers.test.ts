@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { type HookEnvelope, HookHandler, notePhoneTyped, phoneTypePending } from "../src/daemon/hooks.ts";
+import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { type KeyOps, PHONE_PREFIX, STOP_MESSAGE } from "../src/daemon/inject.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { type HookEnv, publicSession, Registry } from "../src/daemon/registry.ts";
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 let sessionCounter = 0;
-/** notePhoneTyped is module state shared by every HookHandler: each test gets its own session IDs. */
+/** The ledger is per handler, but the session IDs stay unique per test. */
 const sid = (name = "s") => `mac-answers-${name}-${++sessionCounter}`;
 
 function setup(opts: { dbPath?: string } = {}) {
@@ -131,6 +131,7 @@ function setup(opts: { dbPath?: string } = {}) {
       .filter((e) => e.type === "turn.started" && e.sessionId === sessionId)
       .map((e) => (e as { prompt: string }).prompt);
   return {
+    hooks,
     db,
     events,
     registry,
@@ -359,7 +360,7 @@ describe("a message Claude Code adds itself: state around it", () => {
     const id = sid();
     await s.hook("UserPromptSubmit", id, { prompt: "Rewrite the checkout" });
     expect(s.localActivity()).toBe(1);
-    notePhoneTyped(id, "and add tests for the cart");
+    s.hooks.sent.noteText(id, "and add tests for the cart");
     await s.hook("UserPromptSubmit", id, { prompt: NOTIFICATION });
     expect(s.localActivity()).toBe(1);
     await s.hook("UserPromptSubmit", id, { prompt: "and add tests for the cart" });
@@ -375,7 +376,7 @@ describe("a message Claude Code adds itself: state around it", () => {
       s.seen
         .filter((e) => e.type === "turn.started" && e.sessionId === id)
         .map((e) => (e as { sendId?: string }).sendId);
-    notePhoneTyped(id, "run the tests", true, "send-1");
+    s.hooks.sent.noteText(id, "run the tests", { delivering: true, sendId: "send-1" });
     await s.hook("UserPromptSubmit", id, { prompt: "run the tests" });
     await s.hook("UserPromptSubmit", id, { prompt: "typed at the Mac" });
     expect(sendIds()).toEqual(["send-1", undefined]);
@@ -398,18 +399,18 @@ describe("a message Claude Code adds itself: state around it", () => {
       test(`${name}: the prompt is the phone's, not presence`, async () => {
         const s = setup();
         const id = sid();
-        notePhoneTyped(id, sent);
-        expect(phoneTypePending(id, sent)).toBe(true);
+        s.hooks.sent.noteText(id, sent);
+        expect(s.hooks.sent.pending(id, sent)).toBe(true);
         await s.hook("UserPromptSubmit", id, { prompt: reported });
         expect(s.localActivity()).toBe(0);
-        expect(phoneTypePending(id, sent)).toBe(false);
+        expect(s.hooks.sent.pending(id, sent)).toBe(false);
       });
     }
 
     test("a prompt really typed at the Mac still counts as presence", async () => {
       const s = setup();
       const id = sid();
-      notePhoneTyped(id, "first line\r\nsecond line");
+      s.hooks.sent.noteText(id, "first line\r\nsecond line");
       await s.hook("UserPromptSubmit", id, { prompt: "something else entirely" });
       expect(s.localActivity()).toBe(1);
     });
@@ -421,31 +422,31 @@ describe("a message Claude Code adds itself: state around it", () => {
     test("the prompt that shows [Image #1] is the phone's, not presence", async () => {
       const s = setup();
       const id = sid();
-      notePhoneTyped(id, PHOTO);
+      s.hooks.sent.noteText(id, PHOTO);
       await s.hook("UserPromptSubmit", id, { prompt: "[Image #1]" });
       expect(s.localActivity()).toBe(0);
-      expect(phoneTypePending(id, PHOTO)).toBe(false);
+      expect(s.hooks.sent.pending(id, PHOTO)).toBe(false);
     });
 
     test("a prompt typed at the Mac meanwhile still counts as presence", async () => {
       const s = setup();
       const id = sid();
-      notePhoneTyped(id, PHOTO);
+      s.hooks.sent.noteText(id, PHOTO);
       await s.hook("UserPromptSubmit", id, { prompt: "something else entirely" });
       expect(s.localActivity()).toBe(1);
-      expect(phoneTypePending(id, PHOTO)).toBe(true);
+      expect(s.hooks.sent.pending(id, PHOTO)).toBe(true);
     });
 
     test("a notification with no open turn doesn't use it up", async () => {
       const s = setup();
       const id = sid();
-      notePhoneTyped(id, PHOTO);
+      s.hooks.sent.noteText(id, PHOTO);
       await s.hook("UserPromptSubmit", id, { prompt: NOTIFICATION });
       expect(s.localActivity()).toBe(0);
-      expect(phoneTypePending(id, PHOTO)).toBe(true);
+      expect(s.hooks.sent.pending(id, PHOTO)).toBe(true);
       await s.hook("UserPromptSubmit", id, { prompt: "[Image #1]" });
       expect(s.localActivity()).toBe(0);
-      expect(phoneTypePending(id, PHOTO)).toBe(false);
+      expect(s.hooks.sent.pending(id, PHOTO)).toBe(false);
     });
   });
 

@@ -5,10 +5,11 @@ import { join } from "node:path";
 import type { RelayEvent } from "../../protocol/index.ts";
 import { openDb, setSetting } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneLaunch } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 
 const root = mkdtempSync(join(tmpdir(), "relay-unfound-start-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -53,14 +54,17 @@ function setup(printsId: boolean, code = 0) {
     calls++;
     real();
   };
+  const sent = new SentMessages(undefined, undefined, undefined, db);
   const rpc = createRpc({
     db,
+    sent,
     events,
     registry,
     claudeBin: fakeClaude(tools, printsId, code),
   } as unknown as RpcDeps);
   const hooks = new HookHandler({
     db,
+    sent,
     events,
     registry,
     broker: { settleFromSessionEvent() {}, hasOpen: () => false, listOpen: () => [] },
@@ -77,7 +81,7 @@ function setup(printsId: boolean, code = 0) {
       } as never,
       new AbortController().signal,
     );
-  return { rpc, work, presence, seen, submit, calls: () => calls };
+  return { rpc, sent, work, presence, seen, submit, calls: () => calls };
 }
 
 const changed = (seen: RelayEvent[]) => seen.filter((e) => e.type === "presence.changed");
@@ -110,7 +114,7 @@ test("a launch that exited non-zero drops its entry at once", async () => {
 
 test("a kept launch expires: a later prompt in that folder is Mac activity", async () => {
   const s = setup(false);
-  notePhoneLaunch(s.work, "Fix the cart").keep(20);
+  s.sent.noteLaunch(s.work, "Fix the cart").keep(20);
   await Bun.sleep(60);
   await s.submit("Fix the cart");
   expect(s.calls()).toBe(1);
@@ -118,7 +122,7 @@ test("a kept launch expires: a later prompt in that folder is Mac activity", asy
 
 test("an aborted launch is dropped at once", async () => {
   const s = setup(false);
-  notePhoneLaunch(s.work, "Fix the cart").abort();
+  s.sent.noteLaunch(s.work, "Fix the cart").abort();
   await s.submit("Fix the cart");
   expect(s.calls()).toBe(1);
 });

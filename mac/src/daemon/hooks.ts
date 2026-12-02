@@ -10,7 +10,6 @@ import {
 } from "../../../protocol/index.ts";
 import type { RelayConfig } from "../config.ts";
 import { log } from "../log.ts";
-import { cleanTypedText } from "../shell/typedText.ts";
 import { textOf } from "./agents.ts";
 import { attachmentFields, attachmentIdsAtPaths, recordTurnAttachments } from "./attachments.ts";
 import { BackgroundTracker, notifiedTaskId } from "./background.ts";
@@ -35,7 +34,7 @@ import type { PtyBindings } from "./ptyBindings.ts";
 import { redact } from "./redact.ts";
 import { type EndReason, endReasonOf, type HookEnv, type Registry } from "./registry.ts";
 import { compact, turnFromTranscript, withoutIdeContext } from "./render.ts";
-import { type SentMessages, sendIdsField, squash } from "./sentMessages.ts";
+import { SentMessages, sendIdsField, squash, type Typed } from "./sentMessages.ts";
 import { StepTracker, stepsJsonOf, type ToolCall, timelineFields } from "./steps.ts";
 import type { TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
@@ -96,37 +95,6 @@ export interface HookDeps {
 
 const NO_OUTPUT: HookReply = { stdout: "" };
 
-/** Text recently typed into a tmux pane on the phone's behalf, so it isn't mistaken for local presence. */
-type PhoneTyped = {
-  text: string;
-  head: string;
-  paths: string[];
-  at: number;
-  notedAt: number;
-  delivering: boolean;
-  sendId?: string;
-};
-/** Newest last. A terminal session keeps one; a session the helper runs keeps every message it hasn't reported yet. */
-const phoneTyped = new Map<string, PhoneTyped[]>();
-/** The running handler, told when a slash command is noted so its transcript is read from before the echo. */
-let slashNoted: ((sessionId: string) => void) | null = null;
-
-function removeTyped(sessionId: string, entry: PhoneTyped): void {
-  const rest = (phoneTyped.get(sessionId) ?? []).filter((e) => e !== entry);
-  if (rest.length > 0) phoneTyped.set(sessionId, rest);
-  else phoneTyped.delete(sessionId);
-}
-
-/**
- * What Claude Code reports back for `text` after the phone typed it: the cleaned text (what is really typed), without
- * trailing attachment paths (a pasted image path comes back as "[Image #N]"), squashed, its first 40 characters.
- */
-function typedHead(clean: string): string {
-  return squash(splitAttachmentPaths(clean).body).slice(0, 40);
-}
-
-/** How long what the phone typed can still be matched to a prompt, for its photos (an unsent message submitted late). */
-const PHONE_TYPED_KEEP_MS = 30 * 60_000;
 /** How long after a message with files a prompt of just those paths still counts as part of it. */
 const PHOTO_PATH_MS = 60_000;
 
@@ -162,125 +130,6 @@ function pathAfterAnswer(transcript: string, skipped: string, said: string): boo
   return hit.i < at;
 }
 
-/**
- * `delivering`: the message is still waiting to be typed (the caller calls `phoneTypeDelivered` when `deliver`
- * returns), so another prompt must not discard it and its age counts from when it was typed.
- */
-export function notePhoneTyped(
-  sessionId: string,
-  text: string,
-  delivering = false,
-  sendId?: string,
-  keepEarlier = false,
-): void {
-  const clean = cleanTypedText(text);
-  const paths = splitAttachmentPaths(clean).paths.map((p) => p.replace(/^"|"$/g, ""));
-  const entry: PhoneTyped = {
-    text: clean,
-    head: typedHead(clean),
-    paths,
-    at: Date.now(),
-    notedAt: Date.now(),
-    delivering,
-    ...(sendId ? { sendId } : {}),
-  };
-  const earlier = keepEarlier
-    ? (phoneTyped.get(sessionId) ?? []).filter((e) => Date.now() - e.notedAt < PHONE_TYPED_KEEP_MS)
-    : [];
-  phoneTyped.set(sessionId, [...earlier, entry]);
-  slashNoted?.(sessionId);
-}
-
-/** The message `notePhoneTyped` stored was typed just now: its age starts here. */
-export function phoneTypeDelivered(sessionId: string, text: string): void {
-  const typed = phoneTyped.get(sessionId)?.findLast((e) => e.text === cleanTypedText(text));
-  if (!typed) return;
-  typed.delivering = false;
-  typed.at = Date.now();
-}
-
-/** Forgets what `notePhoneTyped` stored when nothing was typed (queued, failed), so a Mac prompt can't match it. */
-export function dropPhoneTyped(sessionId: string, text: string): void {
-  const typed = phoneTyped.get(sessionId)?.findLast((e) => e.text === cleanTypedText(text));
-  if (typed) removeTyped(sessionId, typed);
-}
-
-/** First messages of sessions the phone is starting: their id isn't known until the launch returns. */
-const phoneLaunches = new Set<{
-  cwd: string;
-  head: string;
-  paths: string[];
-  text: string;
-  taken: boolean;
-  expiresAt: number;
-}>();
-
-/** How long a launch whose session wasn't found keeps waiting for that session's first hook. */
-export const UNFOUND_LAUNCH_MS = 30_000;
-
-/** The phone starts a session in `cwd`: its first hook can beat the session id, so it is matched by folder and text. */
-export function notePhoneLaunch(
-  cwd: string,
-  text: string,
-): { done: (sessionId: string) => void; abort: () => void; keep: (ms?: number) => void } {
-  const clean = cleanTypedText(text);
-  const paths = splitAttachmentPaths(clean).paths.map((p) => p.replace(/^"|"$/g, ""));
-  const launch = { cwd, head: typedHead(clean), paths, text: clean, taken: false, expiresAt: Infinity };
-  phoneLaunches.add(launch);
-  return {
-    done: (sessionId) => {
-      phoneLaunches.delete(launch);
-      if (!launch.taken) notePhoneTyped(sessionId, text);
-    },
-    abort: () => void phoneLaunches.delete(launch),
-    // The session started but couldn't be looked up: its first hook is still the phone's text, for a while.
-    keep: (ms = UNFOUND_LAUNCH_MS) => {
-      launch.expiresAt = Date.now() + ms;
-      setTimeout(() => phoneLaunches.delete(launch), ms).unref();
-    },
-  };
-}
-
-/** Whether `prompt` in `cwd` is the first message of a session the phone is starting; it is used up then. */
-function takePhoneLaunch(cwd: string | undefined, prompt: string): string[] | null {
-  if (!cwd) return null;
-  for (const l of phoneLaunches) {
-    if (l.expiresAt <= Date.now()) phoneLaunches.delete(l);
-    else if (!l.taken && l.cwd === cwd && matchesPhoneTyped(l, prompt)) {
-      l.taken = true;
-      return l.paths;
-    }
-  }
-  return null;
-}
-
-/**
- * Whether the prompt Claude Code reported is the text the phone typed. An empty prompt never is; with no caption,
- * only a prompt that shows the image ("[Image #N]" first, or the path itself) is.
- */
-function matchesPhoneTyped(typed: { head: string; paths: string[] }, prompt: string): boolean {
-  const s = squash(prompt);
-  if (s === "") return false;
-  if (typed.head !== "") return s.includes(typed.head);
-  return s.startsWith("[Image #") || typed.paths.some((p) => s.includes(squash(p)));
-}
-
-/**
- * A stricter match for a prompt reported long after the phone typed (an unsent message submitted later): it must
- * start with the caption (after any "[Image #N]" marks) and, when the phone typed files, show an image.
- */
-function matchesLatePhoneTyped(typed: { head: string; paths: string[] }, prompt: string): boolean {
-  const s = squash(prompt);
-  if (typed.paths.length > 0 && !s.includes("[Image #") && !typed.paths.some((p) => s.includes(squash(p))))
-    return false;
-  return typed.head === "" || s.replace(/^(\[Image #\d+\]\s*)+/, "").startsWith(typed.head);
-}
-
-/** Whether the phone's text typed at `since` hasn't come back as a UserPromptSubmit hook yet (it isn't submitted). */
-export function phoneTypePending(sessionId: string, text: string): boolean {
-  return phoneTyped.get(sessionId)?.some((e) => e.text === cleanTypedText(text)) ?? false;
-}
-
 /** A notice during a running turn belongs to it; a Stop within this time means it was the next turn (hooks raced). */
 const HELD_NOTICE_MS = 2000;
 /** What the turn of a `/compact` says once it is done. */
@@ -296,6 +145,8 @@ export const COMPACT_FAILED = "Compacting didn't finish. Try it again, or clear 
 const COMPACT_GIVE_UP_MS = 10 * 60_000;
 /** How long after typing a slash command the phone's send is watched for its echo. */
 const SLASH_WATCH_MS = 30_000;
+/** How long after the phone typed a prompt still counts as its own, for presence. */
+const PRESENCE_WINDOW_MS = 15_000;
 
 const LINK_WINDOW_MS = 10_000;
 
@@ -338,11 +189,16 @@ export class HookHandler {
   /** Each session's transcript read by structure, to tell the turns Claude Code ran by their `prompt_id`. */
   private readonly readers = new Map<string, TurnReader>();
 
+  /** The ledger every phone message is noted in and bound from; the one the daemon sends through. */
+  readonly sent: SentMessages;
+
   constructor(private readonly d: HookDeps) {
     this.steps = d.steps ?? new StepTracker(d.events);
     this.messages = d.messages ?? new MessageTracker(d.events);
     this.background = d.background ?? new BackgroundTracker(d.events);
-    slashNoted = (sessionId) => {
+    this.sent = d.sent ?? new SentMessages(undefined, undefined, undefined, d.db);
+    // A slash command's transcript is read from before its echo.
+    this.sent.onNoted = (sessionId) => {
       const session = this.d.registry.get(sessionId);
       const path = session ? (transcriptPathFor(session) ?? session.transcript) : null;
       if (path) this.localCommands.open(sessionId, path);
@@ -436,24 +292,9 @@ export class HookHandler {
         // Settings from before the PreCompact hook: the phone's `/compact` still gets its turn, at the end.
         const typed =
           source === "compact" && !compacting && !this.openTurn(sessionId)
-            ? (phoneTyped.get(sessionId) ?? []).findLast((e) => /^\/compact(\s|$)/.test(e.text))
+            ? this.sent.open(sessionId).findLast((e) => /^\/compact(\s|$)/.test(e.text))
             : undefined;
-        if (typed) {
-          removeTyped(sessionId, typed);
-          compacting = this.beginTurn(
-            sessionId,
-            typed.text,
-            null,
-            session.cwd,
-            [],
-            typed.sendId,
-            undefined,
-            undefined,
-            {
-              bind: typed.text,
-            },
-          );
-        }
+        if (typed) compacting = this.beginTurn(sessionId, typed.text, null, session.cwd, [], [typed]);
         const open = compacting ? this.openTurn(sessionId) : null;
         if (open && open.id === compacting) {
           const turn = this.finishTurn(sessionId, open, COMPACTED, false, null, session.cwd);
@@ -491,24 +332,11 @@ export class HookHandler {
         }
         const instructions = (str("custom_instructions") ?? "").trim();
         const prompt = instructions ? `/compact ${instructions}` : "/compact";
-        const typed = (phoneTyped.get(sessionId) ?? []).findLast((e) => matchesPhoneTyped(e, prompt));
-        if (typed) removeTyped(sessionId, typed);
-        else this.d.presence.noteLocalActivity();
+        const sends = this.sent.match(sessionId, prompt);
+        if (sends.length === 0) this.d.presence.noteLocalActivity();
         this.d.suggestions?.clear(sessionId);
         this.d.held?.seen(sessionId, prompt);
-        const turnId = this.beginTurn(
-          sessionId,
-          prompt,
-          null,
-          session.cwd,
-          [],
-          typed?.sendId,
-          undefined,
-          undefined,
-          {
-            bind: prompt,
-          },
-        );
+        const turnId = this.beginTurn(sessionId, prompt, null, session.cwd, [], sends);
         this.compacting.set(sessionId, turnId);
         this.d.registry.setStatus(sessionId, "working");
         // Compacting can fail (it needs room itself) and nothing says so: the turn isn't left running for ever.
@@ -533,10 +361,12 @@ export class HookHandler {
         // IDE context blocks are for Claude, not the phone. System messages start a turn but nobody typed them.
         const raw = withoutIdeContext(str("prompt") ?? "");
         const system = isSystemMessage(raw);
+        // What the phone typed that this prompt is made of: it binds to the turn below.
+        const sends = system ? [] : this.sent.match(sessionId, raw);
         // Only a real submit empties the input box; a notice leaves the typed draft where it was.
         if (!system) {
           notePromptSubmitted(sessionId);
-          draftSubmitted(sessionId, raw);
+          draftSubmitted(sessionId, sends.length > 0);
           forgetSuggestionKnown(sessionId);
         }
         // A new turn: the suggestion shown for the last one is gone (the status change below publishes that).
@@ -573,36 +403,24 @@ export class HookHandler {
           this.heldNotice.set(sessionId, { at: Date.now(), text: raw, withId: inRunningTurn });
           return NO_OUTPUT;
         }
-        const typed = (phoneTyped.get(sessionId) ?? []).at(-1);
-        // Whether this prompt is what the phone typed: the photo goes with it however late Claude Code reports it
-        // (an unsent message the person submits at the Mac later). Only a recent one counts as the phone's own
-        // typing for presence.
-        const age = typed ? Date.now() - typed.at : 0;
-        // Still being delivered: its age isn't known yet, so it counts as just typed.
-        const late = typed !== undefined && !typed.delivering && age >= 15_000;
-        const matched =
-          typed !== undefined &&
-          age < PHONE_TYPED_KEEP_MS &&
-          matchesPhoneTyped(typed, prompt) &&
-          // How strict the match is depends on how long ago the phone typed, delivered or not: a Mac prompt
-          // long after must not take the photo with a bare substring match.
-          (Date.now() - typed.notedAt < 15_000 || matchesLatePhoneTyped(typed, prompt));
-        let fromPhone = matched && typed !== undefined && !late;
+        // Only text typed a moment ago counts as the phone's own typing for presence; the photo goes with it however
+        // late Claude Code reports it (an unsent message the person submits at the Mac later).
+        const now = Date.now();
+        let fromPhone =
+          sends.length > 0 && sends.every((e) => e.delivering || now - e.at < PRESENCE_WINDOW_MS);
         // The files the phone typed with this message: the prompt only says "[Image #N]" for them.
-        let typedPaths: string[] = [];
-        let typedSendId: string | undefined;
-        // Another prompt after the presence window: the typed message was dropped or replaced, so its photo is not
-        // waiting for a later prompt.
-        if (!system && typed && !matched && late) removeTyped(sessionId, typed);
-        if (matched && typed) {
-          removeTyped(sessionId, typed);
-          typedPaths = typed.paths;
-          typedSendId = typed.sendId;
-        } else if (!system) {
-          const launched = takePhoneLaunch(str("cwd") ?? session.cwd, prompt);
+        let typedPaths = sends.flatMap((e) => e.rawPaths);
+        if (sends.length === 0 && !system) {
+          // Another prompt after the presence window: the typed message was dropped or replaced, so its photo is not
+          // waiting for a later prompt.
+          const stale = this.sent
+            .open(sessionId)
+            .filter((e) => !e.sendId && !e.delivering && now - e.at >= PRESENCE_WINDOW_MS);
+          if (stale.length > 0) this.sent.discard(sessionId, stale);
+          const launched = this.sent.takeLaunch(str("cwd") ?? session.cwd, prompt);
           if (launched) {
             fromPhone = true;
-            typedPaths = launched;
+            typedPaths = launched.rawPaths;
           }
         }
         if (typedPaths.length > 0) this.photoTurns.set(sessionId, { paths: typedPaths, at: Date.now() });
@@ -613,10 +431,10 @@ export class HookHandler {
           session.transcript ?? str("transcript_path") ?? null,
           session.cwd,
           attachmentIdsAtPaths(this.d.db, sessionId, typedPaths),
-          typedSendId,
+          sends,
           agentStop ?? undefined,
           undefined,
-          { promptId: known ? null : promptId, queued: inRunningTurn, ...(system ? {} : { bind: raw }) },
+          { promptId: known ? null : promptId, queued: inRunningTurn },
         );
         this.d.registry.setStatus(
           sessionId,
@@ -851,7 +669,7 @@ export class HookHandler {
 
   /** The phone's `/exit` or `/clear` answers as a command turn before the session ends; any other send still pending is lost. */
   private settlePhoneSends(sessionId: string, reason: string | undefined, cwd: string | null): void {
-    const all = phoneTyped.get(sessionId) ?? [];
+    const all = this.sent.open(sessionId);
     const pending = all.filter((e) => !e.delivering);
     const ending =
       reason === "prompt_input_exit"
@@ -863,15 +681,12 @@ export class HookHandler {
     if (ending && (reason === "clear" || typed)) {
       const line = typed ? squash(typed.text) : reason === "clear" ? "/clear" : "/exit";
       const name = line.slice(1).split(" ")[0] ?? "";
-      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
-        bind: line,
-      });
+      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed ? [typed] : []);
       const open = this.openTurn(sessionId);
       if (open && open.id === turnId)
         this.finishTurn(sessionId, open, reason === "clear" ? CLEARED : QUIT, false, null, cwd, undefined, {
           name,
         });
-      if (typed) removeTyped(sessionId, typed);
     }
     for (const e of pending) {
       if (e === typed || !e.sendId) continue;
@@ -884,9 +699,10 @@ export class HookHandler {
       });
     }
     // A message still being typed may land in the new chat; its own send reports it.
-    const still = all.filter((e) => e.delivering && e !== typed);
-    if (still.length > 0) phoneTyped.set(sessionId, still);
-    else phoneTyped.delete(sessionId);
+    this.sent.discard(
+      sessionId,
+      all.filter((e) => !e.delivering && e !== typed),
+    );
   }
 
   private noteEndedForLink(id: string, reason: string | undefined, env: HookEnv): void {
@@ -1021,7 +837,7 @@ export class HookHandler {
   pendingSlashSessions(): string[] {
     const now = Date.now();
     const ids = new Set<string>();
-    for (const [id, list] of phoneTyped) if (list.some((e) => now - e.notedAt < SLASH_WATCH_MS)) ids.add(id);
+    for (const id of this.sent.recent(SLASH_WATCH_MS)) ids.add(id);
     // The helper's own hook drops the phone's entry while another hook may still block the prompt.
     for (const send of this.turnSends.values())
       if (now - send.at < SLASH_WATCH_MS && this.openTurn(send.sessionId)) ids.add(send.sessionId);
@@ -1053,15 +869,12 @@ export class HookHandler {
       // Inside a model turn (Claude's own shell calls never write these entries) there is nothing to open.
       if (this.openTurn(sessionId) || this.stopping.has(sessionId)) return;
       const line = `! ${event.command}`;
-      const typed = (phoneTyped.get(sessionId) ?? []).findLast(
-        (e) => squash(e.text).replace(/^! ?/, "") === squash(event.command),
-      );
-      if (typed) removeTyped(sessionId, typed);
-      else this.d.presence.noteLocalActivity();
+      const typed = this.sent
+        .open(sessionId)
+        .findLast((e) => squash(e.text).replace(/^! ?/, "") === squash(event.command));
+      if (!typed) this.d.presence.noteLocalActivity();
       markShownAsTurn(event.uuid);
-      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
-        bind: line,
-      });
+      const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed ? [typed] : []);
       this.bashRuns.set(sessionId, turnId);
       this.d.registry.setStatus(sessionId, "working", { title: oneLine(redact(line), 120) });
       return;
@@ -1112,12 +925,13 @@ export class HookHandler {
       return;
     }
     const text = `${BLOCKED_PREFIX}${trace.reason ? `: ${oneLine(redact(trace.reason), 500)}` : "."}`;
-    const typed = (phoneTyped.get(sessionId) ?? []).findLast((e) => matchesPhoneTyped(e, trace.prompt));
-    if (typed) removeTyped(sessionId, typed);
+    const typed = this.sent.match(sessionId, trace.prompt);
+    this.sent.discard(sessionId, typed);
     // The helper's own hook can run before the blocking one: its turn never gets a Stop.
     const open = this.openTurn(sessionId);
     const started = open && open.prompt === redact(trace.prompt) ? open : null;
-    const sendId = typed?.sendId ?? (started ? this.turnSends.get(started.id)?.sendId : undefined);
+    const sendId =
+      typed.find((e) => e.sendId)?.sendId ?? (started ? this.turnSends.get(started.id)?.sendId : undefined);
     if (started) {
       this.finishTurn(sessionId, started, text, true, null, cwd, undefined, { name: "blocked" });
       this.d.registry.setStatus(sessionId, "idle");
@@ -1136,14 +950,11 @@ export class HookHandler {
     // Inside a turn it stays one of that turn's steps.
     if (this.openTurn(sessionId) || this.stopping.has(sessionId)) return;
     const line = `/${command.name}${command.args ? ` ${command.args}` : ""}`;
-    const typed = (phoneTyped.get(sessionId) ?? []).findLast((e) => squash(e.text) === squash(line));
-    if (typed) removeTyped(sessionId, typed);
-    else this.d.presence.noteLocalActivity();
+    const sends = this.sent.match(sessionId, line);
+    if (sends.length === 0) this.d.presence.noteLocalActivity();
     markShownAsTurn(...command.uuids);
     const printed = shownOutput(command.output ?? "").output;
-    const turnId = this.beginTurn(sessionId, line, null, cwd, [], typed?.sendId, undefined, undefined, {
-      bind: line,
-    });
+    const turnId = this.beginTurn(sessionId, line, null, cwd, [], sends);
     const open = this.openTurn(sessionId);
     if (!open || open.id !== turnId) return;
     const args = command.args ? redact(command.args) : "";
@@ -1198,12 +1009,12 @@ export class HookHandler {
     transcript: string | null,
     cwd: string | null,
     attachmentIds: string[] = [],
-    sendId?: string,
+    sends: Typed[] = [],
     agentStop?: TurnAgentStop,
     startedAt?: number,
     ids?: TurnIds,
   ): string {
-    const started = this.startTurn(sessionId, prompt, attachmentIds, sendId, agentStop, startedAt, ids);
+    const started = this.startTurn(sessionId, prompt, attachmentIds, sends, agentStop, startedAt, ids);
     const { turnId } = started;
     this.steps.turnStarted(sessionId, turnId);
     // The turn's own start time, so live and finished thinking lines are timed from the same moment.
@@ -1215,7 +1026,7 @@ export class HookHandler {
     sessionId: string,
     prompt: string,
     attachmentIds: string[],
-    sendId?: string,
+    sends: Typed[],
     agentStop?: TurnAgentStop,
     at?: number,
     ids?: TurnIds,
@@ -1229,11 +1040,12 @@ export class HookHandler {
       this.d.db
         .query("UPDATE turns SET ended_at = ? WHERE session_id = ? AND ended_at IS NULL")
         .run(now, sessionId);
-      for (const { id } of closing) this.d.sent?.ended(id);
+      for (const { id } of closing) this.sent.ended(id);
     }
     const turnId = newId("t");
     const shown = redact(prompt);
-    const sendIds = ids?.bind === undefined ? [] : (this.d.sent?.bind(sessionId, ids.bind, turnId) ?? []);
+    const sendIds = this.sent.commit(sends, sessionId, turnId);
+    const sendId = sendIds[0];
     this.d.db
       .query("INSERT INTO turns (id, session_id, prompt, started_at) VALUES (?, ?, ?, ?)")
       .run(turnId, sessionId, shown, now);
@@ -1254,7 +1066,7 @@ export class HookHandler {
       prompt: shown,
       startedAt: now,
       ...attachmentFields(this.d.db, sessionId, shown, turnId),
-      ...((sendId ?? sendIds[0]) ? { sendId: sendId ?? sendIds[0] } : {}),
+      ...(sendId ? { sendId } : {}),
       ...(sendIds.length > 0 ? { sendIds } : {}),
       ...(agentStop ? { agentStop } : {}),
     });
@@ -1446,7 +1258,7 @@ export class HookHandler {
         if (info?.interrupted && this.d.stopper) this.d.stopper.endStopped(r.id, info);
         else {
           close.run(now, r.id);
-          this.d.sent?.ended(r.id);
+          this.sent.ended(r.id);
         }
       }
       return {
@@ -1465,7 +1277,7 @@ export class HookHandler {
     for (const r of [own, ...merged]) {
       if (r.id === owner.id) continue;
       close.run(now, r.id);
-      this.d.sent?.ended(r.id);
+      this.sent.ended(r.id);
     }
     return { owner, window: { prompt: own.prompt, startedAt: own.started_at, until } };
   }
@@ -1620,10 +1432,10 @@ export class HookHandler {
       ...timeline,
       ...turnMessageFields(messages),
       ...attachmentFields(this.d.db, sessionId, open?.prompt, open?.id),
-      ...sendIdsField(this.d.sent ? this.d.db : undefined, id),
+      ...sendIdsField(this.d.db, id),
     };
     this.d.events.emit({ type: "turn.done", turn });
-    this.d.sent?.ended(id);
+    this.sent.ended(id);
     return turn;
   }
 }
@@ -1639,8 +1451,6 @@ interface TurnIds {
   promptId?: string | null;
   /** A prompt inside a turn that still runs. */
   queued?: boolean;
-  /** The prompt as Claude Code reported it: the phone messages it is made of bind to this turn. */
-  bind?: string;
 }
 
 interface TurnWindow {

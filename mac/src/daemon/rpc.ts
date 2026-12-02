@@ -44,7 +44,6 @@ import type { DialogWatcher } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
 import type { Handover } from "./handover.ts";
 import type { HeldReplies } from "./held.ts";
-import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
 import {
   askToStopTask,
   confirmModelSwitch,
@@ -421,6 +420,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           registry: d.registry,
           claudeBin: d.claudeBin,
           terminal: d.terminal,
+          sent,
           directory,
           ...(text === undefined ? {} : { text }),
           ...(name ? { name } : {}),
@@ -982,8 +982,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       tmuxSockets: session.tmuxSocket ? [session.tmuxSocket] : [],
     });
     // Before typing: the UserPromptSubmit hook arrives before deliver() returns and must know it came from the phone.
-    notePhoneTyped(sessionId, text, true, sendId);
-    if (sendId) sent.noteText(sessionId, sendId, text);
+    sent.noteText(sessionId, text, { delivering: true, ...(sendId ? { sendId } : {}) });
     // Watching for the hook before the post: a message through the inbox that Claude Code doesn't take is held.
     const watch = d.held?.expect(sessionId, `${PHONE_PREFIX}\n${text}`, { sendId });
     try {
@@ -991,14 +990,14 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         session,
         text,
         {
-          submitted: () => !phoneTypePending(sessionId, text),
+          submitted: () => !sent.pending(sessionId, text),
           userTypingNow: idleSeconds !== null && idleSeconds < 8,
           preferTyping: d.config.preferTyping,
           locked: locked === true,
         },
         d.typeOps,
       );
-      phoneTypeDelivered(sessionId, text);
+      sent.delivered(sessionId, text);
       if (res.submitted === false) {
         const name = session.name ?? session.project ?? "the session";
         d.events.emit({
@@ -1014,8 +1013,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     } catch (err) {
       watch?.cancel();
       // Nothing was typed: a prompt the person types at the Mac next must not match this message.
-      dropPhoneTyped(sessionId, text);
-      if (sendId) sent.dropText(sessionId, sendId);
+      sent.drop(sessionId, text);
       if (err instanceof DialogOpen) return holdForDialog(err);
       // The chat moved to the person's terminal while this was typing into the one Relay ran: send it there.
       const moved = d.registry.get(sessionId);

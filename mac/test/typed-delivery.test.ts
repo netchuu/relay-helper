@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { RelayEvent } from "../../protocol/index.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { phoneTypePending } from "../src/daemon/hooks.ts";
 import {
   clearDraftKept,
   type DeliverOptions,

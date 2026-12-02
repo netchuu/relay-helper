@@ -7,14 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import {
-  dropPhoneTyped,
-  type HookEnvelope,
-  HookHandler,
-  notePhoneTyped,
-  phoneTypeDelivered,
-  phoneTypePending,
-} from "../src/daemon/hooks.ts";
+import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
@@ -81,7 +74,7 @@ function setup(dir: string, dbPath = ":memory:", extra: object = {}) {
     ).run(id, sessionId, path, Date.now(), Date.now());
     return path;
   };
-  return { db, registry, seen, call, hook, photo };
+  return { db, registry, seen, call, hook, photo, hooks };
 }
 
 type Started = Extract<RelayEvent, { type: "turn.started" }>;
@@ -100,7 +93,7 @@ async function run(sent: (p: string) => string, reported: (p: string) => string,
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, sent(path));
+  s.hooks.sent.noteText(id, sent(path));
   await s.hook("UserPromptSubmit", id, { prompt: reported(path) });
   const started = s.seen.filter((e): e is Started => e.type === "turn.started").at(-1);
   await s.hook("Stop", id, { last_assistant_message: "Done." });
@@ -148,7 +141,7 @@ test("two photos keep the order they were typed in", async () => {
   await s.hook("SessionStart", id);
   const a = s.photo(id, "a1");
   const b = s.photo(id, "b2");
-  notePhoneTyped(id, `look\n${b}\n${a}`);
+  s.hooks.sent.noteText(id, `look\n${b}\n${a}`);
   await s.hook("UserPromptSubmit", id, { prompt: "look [Image #1] [Image #2]" });
   const started = s.seen.filter((e): e is Started => e.type === "turn.started").at(-1);
   expect(ids(started?.attachments)).toEqual(["b2", "a1"]);
@@ -161,7 +154,7 @@ test("the link survives a helper restart", async () => {
   const first = setup(dir, file);
   await first.hook("SessionStart", id);
   const path = first.photo(id, "a1");
-  notePhoneTyped(id, `look\n${path}`);
+  first.hooks.sent.noteText(id, `look\n${path}`);
   await first.hook("UserPromptSubmit", id, { prompt: "look [Image #1]" });
   await first.hook("Stop", id, { last_assistant_message: "Done." });
   first.db.close();
@@ -176,7 +169,7 @@ test("a prompt typed at the Mac with its own [Image #1] gets nothing from an ear
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, `look\n${path}`);
+  s.hooks.sent.noteText(id, `look\n${path}`);
   await s.hook("UserPromptSubmit", id, { prompt: "look [Image #1]" });
   await s.hook("Stop", id, { last_assistant_message: "Done." });
   await s.hook("UserPromptSubmit", id, { prompt: "and this [Image #1]" });
@@ -194,21 +187,21 @@ test("a photo that was queued, not typed, doesn't give a Mac '[Image #1]' the ph
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, path);
+  s.hooks.sent.noteText(id, path);
   // Delivery didn't type it (the person was typing): the entry goes.
-  dropPhoneTyped(id, path);
+  s.hooks.sent.drop(id, path);
   await s.hook("UserPromptSubmit", id, { prompt: "[Image #1]" });
   const started = s.seen.filter((e): e is Started => e.type === "turn.started").at(-1);
   expect(ids(started?.attachments) ?? []).toEqual([]);
 });
 
-test("dropPhoneTyped leaves an entry for other text", async () => {
+test("dropping other text leaves the entry", async () => {
   const id = "pt-other";
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, path);
-  dropPhoneTyped(id, "something else");
+  s.hooks.sent.noteText(id, path);
+  s.hooks.sent.drop(id, "something else");
   await s.hook("UserPromptSubmit", id, { prompt: "[Image #1]" });
   const started = s.seen.filter((e): e is Started => e.type === "turn.started").at(-1);
   expect(ids(started?.attachments)).toEqual(["a1"]);
@@ -219,7 +212,7 @@ async function late(id: string, mid?: (s: ReturnType<typeof setup>) => Promise<v
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, `look\n${path}`);
+  s.hooks.sent.noteText(id, `look\n${path}`);
   const realNow = Date.now;
   Date.now = () => realNow() + 16_000;
   try {
@@ -260,7 +253,7 @@ test("a late photo is used for one turn only", async () => {
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, `look\n${path}`);
+  s.hooks.sent.noteText(id, `look\n${path}`);
   const realNow = Date.now;
   Date.now = () => realNow() + 16_000;
   try {
@@ -279,7 +272,7 @@ async function lateWith(id: string, sentText: (p: string) => string, prompt: str
   const s = setup(tmpDir());
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
-  notePhoneTyped(id, sentText(path));
+  s.hooks.sent.noteText(id, sentText(path));
   const realNow = Date.now;
   Date.now = () => realNow() + afterMs;
   try {
@@ -321,14 +314,14 @@ test("a Mac prompt while the phone's message is still being delivered keeps its 
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
   const text = `look\n${path}`;
-  notePhoneTyped(id, text, true);
+  s.hooks.sent.noteText(id, text, { delivering: true });
   const realNow = Date.now;
   Date.now = () => realNow() + 15_500;
   try {
     await s.hook("UserPromptSubmit", id, { prompt: "something else" });
-    expect(phoneTypePending(id, text)).toBe(true);
-    phoneTypeDelivered(id, text);
-    expect(phoneTypePending(id, text)).toBe(true);
+    expect(s.hooks.sent.pending(id, text)).toBe(true);
+    s.hooks.sent.delivered(id, text);
+    expect(s.hooks.sent.pending(id, text)).toBe(true);
     await s.hook("Stop", id, { last_assistant_message: "Ok." });
     Date.now = () => realNow() + 15_500 + 20_000;
     await s.hook("UserPromptSubmit", id, { prompt: "look [Image #1]" });
@@ -345,7 +338,7 @@ test("a Mac prompt that only contains the caption, long after a delivering messa
   await s.hook("SessionStart", id);
   const path = s.photo(id, "a1");
   const text = `ok\n${path}`;
-  notePhoneTyped(id, text, true);
+  s.hooks.sent.noteText(id, text, { delivering: true });
   const realNow = Date.now;
   Date.now = () => realNow() + 16_000;
   try {
@@ -355,5 +348,5 @@ test("a Mac prompt that only contains the caption, long after a delivering messa
   }
   const started = s.seen.filter((e): e is Started => e.type === "turn.started").at(-1);
   expect(ids(started?.attachments) ?? []).toEqual([]);
-  expect(phoneTypePending(id, text)).toBe(true);
+  expect(s.hooks.sent.pending(id, text)).toBe(true);
 });

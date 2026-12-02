@@ -1,7 +1,7 @@
 import type { MESSAGE_STATES, SendResult } from "../../../protocol/index.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import type { DB } from "./db.ts";
-import { splitAttachmentPaths } from "./inject.ts";
+import { PHONE_PREFIX, splitAttachmentPaths } from "./inject.ts";
 
 /** How long a delivered message's `sendId` is remembered: longer than a failed bubble usually waits for Try Again. */
 export const SENT_ID_TTL_MS = 24 * 3600_000;
@@ -30,13 +30,17 @@ const DELIVERED = "('queued', 'held', 'typed', 'started', 'ended')";
  */
 export class SentMessages {
   private readonly sends = new Map<string, { at: number; result: Promise<SendResult> }>();
-  /** What each send typed, oldest first, until its prompt is bound: the one place a phone message meets its prompt. */
+  /** What the phone typed per session, oldest first, until its prompt is bound: the one place a message meets its prompt. */
   private readonly typed = new Map<string, Typed[]>();
+  /** First messages of sessions the phone is starting: their id isn't known until the launch returns. */
+  private readonly launches = new Set<Launch>();
+  /** Told when text is noted for a session (a slash command's echo is looked for from then on). */
+  onNoted?: (sessionId: string) => void;
 
   constructor(
     private readonly ttlMs = SENT_ID_TTL_MS,
     private readonly max = SENT_ID_MAX,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => Date.now(),
     private readonly db?: DB,
     private readonly onState?: StateListener,
   ) {}
@@ -174,38 +178,154 @@ export class SentMessages {
       this.onState?.({ sessionId, sendId, state, ...(result.reason ? { reason: result.reason } : {}) });
   }
 
-  /** The text of a send is about to be typed into the session: its prompt can bind to it from now on. */
-  noteText(sessionId: string, sendId: string, text: string): void {
-    const { body, paths } = splitAttachmentPaths(cleanTypedText(text));
-    const list = (this.typed.get(sessionId) ?? []).filter((t) => t.sendId !== sendId);
+  /** Text the phone is about to type: its prompt can bind to it. `delivering` text ages from `delivered`. */
+  noteText(sessionId: string, text: string, opts: { sendId?: string; delivering?: boolean } = {}): void {
+    const clean = cleanTypedText(text);
+    const { body, paths } = splitAttachmentPaths(clean);
+    const raw = paths.map((p) => p.replace(/^"|"$/g, ""));
+    // A newer note of the same text replaces an earlier one nobody tracks, so the old one can't take its prompt.
+    const list = (this.typed.get(sessionId) ?? []).filter(
+      (t) => (!opts.sendId || t.sendId !== opts.sendId) && (t.sendId || t.bound || t.text !== clean),
+    );
+    const at = this.now();
     list.push({
-      sendId,
+      ...(opts.sendId ? { sendId: opts.sendId } : {}),
+      text: clean,
       body: squash(body),
-      paths: paths.map((p) => squash(p.replace(/^"|"$/g, ""))),
-      at: this.now(),
+      paths: raw.map(squash),
+      rawPaths: raw,
+      at,
+      notedAt: at,
+      delivering: opts.delivering ?? false,
+      bound: false,
     });
     this.typed.set(sessionId, list);
+    this.onNoted?.(sessionId);
+  }
+
+  /** The text noted for this send was typed just now: its age starts here. */
+  delivered(sessionId: string, text: string): void {
+    const t = this.openList(sessionId).findLast((e) => e.text === cleanTypedText(text));
+    if (!t) return;
+    t.delivering = false;
+    t.at = this.now();
+  }
+
+  /** Whether the text hasn't come back as a prompt yet (it isn't submitted). */
+  pending(sessionId: string, text: string): boolean {
+    return this.openList(sessionId).some((e) => e.text === cleanTypedText(text));
+  }
+
+  /** Nothing was typed for this text: no prompt can be its own. */
+  drop(sessionId: string, text: string): void {
+    const t = this.openList(sessionId).findLast((e) => e.text === cleanTypedText(text));
+    if (t) this.discard(sessionId, [t]);
   }
 
   /** Nothing was typed for this send: no prompt can be its own. */
   dropText(sessionId: string, sendId: string): void {
     const list = (this.typed.get(sessionId) ?? []).filter((t) => t.sendId !== sendId);
+    this.setList(sessionId, list);
+  }
+
+  /** What the phone typed in the session that no prompt has taken yet, oldest first. */
+  open(sessionId: string): Typed[] {
+    return this.openList(sessionId);
+  }
+
+  /** The sessions that had text noted in the last `ms`. */
+  recent(ms: number): string[] {
+    const now = this.now();
+    return [...this.typed.keys()].filter((id) => this.openList(id).some((t) => now - t.notedAt < ms));
+  }
+
+  /** Forgets typed text without binding it (a blocked prompt, a session that ended). */
+  discard(sessionId: string, gone: Typed[]): void {
+    this.setList(
+      sessionId,
+      (this.typed.get(sessionId) ?? []).filter((t) => !gone.includes(t)),
+    );
+  }
+
+  private setList(sessionId: string, list: Typed[]): void {
     if (list.length) this.typed.set(sessionId, list);
     else this.typed.delete(sessionId);
   }
 
-  /**
-   * A prompt reached the session (`prompt` as Claude Code reported it): the sends it is made of, oldest first, are
-   * bound to `turnId` and move to started. One prompt can be several joined sends; a send binds to one prompt.
-   */
-  bind(sessionId: string, prompt: string, turnId: string): string[] {
-    const open = (this.typed.get(sessionId) ?? []).filter((t) => {
+  private openList(sessionId: string): Typed[] {
+    return (this.typed.get(sessionId) ?? []).filter((t) => {
+      if (t.bound) return false;
+      if (!t.sendId) return this.now() - t.notedAt < UNTRACKED_KEEP_MS;
       const state = this.state(sessionId, t.sendId)?.state;
-      return state !== undefined && !["started", "ended", "dropped", "failed"].includes(state);
+      return state === undefined || !["started", "ended", "dropped", "failed"].includes(state);
     });
-    const bound = pick(open, squash(prompt));
-    for (const t of bound) this.setState(sessionId, t.sendId, "started", { turnId });
-    return bound.map((t) => t.sendId);
+  }
+
+  /** The typed text a prompt is made of, oldest first. Changes nothing, so callers can decide before the turn binds. */
+  match(sessionId: string, prompt: string): Typed[] {
+    // A message through the inbox arrives inside Claude Code's own framing: the text follows the prefix.
+    const at = prompt.indexOf(PHONE_PREFIX);
+    const text = at < 0 ? prompt : prompt.slice(at + PHONE_PREFIX.length);
+    return pick(this.openList(sessionId), squash(text), this.now());
+  }
+
+  /** The prompt of a turn reached the session: `sends` are bound to `turnId` and move to started. Their ids, oldest first. */
+  commit(sends: Typed[], sessionId: string, turnId: string): string[] {
+    for (const t of sends) {
+      t.bound = true;
+      t.turnId = turnId;
+      if (t.sendId) this.setState(sessionId, t.sendId, "started", { turnId });
+    }
+    return sends.flatMap((t) => (t.sendId ? [t.sendId] : []));
+  }
+
+  /** A prompt reached the session: the sends it is made of bind to `turnId`. */
+  bind(sessionId: string, prompt: string, turnId: string): string[] {
+    return this.commit(this.match(sessionId, prompt), sessionId, turnId);
+  }
+
+  /** The phone starts a session in `cwd`: its first hook can beat the session id, so it is matched by folder and text. */
+  noteLaunch(cwd: string, text: string): LaunchHandle {
+    const clean = cleanTypedText(text);
+    const { body, paths } = splitAttachmentPaths(clean);
+    const raw = paths.map((p) => p.replace(/^"|"$/g, ""));
+    const typed: Typed = {
+      text: clean,
+      body: squash(body),
+      paths: raw.map(squash),
+      rawPaths: raw,
+      at: this.now(),
+      notedAt: this.now(),
+      delivering: false,
+      bound: false,
+    };
+    const launch: Launch = { cwd, typed, expiresAt: Infinity };
+    this.launches.add(launch);
+    return {
+      done: (sessionId) => {
+        this.launches.delete(launch);
+        if (!typed.bound) this.noteText(sessionId, text);
+      },
+      abort: () => void this.launches.delete(launch),
+      // The session started but couldn't be looked up: its first hook is still the phone's text, for a while.
+      keep: (ms = UNFOUND_LAUNCH_MS) => {
+        launch.expiresAt = this.now() + ms;
+        setTimeout(() => this.launches.delete(launch), ms).unref();
+      },
+    };
+  }
+
+  /** The first message of a session the phone is starting, when `prompt` in `cwd` is it; it is used up then. */
+  takeLaunch(cwd: string | undefined, prompt: string): Typed | null {
+    if (!cwd) return null;
+    for (const l of this.launches) {
+      if (l.expiresAt <= this.now()) this.launches.delete(l);
+      else if (!l.typed.bound && l.cwd === cwd && pick([l.typed], squash(prompt), this.now()).length > 0) {
+        l.typed.bound = true;
+        return l.typed;
+      }
+    }
+    return null;
   }
 
   /** The turn ended: its messages are answered. */
@@ -223,6 +343,7 @@ export class SentMessages {
       } catch {
         continue;
       }
+      for (const t of this.typed.get(r.session_id) ?? []) if (t.sendId === r.send_id) t.bound = false;
       this.setState(r.session_id, r.send_id, "typed");
     }
   }
@@ -266,7 +387,33 @@ function key(sessionId: string, sendId: string): string {
   return `${sessionId}\u0000${sendId}`;
 }
 
-type Typed = { sendId: string; body: string; paths: string[]; at: number };
+/** Text the phone typed: `body` and `paths` squashed for matching, `rawPaths` as they were typed. */
+export type Typed = {
+  sendId?: string;
+  text: string;
+  body: string;
+  paths: string[];
+  rawPaths: string[];
+  at: number;
+  notedAt: number;
+  delivering: boolean;
+  bound: boolean;
+  turnId?: string;
+};
+
+type Launch = { cwd: string; typed: Typed; expiresAt: number };
+export type LaunchHandle = {
+  done: (sessionId: string) => void;
+  abort: () => void;
+  keep: (ms?: number) => void;
+};
+
+/** How soon after typing a message with files its caption alone is taken to be its prompt (the photo is reported after it). */
+const IMAGE_CAPTION_MS = 15_000;
+/** How long a launch whose session wasn't found keeps waiting for that session's first hook. */
+export const UNFOUND_LAUNCH_MS = 30_000;
+/** How long text without a `sendId` can still be matched to a prompt, for its photos (an unsent message submitted late). */
+const UNTRACKED_KEEP_MS = 30 * 60_000;
 
 /** Whitespace squashed and zero-width characters dropped, so two renderings of one message compare equal. */
 export function squash(t: string): string {
@@ -274,6 +421,16 @@ export function squash(t: string): string {
     .replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** Text with files that was typed a while ago only binds to a prompt that shows an image: the caption alone may be a Mac prompt. */
+function needsImage(t: Typed, now: number): boolean {
+  return t.paths.length > 0 && now - t.notedAt >= IMAGE_CAPTION_MS;
+}
+
+/** Whether a prompt shows the images of a message that had files: an "[Image #N]" mark, or a path itself. */
+function showsImage(prompt: string, paths: string[]): boolean {
+  return prompt.includes("[Image #") || paths.some((p) => prompt.includes(p));
 }
 
 /** What is left of a prompt after the image marks and the files' paths: nothing when the sends made all of it. */
@@ -288,7 +445,7 @@ function leftOver(s: string, paths: string[]): string {
  * prompts queued during a turn); else the oldest one whose text starts it. A send with no text binds to a prompt that
  * shows its image.
  */
-function pick(open: Typed[], prompt: string): Typed[] {
+function pick(open: Typed[], prompt: string, now: number): Typed[] {
   if (prompt === "") return [];
   for (let k = 0; k < open.length; k++) {
     const run: Typed[] = [];
@@ -301,12 +458,15 @@ function pick(open: Typed[], prompt: string): Typed[] {
       gaps.push(prompt.slice(at, i));
       at = i + t.body.length;
       const paths = run.flatMap((r) => r.paths);
+      if (run.some((r) => needsImage(r, now)) && !showsImage(prompt, paths)) continue;
       if ([...gaps, prompt.slice(at)].every((g) => leftOver(g, paths) === "")) return run;
     }
   }
   const first = open.find((t) =>
     t.body !== ""
-      ? prompt.startsWith(t.body) && /^(\s|$)/.test(prompt.slice(t.body.length))
+      ? prompt.startsWith(t.body) &&
+        /^(\s|$)/.test(prompt.slice(t.body.length)) &&
+        (!needsImage(t, now) || showsImage(prompt, t.paths))
       : prompt.startsWith("[Image #") || t.paths.some((p) => prompt.includes(p)),
   );
   return first ? [first] : [];

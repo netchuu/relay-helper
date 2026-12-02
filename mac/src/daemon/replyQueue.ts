@@ -9,7 +9,6 @@ import { platform } from "../platform/index.ts";
 import type { DB } from "./db.ts";
 import type { EventLog } from "./events.ts";
 import type { HeldReplies } from "./held.ts";
-import { dropPhoneTyped, notePhoneTyped, phoneTypeDelivered, phoneTypePending } from "./hooks.ts";
 import { DeliveryError, DialogOpen, deliver, OpenEditorPanel, PHONE_PREFIX, type TypeOps } from "./inject.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 import type { SentMessages } from "./sentMessages.ts";
@@ -194,8 +193,10 @@ export function deliverQueued(opts: {
     const { locked } = await platform.presence.read({
       tmuxSockets: session.tmuxSocket ? [session.tmuxSocket] : [],
     });
-    notePhoneTyped(session.id, text, true, reply.sendId);
-    if (reply.sendId) opts.sent?.noteText(session.id, reply.sendId, text);
+    opts.sent?.noteText(session.id, text, {
+      delivering: true,
+      ...(reply.sendId ? { sendId: reply.sendId } : {}),
+    });
     const watch = opts.held?.expect(session.id, `${PHONE_PREFIX}\n${text}`, { sendId: reply.sendId });
     let res: Awaited<ReturnType<typeof deliver>>;
     try {
@@ -203,19 +204,18 @@ export function deliverQueued(opts: {
         session,
         text,
         {
-          submitted: () => !phoneTypePending(session.id, text),
+          submitted: () => !opts.sent?.pending(session.id, text),
           userTypingNow: false,
           preferTyping: opts.preferTyping,
           locked: locked === true,
         },
         opts.typeOps,
       );
-      phoneTypeDelivered(session.id, text);
+      opts.sent?.delivered(session.id, text);
     } catch (err) {
       watch?.cancel();
       // Nothing was typed: a prompt the person types at the Mac next must not match this message.
-      dropPhoneTyped(session.id, text);
-      if (reply.sendId) opts.sent?.dropText(session.id, reply.sendId);
+      opts.sent?.drop(session.id, text);
       throw err;
     }
     // Through the inbox: the watch runs on without holding the queue up, and tells the phone if it is held.

@@ -4,10 +4,10 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { dropPhoneTyped } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 import { SuggestionWatcher, suggestionOf } from "../src/daemon/suggestion.ts";
 import { resetSuggestionSeen } from "../src/daemon/suggestionSeen.ts";
 import { platform } from "../src/platform/index.ts";
@@ -44,11 +44,13 @@ test("a sent message clears the session's suggestion in the next update", async 
   await Bun.sleep(30);
   expect(suggestionOf("sg1")).toBe("how much left");
 
+  const sent = new SentMessages(undefined, undefined, undefined, db);
   const terminals = fakeTerminals(true);
   // Claude Code reports the prompt as soon as it is typed.
-  terminals.ops.tmux = async (_s, _p, text) => void dropPhoneTyped("sg1", text);
+  terminals.ops.tmux = async (_s, _p, text) => void sent.drop("sg1", text);
   const rpc = createRpc({
     db,
+    sent,
     events,
     registry,
     broker: new Broker(db, events),

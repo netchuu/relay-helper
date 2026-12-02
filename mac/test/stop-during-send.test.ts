@@ -7,6 +7,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 import { fakeTerminals } from "./support/terminals.ts";
 
 // A Stop tapped while the message is still being typed must wait for the turn that message opens.
@@ -17,7 +18,8 @@ test("session.interrupt during a slow send runs once the turn has opened", async
   const broker = new Broker(db, events);
   const config = { previewChars: 600, preferTyping: true } as RelayConfig;
   const presence = { noteLocalActivity: () => {} } as unknown as PresenceMonitor;
-  const hooks = new HookHandler({ db, events, registry, broker, presence, config });
+  const ledger = new SentMessages(undefined, undefined, undefined, db);
+  const hooks = new HookHandler({ db, events, registry, broker, presence, config, sent: ledger });
   const hook = (event: string, fields: Record<string, unknown> = {}) =>
     hooks.handle(
       {
@@ -45,6 +47,7 @@ test("session.interrupt during a slow send runs once the turn has opened", async
   };
   const rpc = createRpc({
     db,
+    sent: ledger,
     events,
     registry,
     broker,

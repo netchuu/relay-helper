@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import { MessageTracker, resetLiveMessages } from "../src/daemon/messages.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
@@ -69,7 +69,7 @@ function setup() {
     return res.result.reverse();
   };
   const order = async () => (await turns()).map((x) => [x.prompt, x.summary]);
-  return { hook, turns, order, events, db };
+  return { hook, hooks, turns, order, events, db };
 }
 
 const att = (p: string) => ({
@@ -148,8 +148,8 @@ describe("prompts queued during a turn", () => {
     const path = tempFile();
     await t.hook("UserPromptSubmit", { prompt: "essay", transcript_path: path });
     append(path, user("essay"), answer("essay done"));
-    notePhoneTyped("s1", "from phone one", false, "send-1", true);
-    notePhoneTyped("s1", "from phone two", false, "send-2", true);
+    t.hooks.sent.noteText("s1", "from phone one", { sendId: "send-1" });
+    t.hooks.sent.noteText("s1", "from phone two", { sendId: "send-2" });
     await t.hook("UserPromptSubmit", { prompt: "from phone one", transcript_path: path });
     await t.hook("UserPromptSubmit", { prompt: "from phone two", transcript_path: path });
     append(
@@ -172,7 +172,7 @@ describe("prompts queued during a turn", () => {
     const path = tempFile();
     await t.hook("UserPromptSubmit", { prompt: "essay", transcript_path: path });
     append(path, user("essay"), answer("essay done"));
-    notePhoneTyped("s1", "from the phone", false, "send-1", true);
+    t.hooks.sent.noteText("s1", "from the phone", { sendId: "send-1" });
     await t.hook("UserPromptSubmit", { prompt: "from the phone", transcript_path: path });
     await Bun.sleep(5);
     await t.hook("UserPromptSubmit", { prompt: "at the mac", transcript_path: path });
@@ -262,7 +262,7 @@ describe("recorded sessions: prompts typed during an answer", () => {
   test("a phone send and then a Mac message before the first turn starts keep their order", async () => {
     const t = setup();
     const path = tempFile();
-    notePhoneTyped("s1", "from the phone", false, "send-1");
+    t.hooks.sent.noteText("s1", "from the phone", { sendId: "send-1" });
     await t.hook("UserPromptSubmit", { prompt: "from the phone", transcript_path: path });
     await Bun.sleep(5);
     await t.hook("UserPromptSubmit", { prompt: "at the mac", transcript_path: path });
@@ -280,7 +280,7 @@ describe("recorded sessions: prompts typed during an answer", () => {
     await t.hook("UserPromptSubmit", { prompt: "essay", transcript_path: path });
     append(path, user("essay"), answer("essay done"));
     await t.hook("Stop", { last_assistant_message: "essay done", transcript_path: path });
-    notePhoneTyped("s1", "right after", false, "send-1");
+    t.hooks.sent.noteText("s1", "right after", { sendId: "send-1" });
     await t.hook("UserPromptSubmit", { prompt: "right after", transcript_path: path });
     append(path, user("right after"), answer("second done"));
     await t.hook("Stop", { last_assistant_message: "second done", transcript_path: path });
@@ -309,7 +309,7 @@ describe("a photo's path reported as its own prompt", () => {
   test("stays in the bubble of its text, with a Mac message after it", async () => {
     const t = setup();
     const path = tempFile();
-    notePhoneTyped("s1", `look at this\n${photo}`, false, "send-1");
+    t.hooks.sent.noteText("s1", `look at this\n${photo}`, { sendId: "send-1" });
     await t.hook("UserPromptSubmit", { prompt: "look at this", transcript_path: path });
     await t.hook("UserPromptSubmit", { prompt: photo, transcript_path: path });
     await t.hook("UserPromptSubmit", { prompt: "at the mac", transcript_path: path });
@@ -338,7 +338,7 @@ describe("a photo's path reported as its own prompt", () => {
     const t = setup();
     const path = tempFile();
     const second = "/Users/me/.relay/attachments/a1/second.jpg";
-    notePhoneTyped("s1", `look at this\n${photo}\n${second}`, false, "send-1");
+    t.hooks.sent.noteText("s1", `look at this\n${photo}\n${second}`, { sendId: "send-1" });
     await t.hook("UserPromptSubmit", { prompt: "look at this", transcript_path: path });
     await t.hook("UserPromptSubmit", { prompt: `${photo}\n${second}`, transcript_path: path });
     append(
@@ -412,7 +412,7 @@ describe("a photo's path reported as its own prompt", () => {
         "INSERT INTO attachments (id, session_id, name, mime, size, sha256, path, created_at, finished_at) VALUES ('a1', 's1', 'photo.jpg', 'image/jpeg', 10, 'x', ?, ?, ?)",
       )
       .run(photo, Date.now(), Date.now());
-    notePhoneTyped("s1", `look at this\n${photo}`, false, "send-1");
+    t.hooks.sent.noteText("s1", `look at this\n${photo}`, { sendId: "send-1" });
     for (const [i, content] of ["look at this", photo].entries())
       append(path, { type: "user", uuid: `u${i}`, timestamp: iso(Date.now()), message: { content } });
     await t.hook("UserPromptSubmit", { prompt: "look at this", transcript_path: path });

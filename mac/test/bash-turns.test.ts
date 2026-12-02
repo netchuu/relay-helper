@@ -7,7 +7,7 @@ import type { RelayConfig } from "../src/config.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { HookHandler, notePhoneTyped } from "../src/daemon/hooks.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
@@ -115,7 +115,7 @@ describe("bash turns", () => {
   test("the turn is running at the input entry and done at the output, for the phone's send", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "! cd ~/Projects/my-app && git push", false, "send-1");
+    t.hooks.sent.noteText("s1", "! cd ~/Projects/my-app && git push", { sendId: "send-1" });
     t.line(2);
     await t.hook("Notification");
     expect(t.started()).toMatchObject([{ prompt: "! cd ~/Projects/my-app && git push", sendId: "send-1" }]);
@@ -136,7 +136,7 @@ describe("bash turns", () => {
   test("stderr with an empty stdout is a failed command, kept apart", async () => {
     const t = setup();
     await t.hook("SessionStart");
-    notePhoneTyped("s1", "!cd ~/Projects/my-app && git pu", false, "send-2");
+    t.hooks.sent.noteText("s1", "!cd ~/Projects/my-app && git pu", { sendId: "send-2" });
     t.line(0);
     t.line(1);
     await t.hook("Notification");

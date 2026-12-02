@@ -594,7 +594,6 @@ async function typeIntoTerminal(
         }
       } else await ready.key("stash").catch(() => false);
     } else cleared = "stash";
-    if (route.plainText) phoneTyped.set(session.id, text.replace(/\s+/g, " ").trim());
     const outcome = await ready.type(body, { stash: !stashHeld });
     if (outcome === "sent") return { route: route.kind, ...(cleared ? { cleared } : {}) };
     if (outcome === "partial") return { route: route.kind, partial: true, ...(cleared ? { cleared } : {}) };
@@ -647,17 +646,10 @@ const putBack = new Map<string, string>();
 export function clearDraftKept(sessionId: string): void {
   draftKept.delete(sessionId);
   putBack.delete(sessionId);
-  phoneTyped.delete(sessionId);
 }
 
-/** Per session, the last message the phone typed into a tab; its own submit must not forget the kept draft. */
-const phoneTyped = new Map<string, string>();
-
-/** Any submit but the phone's own sends or replaces the person's draft: it is no longer typed text to tell apart. */
-export function draftSubmitted(sessionId: string, prompt: string): void {
-  const sent = prompt.replace(/\s+/g, " ").trim();
-  const own = phoneTyped.get(sessionId) === sent;
-  phoneTyped.delete(sessionId);
+/** Any submit but the phone's own (`own`) sends or replaces the person's draft: it is no longer typed text to tell apart. */
+export function draftSubmitted(sessionId: string, own: boolean): void {
   if (!own) {
     draftKept.delete(sessionId);
     putBack.delete(sessionId);

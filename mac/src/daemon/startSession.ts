@@ -5,9 +5,9 @@ import { errMessage, log } from "../log.ts";
 import { chatFile } from "./chats.ts";
 import type { DB } from "./db.ts";
 import { detectDialog } from "./dialogs.ts";
-import { notePhoneLaunch } from "./hooks.ts";
 import { promptTextRead } from "./promptLine.ts";
 import type { Registry } from "./registry.ts";
+import type { SentMessages } from "./sentMessages.ts";
 import type { TerminalLauncher } from "./terminalHost.ts";
 import { head } from "./text.ts";
 
@@ -161,7 +161,7 @@ async function startInTerminal(
   cwd: string,
 ): Promise<{ sessionId: string; name: string | null }> {
   const sessionId = opts.resumeId ?? crypto.randomUUID();
-  const launch = opts.text === undefined ? null : notePhoneLaunch(cwd, opts.text);
+  const launch = opts.text === undefined ? null : (opts.sent?.noteLaunch(cwd, opts.text) ?? null);
   let pane: Awaited<ReturnType<TerminalLauncher["launch"]>>;
   try {
     pane = await terminal.launch(
@@ -297,6 +297,8 @@ interface StartOptions {
   sleep?: (ms: number) => Promise<unknown>;
   parkedMaxMs?: number;
   parkedPollMs?: number;
+  /** The ledger the first message is noted in, so its first hook is known as the phone's. */
+  sent?: SentMessages;
 }
 
 export async function startSession(opts: StartOptions): Promise<{ sessionId: string; name: string | null }> {
@@ -312,7 +314,7 @@ export async function startSession(opts: StartOptions): Promise<{ sessionId: str
   if (opts.terminal) return await startInTerminal(opts, opts.terminal, opts.claudeBin, known.path);
 
   // The first message is the phone's, not typing at the Mac: its hook may come before the session id is known.
-  const launch = opts.text === undefined ? null : notePhoneLaunch(known.path, opts.text);
+  const launch = opts.text === undefined ? null : (opts.sent?.noteLaunch(known.path, opts.text) ?? null);
   let res: Awaited<ReturnType<typeof runClaude>>;
   try {
     res = await runClaude(startCommand(opts.claudeBin, opts.text), known.path);

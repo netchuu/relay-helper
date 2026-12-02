@@ -15,6 +15,7 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { type HookEnv, publicSession, Registry } from "../src/daemon/registry.ts";
 import { deliverQueued, ReplyQueue } from "../src/daemon/replyQueue.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
 import { platform } from "../src/platform/index.ts";
 
@@ -81,9 +82,11 @@ async function setup() {
     timing: { markerMs: 50, inboxMs: 150, pollMs: 20 },
     transcriptPath: () => null,
   });
-  const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, held });
+  const sent = new SentMessages(undefined, undefined, undefined, db);
+  const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, held, sent });
   const rpc = createRpc({
     db,
+    sent,
     events,
     registry,
     broker,
@@ -116,7 +119,7 @@ async function setup() {
     return s ? publicSession(s) : null;
   };
   const queue = new ReplyQueue(db, events, registry);
-  return { sid, queue, registry, pub, seen, hook, arrives, send, states, held_, rpc, inbox, held };
+  return { sent, sid, queue, registry, pub, seen, hook, arrives, send, states, held_, rpc, inbox, held };
 }
 
 describe("a reply through the inbox", () => {
@@ -283,7 +286,9 @@ describe("a reply through the inbox", () => {
     expect(started()).toEqual(["id-1"]);
     await t.hook("Stop");
     t.queue.add(t.sid, "Later", Date.now(), "unlock", "id-q");
-    await t.queue.drain(deliverQueued({ preferTyping: false, hasOpenPrompt: () => false, held: t.held }));
+    await t.queue.drain(
+      deliverQueued({ preferTyping: false, hasOpenPrompt: () => false, held: t.held, sent: t.sent }),
+    );
     await t.arrives("Later");
     expect(started()).toEqual(["id-1", "id-q"]);
   });

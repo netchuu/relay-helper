@@ -6,9 +6,9 @@ import { RpcSchemas, SendResult, SessionResumed } from "../../protocol/index.ts"
 import { Broker } from "../src/daemon/broker.ts";
 import { type DB, openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
-import { dropPhoneTyped } from "../src/daemon/hooks.ts";
 import { publicSession, Registry, replyRouteOf, sessionAlive } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { SentMessages } from "../src/daemon/sentMessages.ts";
 import { resumeCommand } from "../src/daemon/startSession.ts";
 import type { TerminalLauncher, TerminalPane } from "../src/daemon/terminalHost.ts";
 import { platform } from "../src/platform/index.ts";
@@ -30,6 +30,7 @@ const ID = "7c1d2e3f-aaaa-bbbb-cccc-ddddeeeeffff";
 const PANE: TerminalPane = { id: "7c1d2e3f", socket: "/tmp/relay-test.sock", token: "tok", pid: process.pid };
 
 let db: DB;
+let sent: SentMessages;
 let registry: Registry;
 let rpc: ReturnType<typeof createRpc>;
 let work: string;
@@ -82,6 +83,7 @@ beforeEach(() => {
   platform.presence.read = async () => ({ idleSeconds: 60, locked: false, source: "test" });
   process.env.HOME = mkdtempSync(join(root, "home-"));
   db = openDb(":memory:");
+  sent = new SentMessages(undefined, undefined, undefined, db);
   const events = new EventLog(db);
   registry = new Registry(db, events);
   work = realpathSync(mkdtempSync(join(root, "work-")));
@@ -94,11 +96,12 @@ beforeEach(() => {
   const type = terminals.ops.pty;
   terminals.ops.pty = async (s, t, p, text, ...rest) => {
     const res = await type(s, t, p, text, ...rest);
-    for (const known of registry.list()) dropPhoneTyped(known.id, text);
+    for (const known of registry.list()) sent.drop(known.id, text);
     return res;
   };
   rpc = createRpc({
     db,
+    sent,
     events,
     registry,
     broker: new Broker(db, events),
