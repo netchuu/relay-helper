@@ -19,6 +19,7 @@ import {
   CommandStatus,
   DeliveryCheck,
   DialogResult,
+  EndResult,
   HelloParams,
   HostInfo,
   InterruptResult,
@@ -1891,6 +1892,9 @@ const ledger = {
   }),
   makeBackgroundParams: RpcSchemas["session.makeBackground"].parse({ sessionId: session.id }),
   makeBackgroundResult: MakeBackgroundResult.parse({ via: "tmux" }),
+  endParams: RpcSchemas["session.end"].parse({ sessionId: session.id }),
+  endResult: EndResult.parse({ via: "exit" }),
+  endResultBackground: EndResult.parse({ via: "stop" }),
 };
 write("ledger.json", ledger);
 console.log(`wrote fixtures to ${dir}`);

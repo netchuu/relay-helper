@@ -389,5 +389,14 @@
   },
   "makeBackgroundResult": {
     "via": "tmux"
+  },
+  "endParams": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666"
+  },
+  "endResult": {
+    "via": "exit"
+  },
+  "endResultBackground": {
+    "via": "stop"
   }
 }

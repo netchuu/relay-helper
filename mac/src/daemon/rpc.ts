@@ -4,6 +4,7 @@ import {
   type ChatList,
   type ChatOpened,
   type DeliveryCheck,
+  type EndResult,
   type MakeBackgroundResult,
   type ModelResult,
   type PermissionModeResult,
@@ -43,6 +44,7 @@ import { chatFile, listChats } from "./chats.ts";
 import { type CommandOutcome, Commands } from "./commands.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
+import { defaultEndOps, EndError, type EndOps, type EndWaits, endChat } from "./endChat.ts";
 import type { EventLog } from "./events.ts";
 import type { Handover } from "./handover.ts";
 import type { HeldReplies } from "./held.ts";
@@ -119,6 +121,9 @@ export interface RpcDeps {
   keyOps?: KeyOps;
   /** The phone's Stop (session.interrupt). */
   stopper?: TurnStopper;
+  /** How `session.end` quits a session's process; tests swap them, and shorten the waits. */
+  endOps?: Partial<EndOps>;
+  endWaits?: EndWaits;
   /** How long a Stop waits for a message still being typed, and then for its turn to open; tests shorten them. */
   stopSendWaitMs?: { typing: number; turn: number };
   /** Replies Claude Code holds at the Mac (held-replies). */
@@ -754,6 +759,41 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       });
       audit(d.db, actor, "session.makeBackground", { sessionId, via: res.via });
       return { via: res.via } satisfies MakeBackgroundResult;
+    },
+
+    "session.end": async ({ sessionId }, actor) => {
+      const session = d.registry.get(sessionId);
+      if (!session) throw new RpcFailure("not_found", "session not found");
+      if (session.status === "ended") return { via: "ended" } satisfies EndResult;
+      const typeExit = async (now: SessionRecord) => {
+        if (!now.channel || now.channel.kind === "inbox" || now.channel.kind === "none") return false;
+        const { locked } = await platform.presence.read({
+          tmuxSockets: now.tmuxSocket ? [now.tmuxSocket] : [],
+        });
+        try {
+          await deliver(
+            now,
+            "/exit",
+            { userTypingNow: false, preferTyping: true, locked: locked === true, terminalOnly: true },
+            d.typeOps,
+          );
+          return true;
+        } catch (err) {
+          if (err instanceof DialogOpen || err instanceof DraftInPrompt || err instanceof DeliveryError)
+            return false;
+          throw err;
+        }
+      };
+      const ops = { ...defaultEndOps(d.claudeBin, typeExit), ...d.endOps };
+      try {
+        const via = await inOrder(sessionId, () => endChat(session, ops, d.endWaits));
+        d.registry.end(sessionId, "stopped");
+        audit(d.db, actor, "session.end", { sessionId, via });
+        return { via } satisfies EndResult;
+      } catch (err) {
+        if (err instanceof EndError) throw new RpcFailure("unavailable", err.message);
+        throw err;
+      }
     },
 
     "session.permissionMode": async ({ sessionId, mode }, actor) => {

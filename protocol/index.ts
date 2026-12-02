@@ -813,6 +813,10 @@ export type DialogResult = z.infer<typeof DialogResult>;
 export const MakeBackgroundResult = z.object({ via: z.string() });
 export type MakeBackgroundResult = z.infer<typeof MakeBackgroundResult>;
 
+/** `session.end` ended the chat: "exit" (typed `/exit`), "signal" (its process was asked to quit), "stop" (a background session, through Claude Code) or "ended" (the helper marked it ended). */
+export const EndResult = z.object({ via: z.enum(["exit", "signal", "stop", "ended"]) });
+export type EndResult = z.infer<typeof EndResult>;
+
 /** What `session.stopBackground` did: "stopped", "finished" (it had ended already) or "unreachable" (nothing was pressed). */
 export const BackgroundStopResult = z.object({
   outcome: z.enum(["stopped", "finished", "unreachable"]),
@@ -1149,6 +1153,12 @@ export const RpcSchemas = {
   "session.key": z.object({
     sessionId: z.string(),
     key: z.enum(KEY_NAMES),
+  }),
+  /** Ends a chat: types `/exit` into an interactive session (asking its process to quit when that doesn't work), or stops a background session through `claude stop`. The chat moves to Finished on every phone. Result: EndResult. Errors: not_found (no such chat), unavailable (the session wouldn't end). Ending an ended chat succeeds. */
+  "session.end": z.object({
+    sessionId: z.string(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
   }),
   /** Types `/background` into a session whose route is limited (a tmux, WezTerm or kitty pane), so Claude Code continues it as a background session Relay can attach to. Result: MakeBackgroundResult. Errors: not_found, conflict (the route isn't limited, or a turn is running), unavailable. */
   "session.makeBackground": z.object({
