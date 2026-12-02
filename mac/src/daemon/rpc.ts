@@ -111,7 +111,7 @@ export interface RpcDeps {
   notifier?: Notifier | null;
   /** The real `claude` binary, for `session.start`; null or missing: starting isn't available. */
   claudeBin?: string | null;
-  /** Where `session.start` runs a new session so the helper can type into it; missing: `claude --bg`. */
+  /** Where `session.start` runs a new session so the helper can type into it. */
   terminal?: TerminalLauncher | null;
   /** How `session.key` reaches terminals; tests swap them. */
   keyOps?: KeyOps;
@@ -433,16 +433,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         audit(d.db, actor, "session.start", { sessionId, directory, chars: text?.length ?? 0 });
         return { sessionId } satisfies SessionStarted;
       } catch (err) {
-        if (err instanceof StartError) {
-          // Launched but the session wasn't found: still a start, audited without the message.
-          if (err.launched)
-            audit(d.db, actor, "session.start", {
-              ...(err.launched.shortId ? { sessionId: err.launched.shortId } : {}),
-              directory,
-              chars: text?.length ?? 0,
-            });
-          throw new RpcFailure(err.code, err.message);
-        }
+        if (err instanceof StartError) throw new RpcFailure(err.code, err.message);
         throw err;
       }
     },

@@ -299,7 +299,7 @@ export class SentMessages {
       delivering: false,
       bound: false,
     };
-    const launch: Launch = { cwd, typed, expiresAt: Infinity };
+    const launch: Launch = { cwd, typed };
     this.launches.add(launch);
     return {
       done: (sessionId) => {
@@ -307,11 +307,6 @@ export class SentMessages {
         if (!typed.bound) this.noteText(sessionId, text);
       },
       abort: () => void this.launches.delete(launch),
-      // The session started but couldn't be looked up: its first hook is still the phone's text, for a while.
-      keep: (ms = UNFOUND_LAUNCH_MS) => {
-        launch.expiresAt = this.now() + ms;
-        setTimeout(() => this.launches.delete(launch), ms).unref();
-      },
     };
   }
 
@@ -319,8 +314,7 @@ export class SentMessages {
   takeLaunch(cwd: string | undefined, prompt: string): Typed | null {
     if (!cwd) return null;
     for (const l of this.launches) {
-      if (l.expiresAt <= this.now()) this.launches.delete(l);
-      else if (!l.typed.bound && l.cwd === cwd && pick([l.typed], squash(prompt), this.now()).length > 0) {
+      if (!l.typed.bound && l.cwd === cwd && pick([l.typed], squash(prompt), this.now()).length > 0) {
         l.typed.bound = true;
         return l.typed;
       }
@@ -401,17 +395,14 @@ export type Typed = {
   turnId?: string;
 };
 
-type Launch = { cwd: string; typed: Typed; expiresAt: number };
+type Launch = { cwd: string; typed: Typed };
 export type LaunchHandle = {
   done: (sessionId: string) => void;
   abort: () => void;
-  keep: (ms?: number) => void;
 };
 
 /** How soon after typing a message with files its caption alone is taken to be its prompt (the photo is reported after it). */
 const IMAGE_CAPTION_MS = 15_000;
-/** How long a launch whose session wasn't found keeps waiting for that session's first hook. */
-export const UNFOUND_LAUNCH_MS = 30_000;
 /** How long text without a `sendId` can still be matched to a prompt, for its photos (an unsent message submitted late). */
 const UNTRACKED_KEEP_MS = 30 * 60_000;
 

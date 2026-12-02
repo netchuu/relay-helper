@@ -1,6 +1,5 @@
 import { statSync } from "node:fs";
 import type { SessionDirectory } from "../../../protocol/index.ts";
-import { CHILD_PATH } from "../config.ts";
 import { errMessage, log } from "../log.ts";
 import { chatFile } from "./chats.ts";
 import type { DB } from "./db.ts";
@@ -21,22 +20,17 @@ const UNTRUSTED_LINE = /isn't trusted/;
 
 /**
  * Starting a Claude Code session from the phone: `sessions.directories` lists the folders past sessions ran in,
- * `session.start` runs `claude --bg` in one of them, with a first message or empty.
+ * `session.start` runs Claude Code in one of them, in a terminal of Relay's own, with a first message or empty.
  */
 
 export class StartError extends Error {
   constructor(
     readonly code: "bad_request" | "not_found" | "unavailable",
     message: string,
-    /** Set when `claude --bg` already ran and exited 0: Claude Code has the message, so the start is audited. */
-    readonly launched?: { shortId?: string },
   ) {
     super(message);
   }
 }
-
-/** The longest the launch may take (`claude --bg` returns at once; this is for a stuck one). */
-const START_TIMEOUT_MS = 30_000;
 
 function isDirectory(path: string): boolean {
   try {
@@ -66,70 +60,6 @@ export function sessionDirectories(
     out.push({ path: r.cwd, project: r.project, lastUsedAt: r.updated_at });
   }
   return out;
-}
-
-/** The command that starts the session: no permission flag of any kind, and the message after `--` as one argument. */
-export function startCommand(claudeBin: string, text?: string): string[] {
-  return text === undefined ? [claudeBin, "--bg"] : [claudeBin, "--bg", "--", text];
-}
-
-/**
- * `internal` marks the lookups the helper makes itself (relay-hook ignores those). The `--bg` launch is not marked:
- * the session, and any background service it starts, must keep reporting through the hooks, and they inherit this
- * environment.
- */
-async function runClaude(
-  cmd: string[],
-  cwd: string,
-  internal = false,
-): Promise<{ out: string; err: string; code: number }> {
-  const env: Record<string, string | undefined> = { ...process.env, PATH: CHILD_PATH };
-  if (internal) env.RELAY_INTERNAL = "1";
-  else delete env.RELAY_INTERNAL;
-  const proc = Bun.spawn(cmd, {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env,
-  });
-  const timer = setTimeout(() => proc.kill(), START_TIMEOUT_MS);
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  clearTimeout(timer);
-  return { out, err, code };
-}
-
-interface AgentEntry {
-  id?: string;
-  sessionId?: string;
-  cwd?: string;
-  name?: string;
-}
-
-/** The new session's full id and name, from the short id `claude --bg` printed. */
-async function findSession(
-  claudeBin: string,
-  cwd: string,
-  printed: string,
-): Promise<{ sessionId: string; name: string | null } | null> {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    try {
-      const { out, code } = await runClaude([claudeBin, "agents", "--json", "--all"], cwd, true);
-      if (code === 0) {
-        const list = JSON.parse(out) as AgentEntry[];
-        const hit = list.find((a) => a.sessionId && (a.id === printed || a.sessionId.startsWith(printed)));
-        if (hit?.sessionId) return { sessionId: hit.sessionId, name: hit.name ?? null };
-      }
-    } catch (err) {
-      log.warn("session.start: claude agents failed", { err: errMessage(err) });
-    }
-    await Bun.sleep(300);
-  }
-  return null;
 }
 
 /** Claude Code's own words for why it refused, one short line (nothing of the message). */
@@ -288,7 +218,7 @@ interface StartOptions {
   name?: string | null;
   /** Continues this past chat (its id) instead of starting a new one; only with `terminal`. */
   resumeId?: string;
-  /** Starts the session in a terminal the helper types into; without it `claude --bg` runs it. */
+  /** Starts the session in a terminal the helper types into */
   terminal?: TerminalLauncher | null;
   readyTimeoutMs?: number;
   pollMs?: number;
@@ -310,46 +240,9 @@ export async function startSession(opts: StartOptions): Promise<{ sessionId: str
   if (!known) throw new StartError("not_found", "That folder isn't one of your past chats' folders.");
   if (!isDirectory(known.path))
     throw new StartError("not_found", "That folder no longer exists on this computer.");
+  if (!opts.terminal) throw new StartError("unavailable", "Claude Code couldn't be started.");
 
-  if (opts.terminal) return await startInTerminal(opts, opts.terminal, opts.claudeBin, known.path);
-
-  // The first message is the phone's, not typing at the Mac: its hook may come before the session id is known.
-  const launch = opts.text === undefined ? null : (opts.sent?.noteLaunch(known.path, opts.text) ?? null);
-  let res: Awaited<ReturnType<typeof runClaude>>;
-  try {
-    res = await runClaude(startCommand(opts.claudeBin, opts.text), known.path);
-  } catch (err) {
-    launch?.abort();
-    log.warn("session.start: launch failed", { err: errMessage(err) });
-    throw new StartError("unavailable", "Claude Code couldn't be started.");
-  }
-  if (res.code !== 0) {
-    launch?.abort();
-    const why = firstLine(res.err) || firstLine(res.out);
-    log.warn("session.start: claude exited", { code: res.code, why });
-    throw new StartError(
-      "unavailable",
-      why ? `Claude Code couldn't start: ${why}` : "Claude Code couldn't be started.",
-    );
-  }
-  const printed = /\b([0-9a-f]{8})\b/.exec(`${res.out}\n${res.err}`)?.[1];
-  const found = printed ? await findSession(opts.claudeBin, known.path, printed) : null;
-  if (!found) {
-    // Claude Code did start it: the session's first message is still the phone's, not typing at the Mac.
-    launch?.keep();
-    throw new StartError("unavailable", "Claude Code started, but the new session wasn't found.", {
-      ...(printed ? { shortId: printed } : {}),
-    });
-  }
-  launch?.done(found.sessionId);
-  const { created } = opts.registry.touch(found.sessionId, {
-    cwd: known.path,
-    name: found.name,
-    kind: "background",
-  });
-  if (created) opts.registry.publish(found.sessionId);
-  if (opts.name) opts.registry.rename(found.sessionId, opts.name);
-  return found;
+  return await startInTerminal(opts, opts.terminal, opts.claudeBin, known.path);
 }
 
 const opening = new Map<string, Promise<{ sessionId: string; alreadyOpen?: true }>>();
