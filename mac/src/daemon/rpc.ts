@@ -4,6 +4,7 @@ import {
   type ChatList,
   type ChatOpened,
   type DeliveryCheck,
+  type MakeBackgroundResult,
   type ModelResult,
   type PermissionModeResult,
   REPLY_DATA_BYTES,
@@ -37,6 +38,7 @@ import {
 import { ensurePushKey, revokeDevice } from "./auth.ts";
 import { type BackgroundTracker, backgroundOf } from "./background.ts";
 import type { Broker } from "./broker.ts";
+import { canMakeBackground } from "./channel.ts";
 import { chatFile, listChats } from "./chats.ts";
 import { type CommandOutcome, Commands } from "./commands.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
@@ -248,7 +250,11 @@ export type DaemonRpc = RpcCall & {
 /** Claude started working between the check and the typing: the pick waits. */
 class StillBusy extends Error {}
 
+// /background typed here; the process list needs a moment before the row reads as background.
+const BACKGROUND_REPEAT_MS = 15_000;
+
 export function createRpc(d: RpcDeps): DaemonRpc {
+  const backgroundTyped = new Map<string, { at: number; via: MakeBackgroundResult["via"] }>();
   async function resumeSession(
     { sessionId, text }: { sessionId: string; text: string },
     actor: string,
@@ -697,6 +703,57 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         if (err instanceof StillBusy) return queue();
         throw err;
       }
+    },
+
+    "session.makeBackground": async ({ sessionId }, actor) => {
+      const recent = backgroundTyped.get(sessionId);
+      if (
+        recent &&
+        Date.now() - recent.at < BACKGROUND_REPEAT_MS &&
+        d.registry.get(sessionId)?.kind !== "background"
+      )
+        return { via: recent.via } satisfies MakeBackgroundResult;
+      const session = d.registry.get(sessionId);
+      if (!session || session.status === "ended")
+        throw new RpcFailure("not_found", "This session has ended.");
+      if (session.kind === "background" || !session.channel || !canMakeBackground(session.channel.kind))
+        throw new RpcFailure("conflict", "This session can't be moved to the background from here.");
+      if (modelBusy(sessionId))
+        throw new RpcFailure("conflict", "Claude is working. Try again when it has finished.");
+      const res = await inOrder(sessionId, async () => {
+        const now = d.registry.get(sessionId);
+        if (!now || now.status === "ended") throw new RpcFailure("not_found", "This session has ended.");
+        if (modelBusy(sessionId))
+          throw new RpcFailure("conflict", "Claude is working. Try again when it has finished.");
+        const earlier = backgroundTyped.get(sessionId);
+        if (earlier && Date.now() - earlier.at < BACKGROUND_REPEAT_MS && now.kind !== "background")
+          return { via: earlier.via };
+        const { locked } = await platform.presence.read({
+          tmuxSockets: now.tmuxSocket ? [now.tmuxSocket] : [],
+        });
+        try {
+          const sent = await deliver(
+            now,
+            "/background",
+            { userTypingNow: false, preferTyping: true, locked: locked === true, terminalOnly: true },
+            d.typeOps,
+          );
+          backgroundTyped.set(sessionId, { at: Date.now(), via: sent.via });
+          return sent;
+        } catch (err) {
+          if (err instanceof DialogOpen) throw new RpcFailure("conflict", err.message);
+          if (err instanceof DraftInPrompt)
+            throw new RpcFailure(
+              "conflict",
+              "There is text in the prompt at the computer. Send or clear it first.",
+            );
+          if (err instanceof DeliveryError)
+            throw new RpcFailure("unavailable", "Relay couldn't type into this session's terminal.");
+          throw err;
+        }
+      });
+      audit(d.db, actor, "session.makeBackground", { sessionId, via: res.via });
+      return { via: res.via } satisfies MakeBackgroundResult;
     },
 
     "session.permissionMode": async ({ sessionId, mode }, actor) => {

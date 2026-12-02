@@ -22,6 +22,7 @@ import {
   HelloParams,
   HostInfo,
   InterruptResult,
+  MakeBackgroundResult,
   ModelResult,
   PermissionModeResult,
   Presence,
@@ -1884,7 +1885,12 @@ const ledger = {
   idleTurns: TurnsWithLive.parse({ turns: [turn], live: null, rev }),
   // The route the helper reaches the session by; `limited` when it can't do everything.
   sessionChannel: Session.parse({ ...session, channel: { kind: "pty" } }),
-  sessionChannelLimited: Session.parse({ ...session, channel: { kind: "tmux", limited: true } }),
+  sessionChannelLimited: Session.parse({
+    ...session,
+    channel: { kind: "tmux", limited: true, canBackground: true },
+  }),
+  makeBackgroundParams: RpcSchemas["session.makeBackground"].parse({ sessionId: session.id }),
+  makeBackgroundResult: MakeBackgroundResult.parse({ via: "tmux" }),
 };
 write("ledger.json", ledger);
 console.log(`wrote fixtures to ${dir}`);

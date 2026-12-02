@@ -360,6 +360,8 @@ export const CmdId = z.string().min(1).max(SEND_ID_MAX);
 export const SessionChannel = z.object({
   kind: z.string(),
   limited: z.boolean().optional(),
+  /** True when `session.makeBackground` can move this session out of its terminal. */
+  canBackground: z.boolean().optional(),
 });
 export type SessionChannel = z.infer<typeof SessionChannel>;
 
@@ -807,6 +809,10 @@ export type SessionCommands = z.infer<typeof SessionCommands>;
 export const DialogResult = z.object({ ok: z.literal(true) });
 export type DialogResult = z.infer<typeof DialogResult>;
 
+/** `session.makeBackground` typed the command; the session's route changes when Claude Code reports the new one. */
+export const MakeBackgroundResult = z.object({ via: z.string() });
+export type MakeBackgroundResult = z.infer<typeof MakeBackgroundResult>;
+
 /** What `session.stopBackground` did: "stopped", "finished" (it had ended already) or "unreachable" (nothing was pressed). */
 export const BackgroundStopResult = z.object({
   outcome: z.enum(["stopped", "finished", "unreachable"]),
@@ -1143,6 +1149,12 @@ export const RpcSchemas = {
   "session.key": z.object({
     sessionId: z.string(),
     key: z.enum(KEY_NAMES),
+  }),
+  /** Types `/background` into a session whose route is limited (a tmux, WezTerm or kitty pane), so Claude Code continues it as a background session Relay can attach to. Result: MakeBackgroundResult. Errors: not_found, conflict (the route isn't limited, or a turn is running), unavailable. */
+  "session.makeBackground": z.object({
+    sessionId: z.string(),
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
   }),
   /** Stops one background shell from `Session.background` through Claude Code's `/tasks` list at the computer. Result: BackgroundStopResult. Errors: not_found (no such session). */
   "session.stopBackground": z.object({

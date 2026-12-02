@@ -23,7 +23,11 @@ describe("the ledger fields", () => {
     expect(RpcSchemas.resume.parse(ledger.resumeParams).pendingCmdIds).toHaveLength(3);
     expect(ResumeResult.parse(ledger.resumeResult).commands).toHaveLength(3);
     expect(Turn.parse(ledger.turnWithSendIds).sendIds).toHaveLength(2);
-    expect(Session.parse(ledger.sessionChannelLimited).channel).toEqual({ kind: "tmux", limited: true });
+    expect(Session.parse(ledger.sessionChannelLimited).channel).toEqual({
+      kind: "tmux",
+      limited: true,
+      canBackground: true,
+    });
     expect(LiveTurn.parse(ledger.turnsWithLive.live).rev).toBe(42);
   });
 

@@ -4,6 +4,7 @@ import type {
   BackgroundTask,
   CommandRoute,
   Session,
+  SessionChannel,
   SessionKind,
   SessionStatus,
   TurnStep,
@@ -20,6 +21,7 @@ import {
   type ChannelAddress,
   type ChannelKind,
   type ChannelRecord,
+  canMakeBackground,
   EMPTY_ADDRESS,
   isResidual,
   kindOf,
@@ -259,14 +261,7 @@ export function publicSession(s: SessionRecord): Session {
     // An ended session runs nothing (its list is cleared right after this upsert goes out).
     ...(s.status === "ended" ? {} : backgroundField(s.id)),
     ...replyRouteOf(s),
-    ...(s.channel && s.channel.kind !== "none" && s.status !== "ended"
-      ? {
-          channel: {
-            kind: s.channel.kind,
-            ...(isResidual(s.channel.kind) ? { limited: true as const } : {}),
-          },
-        }
-      : {}),
+    ...channelField(s),
     ...commandsRunField(s),
     ...(s.status === "ended" ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
     ...(s.idleStopped && s.status !== "ended" ? { idleStopped: true as const } : {}),
@@ -372,6 +367,20 @@ function modeChangeable(s: SessionRecord): boolean {
   if (s.idleStopped) return false;
   if (s.ptySocket) return !!s.ptyToken && !!s.pid;
   return terminalRoutesOf(s, { promised: true }).length > 0;
+}
+
+/** The route a phone reaches the session by. A background session with a live process is typed into through a hidden `claude attach`, whatever pane it once sat in. */
+function channelField(s: SessionRecord): { channel?: SessionChannel } {
+  if (s.status === "ended") return {};
+  if (s.kind === "background" && s.pid && !s.ptySocket) return { channel: { kind: "attach" } };
+  if (!s.channel || s.channel.kind === "none") return {};
+  return {
+    channel: {
+      kind: s.channel.kind,
+      ...(isResidual(s.channel.kind) ? { limited: true as const } : {}),
+      ...(canMakeBackground(s.channel.kind) ? { canBackground: true as const } : {}),
+    },
+  };
 }
 
 /** What still runs in the background (background-work); left out when nothing does. */

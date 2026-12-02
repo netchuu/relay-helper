@@ -98,3 +98,8 @@ export function terminalKey(a: ChannelAddress | undefined): string | null {
 export function isResidual(kind: ChannelKind): boolean {
   return kind === "tmux" || kind === "wezterm" || kind === "kitty" || kind === "inbox";
 }
+
+/** Terminal panes Relay types into: `/background` can be typed there. The inbox and the desktop apps can't take a command. */
+export function canMakeBackground(kind: ChannelKind): boolean {
+  return kind === "tmux" || kind === "wezterm" || kind === "kitty";
+}
