@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { basename, join } from "node:path";
-import { CHILD_PATH, paths } from "../config.ts";
+import { paths } from "../config.ts";
+import { sessionPath } from "../loginPath.ts";
 import { processState, signalSaved } from "../platform/processIdentity.ts";
 import { hostSaved, hostSocketPath, hostStatePath, readHostState } from "../shell/ptyHost.ts";
 
@@ -85,14 +86,19 @@ function sweep(dir: string): void {
   }
 }
 
-export function hostLauncher(opts: { dir?: string; self?: string[] } = {}): TerminalLauncher {
+export function hostLauncher(
+  opts: { dir?: string; self?: string[]; path?: () => Promise<string> } = {},
+): TerminalLauncher {
   const dir = opts.dir ?? join(paths.home, "pty");
   return {
     async launch(cmd, cwd, id) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       sweep(dir);
-      // Claude Code gets the helper's search path and none of the helper's own markers.
-      const env: Record<string, string | undefined> = { ...process.env, PATH: CHILD_PATH };
+      // Claude Code gets the login shell's search path and none of the helper's own markers.
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        PATH: await (opts.path ?? sessionPath)(),
+      };
       delete env.RELAY_INTERNAL;
       const [bin, ...rest] = opts.self ?? selfCommand();
       const child = spawn(
