@@ -36,7 +36,8 @@ afterEach(() => spawn.mockRestore());
 
 function session(env: HookEnv): SessionRecord {
   const db = openDb(":memory:");
-  const made = new Registry(db, new EventLog(db)).touch("s1", { cwd: "/p", env }).session;
+  const made = new Registry(db, new EventLog(db)).touch("processes-s1", { cwd: "/p", env }).session;
+  // A Stop in an earlier test file leaves a settle wait on its session id, so this one has its own id.
   // Registering a session reads its git folder; only what a reply starts is counted.
   started = [];
   return made;
