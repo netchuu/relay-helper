@@ -750,25 +750,33 @@ function typeWire(ops: TypeOps): Wire {
 }
 
 function keyWire(ops: KeyOps): Wire {
+  const other = ops.anyKey;
   return {
     ptyScreen: ops.ptyScreen,
     tmuxScreen: ops.tmuxScreen,
     paneScreen: ops.paneScreen,
     ptyKey: (socketPath, token, pid, key) =>
-      key === "escape" ? ops.pty(socketPath, token, pid) : Promise.reject(new DeliveryError("no such key")),
+      key === "escape"
+        ? ops.pty(socketPath, token, pid)
+        : other
+          ? other.pty(socketPath, token, pid, key)
+          : Promise.reject(new DeliveryError("no such key")),
     tmuxKey: async (socket, pane, key) => {
-      if (key !== "escape") throw new DeliveryError("no such key");
-      await ops.tmux(socket, pane);
+      if (key === "escape") return ops.tmux(socket, pane);
+      if (!other) throw new DeliveryError("no such key");
+      await other.tmux(socket, pane, key);
     },
     tmuxPaneTty: ops.tmuxPaneTty,
     paneKey: async (target, key) => {
-      if (key !== "escape" || !ops.pane) throw new DeliveryError("no such key");
-      await ops.pane(target);
+      if (key === "escape" && ops.pane) return ops.pane(target);
+      if (!other?.pane) throw new DeliveryError("no such key");
+      await other.pane(target, key);
     },
     paneInfo: ops.paneInfo,
     tabRoutes: ops.routes,
     tabPeek: ops.peek,
-    tabKey: async (route, tty, key) => (key === "escape" ? ops.app(route, tty) : false),
+    tabKey: async (route, tty, key) =>
+      key === "escape" ? ops.app(route, tty) : other ? other.app(route, tty, key) : false,
     ttyOf: ops.ttyOf,
     wrapperTtysOf: ops.wrapperTtysOf,
     inFront: ops.inFront ?? (async () => false),
@@ -1540,6 +1548,13 @@ export interface KeyOps {
   ttyOf(pid: number | null): Promise<string | null>;
   wrapperTtysOf?(pid: number): Promise<WrapperTty[]>;
   peek?(route: TypingRoute, tty: string): Promise<TabView | null>;
+  /** Any other key (`relay key`); absent: only Esc. */
+  anyKey?: {
+    pty(socketPath: string, token: string, pid: number, key: KeyName): Promise<TypeReply>;
+    tmux(socket: string, pane: string, key: KeyName): Promise<void>;
+    pane?(target: PaneTarget, key: KeyName): Promise<void>;
+    app(route: TypingRoute, tty: string, key: KeyName): Promise<boolean>;
+  };
 }
 
 export const defaultKeyOps: KeyOps = {
@@ -1557,24 +1572,37 @@ export const defaultKeyOps: KeyOps = {
   ttyOf,
   wrapperTtysOf: (pid) => wrapperTtysOf(pid),
   peek: (route, tty) => platform.typing.peek(route, tty),
+  anyKey: {
+    pty: (socketPath, token, pid, key) => requestPty(socketPath, { token, pid, key }),
+    tmux: tmuxKey,
+    pane: paneKey,
+    app: (route, tty, key) => platform.typing.key(route, tty, key),
+  },
 };
 
 /** Presses Esc in the session's terminal; ignores `preferTyping` and the activity rules. Returns the route, or null. */
-export async function pressEscape(
+export function pressEscape(
   session: SessionRecord,
+  ops: KeyOps = defaultKeyOps,
+): Promise<EscapeRoute | null> {
+  return pressKey(session, "escape", ops);
+}
+
+/** Presses one key in the session's terminal. Returns the route, or null when none could. */
+export async function pressKey(
+  session: SessionRecord,
+  key: KeyName,
   ops: KeyOps = defaultKeyOps,
 ): Promise<EscapeRoute | null> {
   for (const route of routesFor(session, keyWire(ops))) {
     const ready = await route.probe().catch(() => null);
-    if (ready && (await ready.key("escape"))) return pressed(session, route.kind);
+    if (ready && (await ready.key(key))) {
+      // A message sent right after an Esc waits for the screen to settle.
+      if (key === "escape") lastEscape.set(session.id, Date.now());
+      return route.kind;
+    }
   }
   return null;
-}
-
-/** Notes the Esc, so a message sent right after it waits for the screen to settle. */
-function pressed(session: SessionRecord, route: EscapeRoute): EscapeRoute {
-  lastEscape.set(session.id, Date.now());
-  return route;
 }
 
 /** Asks `relay shell` to type `text` at once, after its stash key unless `stash` is false. */

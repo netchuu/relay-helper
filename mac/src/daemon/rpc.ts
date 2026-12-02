@@ -52,8 +52,10 @@ import {
   DraftInPrompt,
   defaultTypeOps,
   deliver,
+  type KeyOps,
   modelResultsOnScreen,
   PHONE_PREFIX,
+  pressKey,
   stopAgentByKeys,
   stopBackgroundShell,
   stopRequestText,
@@ -111,6 +113,8 @@ export interface RpcDeps {
   claudeBin?: string | null;
   /** Where `session.start` runs a new session so the helper can type into it; missing: `claude --bg`. */
   terminal?: TerminalLauncher | null;
+  /** How `session.key` reaches terminals; tests swap them. */
+  keyOps?: KeyOps;
   /** The phone's Stop (session.interrupt). */
   stopper?: TurnStopper;
   /** How long a Stop waits for a message still being typed, and then for its turn to open; tests shorten them. */
@@ -625,6 +629,17 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         if (err instanceof StopError) throw new RpcFailure(err.code, err.message);
         throw err;
       }
+    },
+
+    "session.key": async ({ sessionId, key }, actor) => {
+      if (actor !== "cli") throw new RpcFailure("unauthorized", "keys can only be pressed from the Mac");
+      const session = d.registry.get(sessionId);
+      if (!session || session.status === "ended")
+        throw new RpcFailure("not_found", "session not found or ended");
+      const via = await pressKey(session, key, d.keyOps);
+      if (!via) throw new RpcFailure("unavailable", "no terminal of this session took the key");
+      audit(d.db, actor, "session.key", { sessionId, key, via });
+      return { via };
     },
 
     "session.stopBackground": async ({ sessionId, taskId }, actor) => {

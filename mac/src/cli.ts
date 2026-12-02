@@ -12,7 +12,7 @@ import type {
   RelayEvent,
   Session,
 } from "../../protocol/index.ts";
-import { PROTOCOL_VERSION } from "../../protocol/index.ts";
+import { type InterruptResult, KEY_NAMES, type KeyResult, PROTOCOL_VERSION } from "../../protocol/index.ts";
 import { isHelp, parseArgs } from "./cliArgs.ts";
 import { loadConfig, paths, resolveClaudeBin, saveConfig, VERSION } from "./config.ts";
 import { claudeNotice, readClaudeVersion } from "./daemon/claudeFloor.ts";
@@ -98,6 +98,8 @@ Usage:
   relay answer <promptId> <answer…>  answer a prompt (see below)
   relay send <session> [--attach <file>]… [text]
                                      send free text (and files) into a session
+  relay stop <session>               stop the session's turn, as the phone's Stop does
+  relay key <session> <key>          press a key in the session's terminal (escape, enter, up, down, shiftTab, x, stash, clear)
   relay tail [--since <seq>]         stream live events
   relay presence [auto|here|away]    show or set presence mode
   relay push-test [text]             send a test notification, or your own text, to paired phones
@@ -788,6 +790,38 @@ async function answer(args: string[]): Promise<void> {
   console.log("answered");
 }
 
+/** The one session a name or id prefix points to; a chat with no terminal counts only when `withEnded` and no live session answers. */
+async function findSession(target: string, withEnded: boolean): Promise<string> {
+  const named = (list: Session[]) =>
+    list.filter((s) => s.id.startsWith(target) || s.name === target || s.name?.startsWith(target));
+  let matches = named(await admin<Session[]>("sessions.list"));
+  if (matches.length === 0 && withEnded)
+    matches = named(await admin<Session[]>("sessions.list", { includeEnded: true }));
+  if (matches.length !== 1)
+    throw new Error(matches.length ? "ambiguous session; use more of the id" : "no such session");
+  return matches[0]?.id as string;
+}
+
+async function stop(args: string[]): Promise<void> {
+  const [target, ...extra] = args;
+  if (!target || extra.length) throw new Error("usage: relay stop <session id or name>");
+  const sessionId = await findSession(target, false);
+  const res = await admin<InterruptResult>("session.interrupt", { sessionId });
+  const turn = res.turnId ? `, turn ${res.turnId} ended` : "";
+  if (res.heldAtMac) console.log(`asked via ${res.via}; the message waits for approval at the Mac${turn}`);
+  else if (res.via === "message") console.log(`asked via message; Claude may still be working${turn}`);
+  else console.log(`stopped via ${res.via}${turn}${res.putBack ? "; Claude Code put the prompt back" : ""}`);
+}
+
+async function key(args: string[]): Promise<void> {
+  const [target, name, ...extra] = args;
+  if (!target || !name || extra.length || !(KEY_NAMES as readonly string[]).includes(name))
+    throw new Error(`usage: relay key <session id or name> <${KEY_NAMES.join("|")}>`);
+  const sessionId = await findSession(target, false);
+  const res = await admin<KeyResult>("session.key", { sessionId, key: name });
+  console.log(`pressed ${name} via ${res.via}`);
+}
+
 async function send(args: string[]): Promise<void> {
   // --attach <file> (repeatable, anywhere after the session): uploaded like the phone does, then sent with the text.
   const files: string[] = [];
@@ -803,14 +837,7 @@ async function send(args: string[]): Promise<void> {
   const [target, ...words] = rest;
   if (!target || (!words.length && !files.length))
     throw new Error("usage: relay send <session id or name> [--attach <file>]… [text]");
-  const named = (list: Session[]) =>
-    list.filter((s) => s.id.startsWith(target) || s.name === target || s.name?.startsWith(target));
-  // A chat with no terminal is found too, but only when no live session answers to the name.
-  let matches = named(await admin<Session[]>("sessions.list"));
-  if (matches.length === 0) matches = named(await admin<Session[]>("sessions.list", { includeEnded: true }));
-  if (matches.length !== 1)
-    throw new Error(matches.length ? "ambiguous session; use more of the id" : "no such session");
-  const sessionId = matches[0]?.id as string;
+  const sessionId = await findSession(target, true);
   const attachments: string[] = [];
   for (const file of files) attachments.push((await uploadAttachment(sessionId, file)).id);
   const text = words.join(" ");
@@ -924,6 +951,10 @@ async function main(argv: string[]): Promise<void> {
       return answer(args);
     case "send":
       return send(args);
+    case "stop":
+      return stop(args);
+    case "key":
+      return key(args);
     case "tail":
       return tail(args);
     case "presence": {

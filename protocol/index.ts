@@ -570,6 +570,11 @@ export const InterruptVia = z.enum([
 ]);
 export type InterruptVia = z.infer<typeof InterruptVia>;
 
+export const KEY_NAMES = ["escape", "enter", "up", "down", "shiftTab", "x", "stash", "clear"] as const;
+
+export const KeyResult = z.object({ via: InterruptVia });
+export type KeyResult = z.infer<typeof KeyResult>;
+
 export const InterruptResult = z.object({
   via: InterruptVia,
   /** The stopped turn, once the helper saw it end (within a few seconds); null otherwise. */
@@ -1133,6 +1138,11 @@ export const RpcSchemas = {
     sessionId: z.string(),
     /** As in `session.send`. */
     cmdId: CmdId.optional(),
+  }),
+  /** Presses one key in the session's terminal. Only `relay key` at the Mac may call it; a phone gets unauthorized. Result: KeyResult. Errors: not_found, unauthorized, unavailable. */
+  "session.key": z.object({
+    sessionId: z.string(),
+    key: z.enum(KEY_NAMES),
   }),
   /** Stops one background shell from `Session.background` through Claude Code's `/tasks` list at the computer. Result: BackgroundStopResult. Errors: not_found (no such session). */
   "session.stopBackground": z.object({
