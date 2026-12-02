@@ -335,6 +335,24 @@ describe("telling the helper", () => {
     return { calls, stop: () => server.stop(true) };
   }
 
+  test("a helper that starts after claude hears the offer, and the session takes typed replies", async () => {
+    const t = setup();
+    const w = t.start([]);
+    expect(await t.waitFor(() => t.route() !== null)).toBe(true);
+    const helper = fakeHelper(t.home);
+    try {
+      expect(await t.waitFor(() => helper.calls.some((c) => c.path === "/pty/register"), 10_000)).toBe(true);
+      const offer = helper.calls.find((c) => c.path === "/pty/register");
+      expect(offer?.body.socket).toBe(t.route()?.socket);
+      expect(await t.ask({ text: "hello", pid: 1, force: true })).toEqual({ ok: true });
+      expect(await t.waitFor(() => t.keys().endsWith("\x1b[200~hello\x1b[201~\r"))).toBe(true);
+      w.type("/exit\r");
+      await w.proc.exited;
+    } finally {
+      helper.stop();
+    }
+  });
+
   test("a viewer's terminal is offered with its socket, token, process and command, and withdrawn at the end", async () => {
     const t = setup();
     const helper = fakeHelper(t.home);

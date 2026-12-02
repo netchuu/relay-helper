@@ -209,6 +209,12 @@ const inTerminal = (home: string, command: string, env: Record<string, string> =
 describe.skipIf(process.platform !== "darwin")(
   "the chain from the person's function to the real claude",
   () => {
+    test("the helper being stopped doesn't stop the wrap: claude runs inside Relay's terminal", async () => {
+      const c = chain({ helper: false });
+      await inTerminal(c.home, "claude hi");
+      expect(c.lines().at(-1)).toBe("real --append-system-prompt-file .claude/rules.md hi wrapped=yes");
+    }, 30_000);
+
     test("their flags reach the real claude, which runs inside Relay's terminal", async () => {
       const c = chain();
       try {
@@ -225,7 +231,6 @@ describe.skipIf(process.platform !== "darwin")(
     for (const [name, opts, env] of [
       ["RELAY_NO_WRAP is set", {}, { RELAY_NO_WRAP: "1" }],
       ["relay is missing", { relay: false }, {}],
-      ["the helper is stopped", { helper: false }, {}],
     ] as const) {
       test(`claude still starts when ${name}`, async () => {
         const c = chain(opts);
@@ -312,7 +317,7 @@ describe("relay doctor", () => {
       addShellBlocks(h.bin, ["zsh", "bash"], h.home);
     });
     expect(line).toContain("set up for zsh, bash");
-    expect(line).toContain("until the helper runs");
+    expect(line).toContain("once it starts");
   }, 30_000);
 
   test("RELAY_NO_WRAP in the shell is said", async () => {

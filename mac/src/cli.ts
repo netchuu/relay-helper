@@ -438,7 +438,7 @@ async function doctorTerminals(ok: (m: string) => void, warn: (m: string) => voi
     return warn(`new terminals: set up for ${shells.join(", ")}, but RELAY_NO_WRAP is set here`);
   if (!(await daemonAlive()))
     return warn(
-      `new terminals: set up for ${shells.join(", ")}; claude starts as usual until the helper runs`,
+      `new terminals: set up for ${shells.join(", ")}; the helper isn't running, so replies are typed in once it starts`,
     );
   ok(`new terminals: claude starts through Relay (${shells.join(", ")}), so replies are typed in`);
 }
