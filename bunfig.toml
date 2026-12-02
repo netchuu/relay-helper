@@ -1,2 +1,3 @@
 [test]
 root = "mac/test"
+preload = ["./mac/test/support/clean-env.ts"]
