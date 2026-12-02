@@ -13,9 +13,10 @@ const support = resolve(import.meta.dir, "support/local-worker.ts");
 const server = `
 const port = Number(process.argv[2]);
 const pidFile = process.argv[3];
-const child = Bun.spawn(["sh", "-c", "trap '' TERM; while :; do sleep 1; done"], { stdio: ["ignore", "ignore", "ignore"] });
+const child = Bun.spawn(["sh", "-c", "trap '' TERM; end=$(( $(date +%s) + 45 )); while [ $(date +%s) -lt $end ]; do sleep 1; done"], { stdio: ["ignore", "ignore", "ignore"] });
 await Bun.write(pidFile, String(process.pid) + " " + child.pid);
 Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response("ok") });
+setTimeout(() => process.exit(0), 45000);
 `;
 
 const runner = `
@@ -28,7 +29,7 @@ const w = await startLocalWorker({
   timeoutMs: 15000,
 });
 console.log("started " + w.proc.pid);
-setInterval(() => {}, 1000);
+setTimeout(() => process.exit(0), 45000);
 `;
 
 function alive(pid: number): boolean {

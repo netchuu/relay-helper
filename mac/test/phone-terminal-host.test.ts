@@ -121,7 +121,7 @@ describe("relay host", () => {
 const l = hostLauncher({ dir: ${JSON.stringify(t.home)}, self: [process.execPath, ${JSON.stringify(CLI)}] });
 const pane = await l.launch([${JSON.stringify(t.bin)}, "--session-id", "x"], ${JSON.stringify(t.dir)}, "restart1");
 console.log(JSON.stringify(pane));
-setInterval(() => {}, 1000);
+setTimeout(() => process.exit(0), 45000);
 `,
     );
     const daemon = Bun.spawn([process.execPath, script], {

@@ -64,7 +64,10 @@ describe("starting the local Worker", () => {
     const error = await startLocalWorker({
       cloudDir: dir,
       stateDir: join(dir, "silent"),
-      command: standIn("silent", `console.log("⎔ Starting local server..."); setInterval(() => {}, 1000);`),
+      command: standIn(
+        "silent",
+        `console.log("⎔ Starting local server..."); setTimeout(() => process.exit(0), 45000);`,
+      ),
       timeoutMs: 8000,
     }).catch((e: Error) => e);
     const message = (error as Error).message;
