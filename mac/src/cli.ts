@@ -63,10 +63,12 @@ import {
   zedLabel,
   zedSettingsPaths,
 } from "./integrations/zed.ts";
+import { claudeResolvesToShim } from "./integrations/zedShim.ts";
 import { run } from "./platform/exec.ts";
 import { platform } from "./platform/index.ts";
 import { runAttach } from "./shell/ptyAttach.ts";
 import { runHost } from "./shell/ptyHost.ts";
+import { userShell } from "./shell/ptyShell.ts";
 import { runWrap } from "./shell/ptyWrap.ts";
 import { runShell } from "./shell/shellMain.ts";
 import {
@@ -276,13 +278,25 @@ async function install(args: string[]): Promise<void> {
     saveConfig({ settingsPath: settingsPath === DEFAULT_SETTINGS ? undefined : settingsPath });
   console.log(`• hooks installed in ${settingsPath}${backup ? ` (backup: ${backup})` : ""}`);
 
-  // 4. Zed's terminal has no outside way to type into it: start it through `relay shell` instead, so
-  //    replies from the phone arrive as typed input there. New Zed terminal tabs pick it up.
+  // 4b. `claude` in every new terminal starts through Relay: a program in ~/.relay/bin, first in PATH.
+  await setUpTerminals();
+
+  // 5a. Zed's terminal starts a login shell, so the shim is found there too; `relay shell` is only the
+  //     fallback for a Zed whose shell doesn't reach it, and an entry left from before goes once it does.
+  const shimReaches = await claudeResolvesToShim({ shell: userShell(), home: homedir(), shim: WRAP_BIN });
   const useZed = zedChoice(config.zed, { noZed: parsed.flags.has("--no-zed"), fromUpdate, fromPair });
   if (!dryRun && !fromUpdate && !fromPair && config.zed !== useZed) saveConfig({ zed: useZed });
-  for (const zedPath of useZed ? zedSettingsPaths() : []) {
+  for (const zedPath of useZed || shimReaches ? zedSettingsPaths() : []) {
     const name = zedLabel(zedPath);
     try {
+      if (shimReaches) {
+        const { backup: zedBackup } = writeZedSettings(zedPath, removeRelayShell);
+        if (zedBackup)
+          console.log(
+            `• ${name}: terminal back to your normal shell, claude starts through Relay there (backup: ${zedBackup})`,
+          );
+        continue;
+      }
       const { state, backup: zedBackup } = writeZedSettings(zedPath, (t) => addRelayShell(t, RELAY_BIN));
       if (state === "ours")
         console.log(
@@ -296,9 +310,6 @@ async function install(args: string[]): Promise<void> {
       console.log(`⚠️  ${name}: couldn't update ${zedPath} (${(err as Error).message}); left as is`);
     }
   }
-
-  // 4b. `claude` in every new terminal starts through Relay: a program in ~/.relay/bin, first in PATH.
-  await setUpTerminals();
 
   // The service asks macOS for Accessibility once when the Claude desktop app is installed (see below); say so.
   const claudeApp = process.platform === "darwin" && (desktopInstalled() || ideInstalled());
@@ -545,13 +556,23 @@ async function doctor(): Promise<void> {
         "presence: can't tell whether you're at this computer, so you count as away and every prompt goes to the phone. `relay presence here|away` overrides it",
       )
     : ok(`presence: idle ${Math.round(reading.idleSeconds)}s${lock} (from ${reading.source})`);
-  for (const zedPath of zedSettingsPaths()) {
+  const zedPaths = zedSettingsPaths();
+  const shimReaches =
+    zedPaths.length > 0 &&
+    (await claudeResolvesToShim({ shell: userShell(), home: homedir(), shim: WRAP_BIN }));
+  for (const zedPath of zedPaths) {
     const name = zedLabel(zedPath);
     const state = existsSync(zedPath) ? shellState(await Bun.file(zedPath).text()) : "none";
     if (flatpakNoEscape(zedPath))
       warn(
         `${name}: ZED_FLATPAK_NO_ESCAPE keeps Zed in its sandbox, so its terminal can't start \`relay shell\`; replies there arrive as a message from another session`,
       );
+    else if (shimReaches && state === "ours")
+      warn(
+        `${name}: claude starts through Relay in its terminal; \`relay install\` drops the old \`relay shell\` entry`,
+      );
+    else if (shimReaches && state === "none")
+      ok(`${name}: claude in its terminal starts through Relay, so replies are typed in`);
     else if (state === "ours")
       ok(`${name}: terminal starts through \`relay shell\`, so replies are typed in`);
     else if (state === "custom")
