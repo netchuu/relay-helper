@@ -65,6 +65,7 @@ import {
 } from "./integrations/zed.ts";
 import { claudeResolvesToShim } from "./integrations/zedShim.ts";
 import { run } from "./platform/exec.ts";
+import { launcherOf, snapshotProcs } from "./platform/foreground.ts";
 import { platform } from "./platform/index.ts";
 import { runAttach } from "./shell/ptyAttach.ts";
 import { runHost } from "./shell/ptyHost.ts";
@@ -461,25 +462,37 @@ async function doctorTerminals(ok: (m: string) => void, warn: (m: string) => voi
   ok(`new terminals: claude starts through Relay (${shells.join(", ")}), so replies are typed in`);
 }
 
+function launcherAdvice(launchers: Set<string>): string {
+  if (launchers.size === 0) return "";
+  const names = [...launchers].join(", ");
+  return `. ${names} starts claude itself: run \`relay install\`, then start these sessions again in a new terminal`;
+}
+
 async function doctorTyping(ok: (m: string) => void, warn: (m: string) => void): Promise<void> {
   if (!existsSync(paths.db)) return;
   try {
     const registry = new Registry(openDb(paths.db), new EventLog(openDb(":memory:")));
     const without: string[] = [];
+    const launchers = new Set<string>();
+    const procs = await snapshotProcs();
     const lines: string[] = [];
     for (const s of registry.list()) {
       if (s.kind === "background" || !s.pid) continue;
       const label = `${s.name ?? s.project} (${s.id.slice(0, 8)})`;
       const route = (await typingRouteFor(s)) ?? appRouteOf(s);
       if (route) lines.push(`${label}: ${route}`);
-      else without.push(label);
+      else {
+        const launcher = launcherOf(procs, s.pid);
+        without.push(launcher ? `${label} under ${launcher}` : label);
+        if (launcher) launchers.add(launcher);
+      }
     }
     const kitty = kittyDoctorNote(registry.list());
     if (kitty) warn(kitty);
     for (const line of lines) ok(`typing: ${line}`);
     if (without.length)
       warn(
-        `typing: no terminal found for ${without.join(", ")}; messages from the phone reach these as notes`,
+        `typing: no terminal found for ${without.join(", ")}; messages from the phone reach these as notes${launcherAdvice(launchers)}`,
       );
     if (!lines.length && !without.length) ok("typing: no running sessions");
   } catch {

@@ -8,7 +8,7 @@ import {
   ttyOf,
   wrapperTtysOf,
 } from "../src/daemon/inject.ts";
-import { inFront, parseProcs } from "../src/platform/foreground.ts";
+import { inFront, launcherOf, parseProcs } from "../src/platform/foreground.ts";
 import type { TabView } from "../src/platform/types.ts";
 import { inbox, opts, PROMPT, sessionWith } from "./support/terminals.ts";
 import { waitFor } from "./support/wait.ts";
@@ -168,4 +168,9 @@ test("plain script: the shell it opens on Claude's pty is walked through", async
     { tty: "/dev/ttys013", by: "parent script" },
   ]);
   expect(inFront(procs, 4242, "/dev/ttys013")).toBe(true);
+});
+
+test("the launcher a session runs under is named, and none for a plain shell", () => {
+  expect(launcherOf(tree(), 4242)).toBe("sd-wrap");
+  expect(launcherOf(tree(), 4000)).toBeNull();
 });

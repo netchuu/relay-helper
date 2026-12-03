@@ -94,6 +94,13 @@ export function wrapperTtys(procs: Proc[], pid: number): { tty: string; by: stri
   return out;
 }
 
+/** The program that started `pid` on a pty of its own (`sd-wrap`, `script`), or null when a shell did. */
+export function launcherOf(procs: Proc[], pid: number): string | null {
+  const me = procs.find((p) => p.pid === pid);
+  const wrapper = me && wrapperChain(procs, me)[0];
+  return wrapper ? (wrapper.command.split(/\s/)[0]?.split("/").pop() ?? null) : null;
+}
+
 const PS_TTY_NAME = /^(ttys\d+|pts\/\d+|tty\d+)$/;
 
 /** Whether the wrapper chain is what is in front of terminal `name` (`fg` its foreground group) and Claude Code in front of its own. */

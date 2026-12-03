@@ -18,23 +18,32 @@ export type ShellName = "zsh" | "bash" | "fish";
 
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** Puts `dir` first in PATH unless it already is. Written last in each rc file, after the person's own PATH lines. */
+/**
+ * Puts `dir` first in PATH unless it already is. Written last in each rc file, after the person's own PATH lines.
+ * Corral's sd-wrap looks in ~/.local/bin before PATH and takes SD_CLAUDE_BIN over both, so that points at the shim.
+ */
 export function posixBlock(dir: string): string {
   const d = quote(dir);
+  const shim = quote(join(dir, "claude"));
   return `${BLOCK_START}
 case ":$PATH:" in
   ":"${d}":"*) ;;
   *) PATH=${d}":$PATH"; export PATH ;;
 esac
+if [ -z "$SD_CLAUDE_BIN" ] && [ -x ${shim} ]; then SD_CLAUDE_BIN=${shim}; export SD_CLAUDE_BIN; fi
 ${BLOCK_END}
 `;
 }
 
 export function fishBlock(dir: string): string {
   const d = quote(dir);
+  const shim = quote(join(dir, "claude"));
   return `${BLOCK_START}
 if test "$PATH[1]" != ${d}
     set -gx PATH ${d} (string match -v -- ${d} $PATH)
+end
+if not set -q SD_CLAUDE_BIN; and test -x ${shim}
+    set -gx SD_CLAUDE_BIN ${shim}
 end
 ${BLOCK_END}
 `;
