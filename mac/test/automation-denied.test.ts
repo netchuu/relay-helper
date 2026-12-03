@@ -6,6 +6,7 @@ import {
   deniedAutomation,
   isAutomationDenial,
   keyIntoTerminalApp,
+  setProcsForTests,
   typeIntoTerminalApp,
 } from "../src/platform/darwin.ts";
 
@@ -24,7 +25,20 @@ function fakeOsascript(stdout: string, stderr: string): void {
 
 const denied = "execution error: Not authorized to send Apple events to iTerm. (-1743)";
 
-beforeEach(() => fakeOsascript("ok", ""));
+beforeEach(() => {
+  fakeOsascript("ok", "");
+  setProcsForTests(async () => [
+    {
+      pid: 10,
+      ppid: 1,
+      pgid: 10,
+      tpgid: 0,
+      tty: "??",
+      command: "/Applications/iTerm.app/Contents/MacOS/iTerm2",
+    },
+  ]);
+});
+afterAll(() => setProcsForTests(null));
 
 test("an Automation denial is recognised by its error number or its text", () => {
   expect(isAutomationDenial(denied)).toBe(true);

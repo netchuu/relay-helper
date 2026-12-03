@@ -67,6 +67,7 @@ import { claudeResolvesToShim } from "./integrations/zedShim.ts";
 import { run } from "./platform/exec.ts";
 import { launcherOf, snapshotProcs } from "./platform/foreground.ts";
 import { platform } from "./platform/index.ts";
+import { duplicateIterms } from "./platform/itermInstance.ts";
 import { runAttach } from "./shell/ptyAttach.ts";
 import { runHost } from "./shell/ptyHost.ts";
 import { userShell } from "./shell/ptyShell.ts";
@@ -630,6 +631,13 @@ async function doctor(): Promise<void> {
     warn(
       "iTerm: not allowed. Replies to sessions in iTerm arrive marked as from another session. To fix: System Settings → Privacy & Security → Automation → relay → turn on iTerm",
     );
+  if (process.platform === "darwin") {
+    const copies = duplicateIterms(await snapshotProcs());
+    if (copies.length)
+      warn(
+        `iTerm: ${copies.length} copies are running (${copies.join(", ")}). Relay types into the one that owns each tab, but quit the one you don't use`,
+      );
+  }
   await doctorTerminals(ok, warn);
   await doctorTyping(ok, warn);
   const tmux = await sh(["tmux", "-V"]);

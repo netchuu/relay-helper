@@ -350,28 +350,31 @@ shift
 exec "\${SD_CLAUDE_BIN:-$HOME/.local/bin/claude}" "$@"
 `;
 
-describe.skipIf(!hasZsh)("a launcher that starts claude without searching PATH", () => {
-  const start = async (before = "") => {
-    const c = chain();
-    const zshenv = join(c.home, ".zshenv");
-    writeFileSync(zshenv, before + readFileSync(zshenv, "utf8"));
-    const launcher = join(c.home, "sd-launch");
-    writeFileSync(launcher, LAUNCHER);
-    chmodSync(launcher, 0o755);
-    try {
-      await inTerminal(c.home, `${launcher} claude hi`);
-      return c.lines();
-    } finally {
-      c.stop();
-    }
-  };
+describe.skipIf(!hasZsh || process.platform !== "darwin")(
+  "a launcher that starts claude without searching PATH",
+  () => {
+    const start = async (before = "") => {
+      const c = chain();
+      const zshenv = join(c.home, ".zshenv");
+      writeFileSync(zshenv, before + readFileSync(zshenv, "utf8"));
+      const launcher = join(c.home, "sd-launch");
+      writeFileSync(launcher, LAUNCHER);
+      chmodSync(launcher, 0o755);
+      try {
+        await inTerminal(c.home, `${launcher} claude hi`);
+        return c.lines();
+      } finally {
+        c.stop();
+      }
+    };
 
-  test("reaches Relay's program, so claude runs inside Relay's terminal", async () => {
-    expect(await start()).toEqual(["real hi wrapped=yes"]);
-  }, 30_000);
+    test("reaches Relay's program, so claude runs inside Relay's terminal", async () => {
+      expect(await start()).toEqual(["real hi wrapped=yes"]);
+    }, 30_000);
 
-  test("a SD_CLAUDE_BIN the person set stays", async () => {
-    const lines = await start('export SD_CLAUDE_BIN="$HOME/.local/bin/claude"\n');
-    expect(lines).toEqual(["real hi wrapped="]);
-  }, 30_000);
-});
+    test("a SD_CLAUDE_BIN the person set stays", async () => {
+      const lines = await start('export SD_CLAUDE_BIN="$HOME/.local/bin/claude"\n');
+      expect(lines).toEqual(["real hi wrapped="]);
+    }, 30_000);
+  },
+);

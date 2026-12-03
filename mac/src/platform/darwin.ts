@@ -5,6 +5,8 @@ import { log } from "../log.ts";
 import { KEY_BYTES, type KeyName } from "../shell/ptyKeys.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { type Runner, run } from "./exec.ts";
+import { type Proc, snapshotProcs } from "./foreground.ts";
+import { itermFor } from "./itermInstance.ts";
 import { readInputIdleSeconds, readKeyIdleSeconds } from "./keyIdle.ts";
 import type {
   Platform,
@@ -156,10 +158,12 @@ export function asTyped(text: string): string {
 /** AppleScript with tty and text passed as arguments, never interpolated; only for apps already running. */
 const SCRIPTS: Record<TypingRoute, string> = {
   iterm: `on run argv
-  set targetTty to item 1 of argv
-  set msg to item 2 of argv
-  if application id "com.googlecode.iterm2" is not running then return "no-app"
-  tell application id "com.googlecode.iterm2"
+  set targetTty to item 2 of argv
+  set msg to item 3 of argv
+  set appPath to item 1 of argv
+  if application appPath is not running then return "no-app"
+  using terms from application id "com.googlecode.iterm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -173,6 +177,7 @@ const SCRIPTS: Record<TypingRoute, string> = {
       end repeat
     end repeat
   end tell
+  end using terms from
   return "not-found"
 end run`,
 };
@@ -180,9 +185,11 @@ end run`,
 /** Looks at one tab: "front" or "back" on the first line, then its visible text; "no-app" or "not-found". */
 export const PEEK_SCRIPTS: Record<TypingRoute, string> = {
   iterm: `on run argv
-  set targetTty to item 1 of argv
-  if application id "com.googlecode.iterm2" is not running then return "no-app"
-  tell application id "com.googlecode.iterm2"
+  set targetTty to item 2 of argv
+  set appPath to item 1 of argv
+  if application appPath is not running then return "no-app"
+  using terms from application id "com.googlecode.iterm2"
+  tell application appPath
     set place to "back"
     if frontmost then
       try
@@ -203,6 +210,7 @@ export const PEEK_SCRIPTS: Record<TypingRoute, string> = {
       end repeat
     end repeat
   end tell
+  end using terms from
   return "not-found"
 end run`,
 };
@@ -236,8 +244,30 @@ function noteAutomation(app: TypingRoute, err: string, succeeded: boolean): void
   } else if (succeeded) automationDenied.delete(app);
 }
 
+let readProcs: () => Promise<Proc[]> = snapshotProcs;
+
+/** Tests give the process table the instance choice reads. */
+export function setProcsForTests(read: (() => Promise<Proc[]>) | null): void {
+  readProcs = read ?? snapshotProcs;
+}
+
+/** Where the AppleScript goes: the iTerm2 copy that owns `tty`, never whichever one LaunchServices picks. */
+export async function appTargetFor(
+  tty: string,
+  procs: () => Promise<Proc[]> = readProcs,
+): Promise<string | "no-app" | null> {
+  const choice = itermFor(await procs(), tty);
+  if ("app" in choice) return choice.app;
+  if ("none" in choice) return "no-app";
+  log.info("several iTerm2 copies run, none owns the tab", { tty, apps: choice.ambiguous });
+  return null;
+}
+
 export async function peekTerminalApp(app: TypingRoute, tty: string): Promise<TabView | null> {
-  const res = await run(["osascript", "-e", PEEK_SCRIPTS[app], tty], { timeoutMs: 10_000 });
+  const target = await appTargetFor(tty);
+  if (target === null) return null;
+  if (target === "no-app") return null;
+  const res = await run(["osascript", "-e", PEEK_SCRIPTS[app], target, tty], { timeoutMs: 10_000 });
   const view = parsePeek(res.out);
   noteAutomation(app, res.err, view !== null);
   if (!view)
@@ -250,7 +280,9 @@ export async function peekTerminalApp(app: TypingRoute, tty: string): Promise<Ta
 }
 
 export async function typeIntoTerminalApp(app: TypingRoute, tty: string, text: string): Promise<boolean> {
-  const res = await run(["osascript", "-e", SCRIPTS[app], tty, asTyped(text)], { timeoutMs: 10_000 });
+  const target = await appTargetFor(tty);
+  if (target === null || target === "no-app") return false;
+  const res = await run(["osascript", "-e", SCRIPTS[app], target, tty, asTyped(text)], { timeoutMs: 10_000 });
   noteAutomation(app, res.err, res.out === "ok");
   if (res.out !== "ok")
     log.info("typing failed", { app, result: res.out || null, error: res.err.slice(0, 200) || null });
@@ -261,9 +293,11 @@ export async function typeIntoTerminalApp(app: TypingRoute, tty: string, text: s
 export function itermKeyScript(key: KeyName): string {
   const bytes = [...KEY_BYTES[key]].map((c) => `(character id ${c.charCodeAt(0)})`).join(" & ");
   return `on run argv
-  set targetTty to item 1 of argv
-  if application id "com.googlecode.iterm2" is not running then return "no-app"
-  tell application id "com.googlecode.iterm2"
+  set targetTty to item 2 of argv
+  set appPath to item 1 of argv
+  if application appPath is not running then return "no-app"
+  using terms from application id "com.googlecode.iterm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -275,6 +309,7 @@ export function itermKeyScript(key: KeyName): string {
       end repeat
     end repeat
   end tell
+  end using terms from
   return "not-found"
 end run`;
 }
@@ -282,9 +317,11 @@ end run`;
 /** Enter alone, for a typed message that sat unsent: `write text ""` is a bare Return. */
 export const ENTER_SCRIPTS: Record<TypingRoute, string> = {
   iterm: `on run argv
-  set targetTty to item 1 of argv
-  if application id "com.googlecode.iterm2" is not running then return "no-app"
-  tell application id "com.googlecode.iterm2"
+  set targetTty to item 2 of argv
+  set appPath to item 1 of argv
+  if application appPath is not running then return "no-app"
+  using terms from application id "com.googlecode.iterm2"
+  tell application appPath
     repeat with w in windows
       repeat with t in tabs of w
         repeat with s in sessions of t
@@ -296,6 +333,7 @@ export const ENTER_SCRIPTS: Record<TypingRoute, string> = {
       end repeat
     end repeat
   end tell
+  end using terms from
   return "not-found"
 end run`,
 };
@@ -303,7 +341,9 @@ end run`,
 export async function keyIntoTerminalApp(app: TypingRoute, tty: string, key: KeyName): Promise<boolean> {
   if (key !== "enter" && app !== "iterm") return false;
   const script = key === "enter" ? ENTER_SCRIPTS[app] : itermKeyScript(key);
-  const res = await run(["osascript", "-e", script, tty], { timeoutMs: 10_000 });
+  const target = await appTargetFor(tty);
+  if (target === null || target === "no-app") return false;
+  const res = await run(["osascript", "-e", script, target, tty], { timeoutMs: 10_000 });
   noteAutomation(app, res.err, res.out === "ok");
   if (res.out !== "ok")
     log.info("key skipped", { app, key, result: res.out || null, error: res.err.slice(0, 200) || null });
