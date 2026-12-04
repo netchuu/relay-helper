@@ -20,10 +20,12 @@ import {
   notePutBack,
   postToInbox,
   pressEscape,
+  readScreen,
   STOP_MESSAGE,
   STOP_TEXT,
 } from "./inject.ts";
 import { finishedMessages, type MessageTracker, messagesJson, turnMessageFields } from "./messages.ts";
+import { promptTextRead } from "./promptLine.ts";
 import { redact } from "./redact.ts";
 import type { Registry } from "./registry.ts";
 import { compact } from "./render.ts";
@@ -98,6 +100,19 @@ export interface StopDeps {
   messages?: MessageTracker;
   /** Replies Claude Code holds at the Mac (held-replies): a stop message held there has stopped nothing. */
   held?: HeldReplies;
+  /** The session's terminal screen; tests give a fixed one. */
+  screen?: (session: NonNullable<ReturnType<Registry["get"]>>) => Promise<string | null | undefined>;
+}
+
+const bare = (t: string) => t.replace(/\s+/g, "");
+
+/** The prompt line holds the turn's own prompt: a long one may show only its start (wrapped, or pasted text folded). */
+export function promptIsBack(screen: string, prompt: string): boolean {
+  const box = bare(promptTextRead(screen) ?? "");
+  const own = bare(prompt);
+  if (!box || !own) return false;
+  const head = box.replace(/\[Pastedtext#\d+.*$/, "");
+  return box === own || (head.length >= 12 && own.startsWith(head));
 }
 
 interface Timing {
@@ -232,6 +247,8 @@ export class TurnStopper {
     const route = await pressEscape(fresh, this.keys);
     if (route) {
       const seen = open ? await this.confirm(sessionId, open, this.t.markerMs) : null;
+      if (open && seen && !seen.ended && (await this.putBackOnScreen(fresh, open)))
+        return done(route, open.id, false, true);
       if (seen && !seen.ended) log.warn("no turn end after Esc", { sessionId, turnId: open?.id });
       if (open && (seen?.turnId || seen?.putBack)) notePutBack(sessionId, open.prompt);
       return done(route, seen?.turnId ?? null, false, seen?.putBack === true);
@@ -256,6 +273,23 @@ export class TurnStopper {
     }
 
     throw new StopError("unavailable", "Relay has no way to reach this session");
+  }
+
+  /**
+   * Esc cancelled a request that had no answer yet: the prompt is back in the box, but Claude Code may still report
+   * the session busy and fire no Stop hook, so only the screen shows it. Ends the turn as put back.
+   */
+  private async putBackOnScreen(
+    session: NonNullable<ReturnType<Registry["get"]>>,
+    open: OpenTurn,
+  ): Promise<boolean> {
+    if (!open.prompt) return false;
+    const screen = await (this.d.screen ?? ((s) => readScreen(s)))(session).catch(() => null);
+    if (!screen || !promptIsBack(screen, open.prompt)) return false;
+    const row = this.leftoverRows(session.id).find((r) => r.id === open.id);
+    if (!row || !this.settle(row, [session.id], 0)?.putBack) return false;
+    this.d.registry.turnPutBack(session.id);
+    return true;
   }
 
   /** A new message is new work: the next Stop is its own, not a repeat of the last one. */

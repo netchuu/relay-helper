@@ -690,6 +690,12 @@ export class Registry {
   /** Called whenever a session becomes ended, whoever ended it. */
   onEnded?: (id: string) => void;
 
+  /** Esc put the turn's prompt back in the box: the turn is over even while Claude Code still reports busy. */
+  turnPutBack(id: string): void {
+    this.ledger?.hook(id, "Stop");
+    this.setStatus(id, "idle");
+  }
+
   setStatus(
     id: string,
     status: SessionStatus,
