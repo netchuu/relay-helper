@@ -177,19 +177,19 @@ function keepAlive(clock: FakeClock, s: FakeSocket, ms: number) {
   }
 }
 
-test("backoff: 0.5 s doubling to 5 s after fast failures, cap 15 s otherwise, jitter inside the cap", () => {
+test("backoff: 0.5 s doubling to 5 s after fast failures, 1 s doubling to 5 s otherwise, jitter inside the cap", () => {
   // jitter 1 = the top of the range, 0 = the bottom (60%)
   expect([0, 1, 2, 3, 4, 5, 9].map((n) => backoffDelay(n, true, 1))).toEqual([
     500, 1000, 2000, 4000, 5000, 5000, 5000,
   ]);
   expect([0, 1, 2, 3, 4, 5, 9].map((n) => backoffDelay(n, false, 1))).toEqual([
-    1000, 2000, 4000, 8000, 15000, 15000, 15000,
+    1000, 2000, 4000, 5000, 5000, 5000, 5000,
   ]);
   for (let i = 0; i < 200; i++) {
     const j = Math.random();
     for (const n of [0, 3, 12]) {
       expect(backoffDelay(n, true, j)).toBeLessThanOrEqual(5000);
-      expect(backoffDelay(n, false, j)).toBeLessThanOrEqual(15000);
+      expect(backoffDelay(n, false, j)).toBeLessThanOrEqual(5000);
       expect(backoffDelay(n, true, j)).toBeGreaterThanOrEqual(0.6 * Math.min(5000, 500 * 2 ** n) - 1);
     }
   }
@@ -212,20 +212,84 @@ test("fast failures retry on the 0.5 s to 5 s schedule and reset on open", () =>
   expect(link.connected).toBe(true);
 });
 
-test("a slow failure (connect timeout) backs off from 1 s up to the 15 s cap", () => {
+test("attempts that time out get longer to open (8, 15, then 25 s) and back off from 1 s up to the 5 s cap", () => {
   const { clock, sockets, link } = setup({ random: () => 0.999 });
   current = link;
   link.start();
-  const seen: number[] = [];
+  const waited: number[] = [];
+  const paused: number[] = [];
   for (let i = 0; i < 6; i++) {
     const n = sockets.length;
-    clock.advance(8000); // connect timeout: 8 s
-    expect(sockets.at(n - 1)!.terminated).toBe(true);
+    const opened = clock.now();
+    while (!sockets.at(n - 1)!.terminated) clock.advance(100);
+    waited.push(clock.now() - opened);
     const from = clock.now();
     while (sockets.length === n) clock.advance(10);
-    seen.push(Math.round((clock.now() - from) / 100) * 100);
+    paused.push(Math.round((clock.now() - from) / 100) * 100);
   }
-  expect(seen).toEqual([1000, 2000, 4000, 8000, 15000, 15000]);
+  expect(waited).toEqual([8000, 15000, 25000, 25000, 25000, 25000]);
+  expect(paused).toEqual([1000, 2000, 4000, 5000, 5000, 5000]);
+});
+
+test("a handshake that takes 12 s on a slow network connects on the second attempt and stays up", () => {
+  const { clock, sockets, link } = setup({ random: () => 0.5 });
+  current = link;
+  link.start();
+  // The first attempt is cut off at 8 s; the second gets 15 s, so a 12 s handshake finishes.
+  clock.advance(8000);
+  expect(sockets[0]!.terminated).toBe(true);
+  while (sockets.length < 2) clock.advance(10);
+  clock.advance(12_000);
+  expect(sockets[1]!.terminated).toBe(false);
+  sockets[1]!.open();
+  expect(link.connected).toBe(true);
+  // An open resets the limit: the next attempt that never opens is cut off at 8 s again.
+  keepAlive(clock, sockets[1]!, 3000);
+  sockets[1]!.serverClose(1006);
+  while (sockets.length < 3) clock.advance(10);
+  const t0 = clock.now();
+  while (!sockets[2]!.terminated) clock.advance(100);
+  expect(clock.now() - t0).toBe(8000);
+});
+
+test("a network change after attempts timed out gives the next attempt the short timeout again", () => {
+  const { clock, sockets, link, net } = setup({ random: () => 0.5 });
+  current = link;
+  link.start();
+  for (let i = 0; i < 3; i++) {
+    const n = sockets.length;
+    while (!sockets.at(-1)!.terminated) clock.advance(100);
+    while (sockets.length === n) clock.advance(10);
+  }
+  const n = sockets.length;
+  net.v = "other wifi";
+  while (sockets.length === n) clock.advance(100);
+  const t0 = clock.now();
+  while (!sockets.at(-1)!.terminated) clock.advance(100);
+  expect(clock.now() - t0).toBe(8000);
+});
+
+test("a room whose pongs come up to 12 s late keeps the link", () => {
+  const { clock, sockets, link } = setup();
+  current = link;
+  link.start();
+  const s = sockets[0]!;
+  s.open();
+  // Pings go out every 5 s; each room pong arrives 12 s after the ping it answers.
+  const due: number[] = [];
+  let seen = 0;
+  for (let i = 0; i < 120; i++) {
+    clock.advance(1000);
+    const pings = s.sent.length;
+    for (; seen < pings; seen++) due.push(clock.now() + 12_000);
+    while (due.length && due[0]! <= clock.now()) {
+      due.shift();
+      s.pong();
+      s.roomPong();
+    }
+  }
+  expect(s.terminated).toBe(false);
+  expect(sockets.length).toBe(1);
 });
 
 test("the first retry after a link that had been up is immediate (under 250 ms) and attempt resets", () => {
@@ -252,8 +316,8 @@ test("a dead link (no pong) reconnects without a 2 s wait for onclose", () => {
   current = link;
   link.start();
   sockets[0]!.open();
-  // pings at 5 s and 10 s; the third tick finds two unanswered and drops
-  clock.advance(15_000);
+  // pings at 5, 10 and 15 s; the fourth tick finds three unanswered and drops
+  clock.advance(20_000);
   const droppedAt = clock.now();
   expect(sockets[0]!.terminated).toBe(true);
   expect(link.connected).toBe(false);
@@ -262,7 +326,7 @@ test("a dead link (no pong) reconnects without a 2 s wait for onclose", () => {
   expect(clock.now() - droppedAt).toBeLessThanOrEqual(250);
 });
 
-test("a room that never answers its control ping is dropped within three intervals of the first ping", () => {
+test("a room that never answers its control ping is dropped within four intervals of the first ping", () => {
   const { clock, sockets, link } = setup();
   current = link;
   link.start();
@@ -273,9 +337,9 @@ test("a room that never answers its control ping is dropped within three interva
     if (s.pings > 0) s.pong(); // the edge always answers
     if (s.terminated) break;
   }
-  // first ping at 5 s, dropped at 15 s: ping, one missed interval, second missed interval
+  // first ping at 5 s, dropped at 20 s: ping, then three missed intervals
   expect(s.terminated).toBe(true);
-  expect(s.sent.length).toBe(2);
+  expect(s.sent.length).toBe(3);
 });
 
 test("a room pong held up behind frames still going out does not drop the link", () => {
@@ -313,7 +377,7 @@ test("a late protocol pong while the room still answers keeps the link", () => {
   expect(link.connected).toBe(true);
 });
 
-test("a room that stops answering is dropped on the third keepalive tick, whatever the protocol pong does", () => {
+test("a room that stops answering is dropped within 20 s, whatever the protocol pong does", () => {
   const { clock, sockets, link } = setup();
   current = link;
   link.start();
@@ -332,7 +396,7 @@ test("a room that stops answering is dropped on the third keepalive tick, whatev
     s.pong();
   }
   expect(s.terminated).toBe(true);
-  expect(clock.now() - lastAnswer).toBeLessThanOrEqual(15_000);
+  expect(clock.now() - lastAnswer).toBeLessThanOrEqual(20_000);
 });
 
 test("a wake while connected reconnects at once", () => {

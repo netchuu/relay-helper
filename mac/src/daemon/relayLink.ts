@@ -28,8 +28,11 @@ interface Stream {
 const KEEPALIVE_MS = Number(process.env.RELAY_KEEPALIVE_MS) || 5_000;
 /** A slow uplink's rate (about 2 Mbps): bytes sent are assumed to leave at this speed or better. */
 const SLOW_UPLINK_BYTES_PER_SEC = 250_000;
-/** Longest an attempt may take to open; a stalled upgrade (phone hotspots) would otherwise never retry. */
-const CONNECT_TIMEOUT_MS = 8_000;
+/** Longest an attempt may take to open; a stalled upgrade (phone hotspots) would otherwise never retry. Each
+ * attempt that times out gives the next one longer: on a slow network TLS alone can take 6 s. */
+const CONNECT_TIMEOUTS_MS = [8_000, 15_000, 25_000];
+/** Room control pings left unanswered before the link is dropped: a link that is slow but working stays up. */
+const ROOM_MISSED_LIMIT = 3;
 /** The watchdog ticks this often; a tick that comes more than WAKE_JUMP_MS late means the machine slept. */
 const WATCHDOG_MS = 1_000;
 const WAKE_JUMP_MS = 5_000;
@@ -39,9 +42,10 @@ const NETWORK_POLL_MS = 2_000;
 const NETWORK_VERIFY_MS = 4_000;
 /** An attempt that fails sooner than this is a refused or unroutable connection, not a stalled one. */
 const FAST_FAIL_MS = 1_000;
-/** Backoff: 0.5 s doubling to 5 s after fast failures, 1 s doubling to 15 s otherwise; jitter stays inside the cap. */
+/** Backoff: 0.5 s doubling to 5 s after fast failures, 1 s doubling to 5 s otherwise; jitter stays inside the cap.
+ * A slow failure has already waited out its attempt, so a longer pause only delays the next one. */
 const FAST_BACKOFF = { base: 500, cap: 5_000 };
-const SLOW_BACKOFF = { base: 1_000, cap: 15_000 };
+const SLOW_BACKOFF = { base: 1_000, cap: 5_000 };
 /** The first retry after a link that had been up waits at most this long. */
 const REOPEN_MAX_MS = 250;
 /** After a reconnect, a stream the room doesn't open again within this time is gone (its phone left meanwhile). */
@@ -101,12 +105,14 @@ export class RelayLink {
   private inboxes = new Map<string, PieceInbox>();
   private stopped = false;
   private attempt = 0;
+  /** Attempts in a row that timed out before opening; picks the next attempt's timeout. */
+  private timeouts = 0;
   private timer: unknown = null;
   private keepalive: unknown = null;
   private watchdog: unknown = null;
   /** Ends the current attempt without scheduling a retry (the caller connects again). */
   private abandonCurrent: (() => void) | null = null;
-  /** Unanswered room control pings on this connection; the room must answer within two intervals. */
+  /** Unanswered room control pings on this connection; the room must answer within ROOM_MISSED_LIMIT intervals. */
   private roomMissed = 0;
   private awaitingRoomPong = false;
   private verifyTimer: unknown = null;
@@ -133,6 +139,7 @@ export class RelayLink {
 
   start(): void {
     this.stopped = false;
+    this.timeouts = 0;
     this.startWatchdog();
     this.connect();
   }
@@ -218,6 +225,8 @@ export class RelayLink {
     }
     this.abandonCurrent?.();
     this.attempt = 0;
+    // A new network or a wake starts over: the slow network the longer timeouts were for may be gone.
+    this.timeouts = 0;
     this.connect();
   }
 
@@ -236,6 +245,8 @@ export class RelayLink {
     this.ws = ws;
 
     const startedAt = this.clock.now();
+    const connectTimeout =
+      this.opts.connectTimeoutMs ?? CONNECT_TIMEOUTS_MS[this.timeouts] ?? CONNECT_TIMEOUTS_MS.at(-1) ?? 8_000;
     let wasUp = false;
     let lastError = "";
     let closed = false;
@@ -280,14 +291,15 @@ export class RelayLink {
     const openTimer = this.clock.setTimeout(() => {
       if (ws.readyState !== WebSocket.CONNECTING) return;
       lastError ||= "connect timeout";
-      log.info("relay connection attempt timed out; retrying");
+      this.timeouts++;
+      log.info("relay connection attempt timed out; retrying", { afterMs: connectTimeout });
       try {
         ws.terminate();
       } catch {
         // never opened
       }
       onClosed(1006);
-    }, this.opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS);
+    }, connectTimeout);
 
     ws.onopen = () => {
       // Opened after the attempt was given up: a newer attempt owns the connection now.
@@ -301,6 +313,7 @@ export class RelayLink {
       }
       this.clock.clearTimeout(openTimer);
       this.attempt = 0;
+      this.timeouts = 0;
       wasUp = true;
       log.info("relay connected", { room: this.identity.macId });
       this.expectReopen();
@@ -343,7 +356,7 @@ export class RelayLink {
       // Bun reports bufferedAmount 0 while megabytes wait, so the bytes sent are counted instead.
       if (this.awaitingRoomPong && !(ws.bufferedAmount > 0) && this.pendingBytes() <= 0) this.roomMissed++;
       // The edge answers protocol pings itself, so a late one proves nothing; only the room's pong is the verdict.
-      if (this.roomMissed >= 2) {
+      if (this.roomMissed >= ROOM_MISSED_LIMIT) {
         log.info("relay connection went quiet; reconnecting", { missedPong: awaitingPong, roomSilent: true });
         this.stopKeepalive();
         drop();

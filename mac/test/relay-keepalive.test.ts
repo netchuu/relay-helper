@@ -202,12 +202,13 @@ async function reconnects(server: { peers: Peer[] }, clock: StepClock) {
   await waitFor(() => server.peers.length >= 2, 30_000, "a second connection");
 }
 
-test("a relay that never answers pings is dropped on the third interval, and the helper connects again", async () => {
+test("a relay that never answers pings is dropped on the fourth interval, and the helper connects again", async () => {
   const { server, clock, peer } = await connect(false, 0);
   await tick(clock, peer, 1);
   await tick(clock, peer, 2);
+  await tick(clock, peer, 3);
   await tick(clock, peer, "drop");
-  expect(peer.pings).toBe(2);
+  expect(peer.pings).toBe(3);
   await reconnects(server, clock);
 });
 
@@ -230,8 +231,9 @@ test("a room that answered the helper's control ping and then stops is dropped, 
   await tick(clock, peer, 2);
   await tick(clock, peer, 3);
   await tick(clock, peer, 4);
+  await tick(clock, peer, 5);
   await tick(clock, peer, "drop");
-  expect(peer.roomPings).toBe(4);
+  expect(peer.roomPings).toBe(5);
   await reconnects(server, clock);
 });
 
@@ -242,18 +244,20 @@ test("a room whose answers come an interval late and then stop is dropped all th
   await release(peer);
   await tick(clock, peer, 3);
   await tick(clock, peer, 4);
+  await tick(clock, peer, 5);
   await tick(clock, peer, "drop");
-  expect(peer.roomPings).toBe(4);
+  expect(peer.roomPings).toBe(5);
   await reconnects(server, clock);
 });
 
 // The room's pong is required from the first ping (an older Worker that never answers is dropped, not trusted),
-// within two intervals.
-test("a room that never answers a control ping is dropped on the third interval, though the edge pongs", async () => {
+// within three intervals.
+test("a room that never answers a control ping is dropped on the fourth interval, though the edge pongs", async () => {
   const { server, clock, peer } = await connect(true, 0);
   await tick(clock, peer, 1);
   await tick(clock, peer, 2);
+  await tick(clock, peer, 3);
   await tick(clock, peer, "drop");
-  expect(peer.roomPings).toBe(2);
+  expect(peer.roomPings).toBe(3);
   await reconnects(server, clock);
 });
