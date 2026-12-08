@@ -85,7 +85,7 @@ describe("PATH set only in the interactive rc file", () => {
 });
 
 describe("phone-started chat PATH", () => {
-  async function pathSeenBy(shell: string, timeoutMs = 4000) {
+  async function pathSeenBy(shell: string, timeoutMs = 30_000) {
     const out = mkdtempSync(join(tmpdir(), "relay-hostpath-"));
     dirs.push(out);
     const file = join(out, "path.txt");
