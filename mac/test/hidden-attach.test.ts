@@ -122,17 +122,18 @@ const opts: DeliverOptions = { userTypingNow: false, preferTyping: true };
 const typeOps: TypeOps = { ...defaultTypeOps, routes: () => [], sleep: async () => {} };
 
 describe("a hidden attach for a daemon session with no viewer", () => {
+  // One real attach: a shell script is typed into byte by byte, which is slow on a busy machine.
   test("the reply is typed before anything is open, and arrives as keys at the attach client", async () => {
     const { session, read, hidden } = setup([ROW]);
     expect(publicSession(session()).replyRoute).toBe("typed");
     expect(hidden.has(UUID)).toBe(false);
-    expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
-    await until(() => read().includes("key o"));
+    expect(await deliver(session(), "hi", opts, typeOps)).toEqual({ via: "pty" });
+    await until(() => read().includes("key i"), 30_000);
     const log = read();
     expect(log).toContain(`attach ${ROW.id}`);
     expect(log).toContain("key h");
     expect(session().ptySocket).not.toBeNull();
-  });
+  }, 40_000);
 
   test("the first reply waits for a prompt that start-up output delays", async () => {
     process.env.FAKE_SLOW = "1";

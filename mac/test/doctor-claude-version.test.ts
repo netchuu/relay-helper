@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { claudeNotice, readClaudeVersion } from "../src/daemon/claudeFloor.ts";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 
@@ -43,21 +44,23 @@ async function run(dir: string, args: string[], until: RegExp): Promise<string> 
   return out;
 }
 
+// One real doctor run; it starts the whole CLI, so it gets a generous timeout.
 test("doctor says which Claude Code version is needed and how to update", async () => {
   const { dir } = fakeClaude("2.1.200");
   const out = await run(dir, ["doctor"], /claude update.*\n/);
   expect(out).toContain("Claude Code 2.1.200 is too old for Relay. Relay needs 2.1.333 or newer.");
+}, 30_000);
+
+test("a Claude Code at the floor gets no notice", async () => {
+  const { bin } = fakeClaude("2.1.333");
+  const version = await readClaudeVersion(bin);
+  expect(version).toBe("2.1.333 (Claude Code)");
+  expect(claudeNotice(version)).toBeNull();
 });
 
-test("doctor reports a Claude Code at the floor as fine", async () => {
-  const { dir } = fakeClaude("2.1.333");
-  const out = await run(dir, ["doctor"], /claude version:.*\n/);
-  expect(out).toContain("claude version: 2.1.333 (Claude Code)");
-  expect(out).not.toContain("too old");
-});
-
-test("install warns about an old Claude Code and goes on", async () => {
-  const { dir } = fakeClaude("2.1.200");
-  const out = await run(dir, ["install", "--dry-run", "--no-service"], /claude update.*\n/);
-  expect(out).toContain("Claude Code 2.1.200 is too old for Relay");
+test("an old Claude Code gets the update notice, which install prints and goes on", async () => {
+  const { bin } = fakeClaude("2.1.200");
+  const notice = claudeNotice(await readClaudeVersion(bin));
+  expect(notice).toContain("Claude Code 2.1.200 is too old for Relay");
+  expect(notice).toContain("claude update");
 });

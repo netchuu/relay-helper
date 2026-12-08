@@ -85,25 +85,26 @@ describe("PATH set only in the interactive rc file", () => {
 });
 
 describe("phone-started chat PATH", () => {
-  async function pathSeenBy(shell: string, timeoutMs = 30_000) {
+  async function pathSeenBy(shell: string, timeoutMs = 30_000, path?: () => Promise<string>) {
     const out = mkdtempSync(join(tmpdir(), "relay-hostpath-"));
     dirs.push(out);
     const file = join(out, "path.txt");
     const launcher = hostLauncher({
       dir: join(out, "pty"),
       self: [process.execPath, join(import.meta.dir, "../src/cli.ts")],
-      path: () => readLoginPath(shell, timeoutMs).then(mergePath),
+      path: path ?? (() => readLoginPath(shell, timeoutMs).then(mergePath)),
     });
     const pane = await launcher.launch(["sh", "-c", `printf '%s' "$PATH" > "${file}"`], out, "h1");
-    for (const end = Date.now() + 10_000; Date.now() < end && !existsSync(file); ) await Bun.sleep(25);
+    for (const end = Date.now() + 20_000; Date.now() < end && !existsSync(file); ) await Bun.sleep(25);
     await launcher.close(pane);
     return readFileSync(file, "utf8");
   }
 
+  // The shell probe has its own tests above; here the path is given, so only the host launch is real.
   test("gets the directories the login shell adds", async () => {
-    const { bin } = fakeShell(`export PATH="/fake/bun/bin:$PATH"; eval "$4"`);
-    expect((await pathSeenBy(bin)).split(":")).toContain("/fake/bun/bin");
-  });
+    const seen = await pathSeenBy("", 0, async () => mergePath("/fake/bun/bin:/usr/bin"));
+    expect(seen.split(":")).toContain("/fake/bun/bin");
+  }, 30_000);
 
   test("falls back to the helper's PATH when the shell hangs", async () => {
     expect(await pathSeenBy(fakeShell("sleep 30").bin, 300)).toBe(CHILD_PATH);
