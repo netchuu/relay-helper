@@ -114,6 +114,14 @@ test("a chat in Relay's terminal that a hook reports elsewhere is moved, with it
   expect(registry.get("s")?.movedAt).not.toBeNull();
 });
 
+test("a host's first hook, naming only its socket, still makes the chat moved when resumed elsewhere", () => {
+  const { registry } = setup();
+  registry.touch("s", { env: hookEnv({ pty: "/h/pty/h-abc12345.sock", ptyToken: "t", claudePid: 10 }) });
+  expect(registry.channel("s")?.kind).toBe("host");
+  registry.touch("s", { env: hookEnv({ termProgram: "iTerm.app", claudePid: 20 }) });
+  expect(registry.channel("s")?.movedAt).not.toBeNull();
+});
+
 test("a new chat after /clear in Relay's terminal still counts as moved when resumed elsewhere", () => {
   const { registry } = setup();
   const pty = { pty: "/h/pty/h-abc12345.sock", ptyToken: "t", claudePid: 10 };

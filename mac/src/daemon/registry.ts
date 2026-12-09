@@ -15,6 +15,7 @@ import { axAllowed, desktopTitle } from "../integrations/claudeDesktop.ts";
 import { isIdeSessionSync } from "../integrations/ideExtension.ts";
 import { errMessage, log } from "../log.ts";
 import { processState, type SavedProcess, startTimeOf } from "../platform/processIdentity.ts";
+import { hostIdOf } from "../shell/ptyHost.ts";
 import { backgroundOf } from "./background.ts";
 import {
   addressOf,
@@ -599,7 +600,7 @@ export class Registry {
       address.hostId =
         prev?.address.ptySocket === address.ptySocket && prev.address.hostId
           ? prev.address.hostId
-          : this.hostIdOfSocket(address.ptySocket);
+          : (this.hostIdOfSocket(address.ptySocket) ?? hostIdOf(address.ptySocket));
     const wasRelays = prev?.address.hostId != null || leavingHelper;
     const movedAt = address.hostId ? null : wasRelays ? Date.now() : (prev?.movedAt ?? null);
     this.saveChannel(id, address, movedAt);
