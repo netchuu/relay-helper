@@ -141,6 +141,8 @@ async function startInTerminal(
   const { created } = opts.registry.touch(sessionId, {
     cwd,
     kind: "interactive",
+    // The phone opens the chat at once and reads its history before Claude Code's first hook names the file.
+    ...(opts.resumeId ? { transcript: chatFile(cwd, opts.resumeId) ?? undefined } : {}),
     env: { pty: pane.socket, ptyToken: pane.token, hostId: pane.id, claudePid: pane.pid },
   });
   if (parked) {

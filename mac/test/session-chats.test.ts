@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatList, ChatOpened, RpcSchemas } from "../../protocol/index.ts";
+import { chatFile } from "../src/daemon/chats.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { Registry } from "../src/daemon/registry.ts";
@@ -234,6 +235,13 @@ describe("session.openChat", () => {
     const session = registry.get(id(1));
     expect(session?.status).toBe("idle");
     expect(session?.ptySocket).toBe(PANE.socket);
+  });
+
+  test("the opened chat knows its file before any hook, so its history can be read", async () => {
+    chat(1, [user("Past", at(1)), assistant("ok", at(1))], at(1));
+    await call("session.openChat", { sessionId: "current", chatId: id(1) });
+    expect(registry.get(id(1))?.transcript).toBe(chatFile(cwd, id(1)));
+    expect(registry.get(id(1))?.transcript).toContain(`${id(1)}.jsonl`);
   });
 
   test("a chat that ended comes back as idle", async () => {
