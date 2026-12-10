@@ -19,17 +19,26 @@ export async function hostInfo(): Promise<HostInfo> {
   const stops = platform.name === "linux" ? {} : { canStopBackground: true, canStopBackgroundAgents: true };
   const notice = claudeNoticeText ? { claudeNotice: claudeNoticeText } : {};
   const capabilities = ["promptIdTurns", "rev", "resume", "phonePieces", "attachmentBody", "ledger"];
+  const update = updateInfo?.() ?? {};
   return canStartSessions
     ? {
         ...host,
         ...stops,
         ...notice,
+        ...update,
         capabilities,
         canStartSessions: true,
         canStartEmpty: true,
         canResumeChats: true,
       }
-    : { ...host, ...stops, ...notice, capabilities };
+    : { ...host, ...stops, ...notice, ...update, capabilities };
+}
+
+let updateInfo: (() => Pick<HostInfo, "version" | "latestVersion" | "canUpdate">) | null = null;
+
+/** The daemon says which version it is, the latest it knows of, and whether the phone may start an update. */
+export function setUpdateInfo(info: () => Pick<HostInfo, "version" | "latestVersion" | "canUpdate">): void {
+  updateInfo = info;
 }
 
 let canStartSessions = false;

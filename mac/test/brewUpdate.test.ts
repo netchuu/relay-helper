@@ -4,20 +4,32 @@ import { join } from "node:path";
 import {
   type BrewUpdateDeps,
   BrewUpdater,
+  brewRun,
   configCommand,
   DAY_MS,
   describeUpdates,
   findBrew,
+  joinOutput,
   readCheck,
   type UpdateCheck,
+  UpdateLock,
   writeCheck,
 } from "../src/daemon/brewUpdate.ts";
 
 const DIR = join(process.env.RELAY_TEST_ROOT ?? "/tmp", `relay-brewupdate-${process.pid}`);
 afterAll(() => rmSync(DIR, { recursive: true, force: true }));
 
+const CURRENT = '{"formulae":[],"casks":[]}';
+const NEWER =
+  '{"formulae":[{"name":"relay","installed_versions":["0.10.17"],"current_version":"0.10.18"}],"casks":[]}';
+
 function setup(
-  over: Partial<BrewUpdateDeps> & { outdated?: string; outdatedCode?: number; upgradeCode?: number } = {},
+  over: Partial<BrewUpdateDeps> & {
+    outdated?: string;
+    outdatedCode?: number;
+    outdatedErr?: string;
+    upgradeCode?: number;
+  } = {},
 ) {
   const cmds: string[][] = [];
   let saved: UpdateCheck | null = null;
@@ -26,7 +38,8 @@ function setup(
     brew: () => "/opt/homebrew/bin/brew",
     run: async (cmd) => {
       cmds.push(cmd);
-      if (cmd[1] === "outdated") return { code: over.outdatedCode ?? 0, out: over.outdated ?? "" };
+      if (cmd[1] === "outdated")
+        return { code: over.outdatedCode ?? 0, out: over.outdated ?? CURRENT, err: over.outdatedErr };
       return { code: over.upgradeCode ?? 0, out: "" };
     },
     busy: () => false,
@@ -42,48 +55,105 @@ function setup(
 }
 
 describe("daily Homebrew update", () => {
+  test("brew's notice on stderr doesn't break the JSON on stdout", async () => {
+    const fakeBrew = join(DIR, "fake-brew.sh");
+    mkdirSync(DIR, { recursive: true });
+    writeFileSync(
+      fakeBrew,
+      `#!/bin/sh\nif [ "$1" = outdated ]; then echo '==> Auto-updated Homebrew!' >&2; echo '${NEWER}'; exit 1; fi\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const t = setup({
+      brew: () => fakeBrew,
+      run: brewRun(async (cmd) => {
+        const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+        const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+        return { code: await p.exited, out, err };
+      }),
+    });
+    expect(await t.u.check()).toBe("newer");
+    expect(t.saved()?.latest).toBe("0.10.18");
+  });
+
+  test("brewRun passes stdout and stderr on separately", async () => {
+    const run = brewRun(async () => ({ code: 1, out: "{}", err: "notice" }));
+    expect(await run(["brew"])).toEqual({ code: 1, out: "{}", err: "notice" });
+  });
+
   test("a newer release is upgraded", async () => {
-    const t = setup({ outdated: "relay\n" });
+    const t = setup({ outdated: NEWER, outdatedCode: 1 });
     expect(await t.u.check()).toBe("newer");
     expect(t.cmds.map((c) => c.slice(1).join(" "))).toEqual([
-      "outdated --formula --quiet netchuu/tap/relay",
+      "outdated --formula --json=v2 netchuu/tap/relay",
       "upgrade netchuu/tap/relay",
     ]);
-    expect(t.saved()?.outcome).toBe("newer");
+    expect(t.saved()).toEqual({ at: 10 * DAY_MS, outcome: "newer", latest: "0.10.18" });
   });
 
   test("already the latest: no upgrade", async () => {
-    const t = setup({ outdated: "" });
+    const t = setup({ outdated: CURRENT });
     expect(await t.u.check()).toBe("latest");
     expect(t.cmds).toHaveLength(1);
   });
 
   test("a prompt or a working session holds the upgrade back and the next poll retries", async () => {
     let busy = true;
-    const t = setup({ outdated: "relay\n", busy: () => busy });
+    const t = setup({ outdated: NEWER, outdatedCode: 1, busy: () => busy });
     expect(await t.u.check()).toBe("busy");
     expect(t.cmds).toHaveLength(1);
     busy = false;
     expect(await t.u.check()).toBe("newer");
 
-    const w = setup({ outdated: "relay\n", working: () => true });
+    const w = setup({ outdated: NEWER, outdatedCode: 1, working: () => true });
     expect(await w.u.check()).toBe("busy");
     expect(w.cmds.some((c) => c[1] === "upgrade")).toBe(false);
   });
 
   test("a failed brew is noted and not retried until tomorrow", async () => {
-    const t = setup({ outdated: "relay\n", upgradeCode: 1 });
+    const t = setup({ outdated: NEWER, outdatedCode: 1, upgradeCode: 1 });
     expect(await t.u.check()).toBe("failed");
     expect(await t.u.check()).toBeNull();
     const o = setup({ outdatedCode: 1 });
     expect(await o.u.check()).toBe("failed");
   });
 
-  test("turned off: brew isn't run and nothing is recorded", async () => {
-    const t = setup({ enabled: () => false });
+  test("an answer that isn't brew's JSON counts as failed", async () => {
+    const t = setup({ outdated: "relay\n" });
+    expect(await t.u.check()).toBe("failed");
+    expect(t.cmds).toHaveLength(1);
+  });
+
+  test("the latest release is saved, even when a prompt holds the upgrade back", async () => {
+    const t = setup({ outdated: NEWER, outdatedCode: 1, busy: () => true });
+    expect(await t.u.check()).toBe("busy");
+    expect(t.saved()?.latest).toBe("0.10.18");
+  });
+
+  test("turned off: brew only looks, the newest release is saved and nothing is upgraded", async () => {
+    let on = false;
+    const t = setup({ enabled: () => on, outdated: NEWER, outdatedCode: 1 });
     expect(await t.u.check()).toBe("off");
+    expect(t.cmds.map((c) => c[1])).toEqual(["outdated"]);
+    expect(t.saved()).toEqual({ at: 10 * DAY_MS, outcome: "off", latest: "0.10.18" });
+    expect(await t.u.check()).toBeNull();
+    on = true;
+    expect(await t.u.check()).toBe("newer");
+  });
+
+  test("a held lock skips the look, and it is released afterwards", async () => {
+    const lock = new UpdateLock();
+    const t = setup({ outdated: NEWER, outdatedCode: 1, lock });
+    lock.take();
+    expect(await t.u.check()).toBeNull();
     expect(t.cmds).toHaveLength(0);
-    expect(t.saved()).toBeNull();
+    lock.release();
+    expect(await t.u.check()).toBe("newer");
+    expect(lock.take()).toBe(true);
+  });
+
+  test("brew's stdout and stderr both reach the fixing chat", () => {
+    expect(joinOutput({ out: "==> Upgrading", err: "Error: locked" })).toBe("==> Upgrading\nError: locked");
+    expect(joinOutput({ out: "", err: "Error: locked" })).toBe("Error: locked");
   });
 
   test("not a Homebrew install: skipped", async () => {

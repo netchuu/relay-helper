@@ -36,6 +36,8 @@ export function formatEvent(e: RelayEvent): string {
       return `${t} #${e.seq} presence ${e.presence.present ? "here" : "away"} (mode ${e.presence.mode})`;
     case "session.notice":
       return `${t} #${e.seq} [${e.level}] ${e.sessionId.slice(0, 8)} ${e.text}`;
+    case "helper.update":
+      return `${t} #${e.seq} update ${e.state}${e.message ? `: ${e.message}` : ""}`;
   }
 }
 

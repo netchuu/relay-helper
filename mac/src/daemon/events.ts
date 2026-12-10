@@ -13,6 +13,7 @@ function sessionOf(body: EventBody): string | null {
     case "prompt.opened":
     case "prompt.closed":
     case "presence.changed":
+    case "helper.update":
       return null;
     default:
       return body.sessionId;

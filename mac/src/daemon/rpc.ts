@@ -5,6 +5,7 @@ import {
   type ChatOpened,
   type DeliveryCheck,
   type EndResult,
+  type HelperUpdateStarted,
   type MakeBackgroundResult,
   type ModelResult,
   type PermissionModeResult,
@@ -48,6 +49,7 @@ import { defaultEndOps, EndError, type EndOps, type EndWaits, endChat } from "./
 import type { EventLog } from "./events.ts";
 import type { Handover } from "./handover.ts";
 import type { HeldReplies } from "./held.ts";
+import { type HelperUpdate, UpdateRefused } from "./helperUpdate.ts";
 import {
   askToStopTask,
   confirmModelSwitch,
@@ -144,6 +146,8 @@ export interface RpcDeps {
   background?: BackgroundTracker;
   /** How long a phone's Stop for an agent waits for Claude's own stop call (default 30 s). */
   stopWaitMs?: number;
+  /** The phone's "Update" (helper-update); missing: the helper can't update itself. */
+  helperUpdate?: HelperUpdate;
 }
 
 export type RpcOutcome = { result: unknown } | { error: RpcError };
@@ -909,6 +913,17 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       ...syncSince(eventCursor, opts),
       commands: commands.status(pendingCmdIds),
     }),
+    "helper.update": (_params, actor) => {
+      if (!d.helperUpdate) throw new RpcFailure("unavailable", "This helper can't update itself.");
+      try {
+        const started = d.helperUpdate.request();
+        audit(d.db, actor, "helper.update", {});
+        return started satisfies HelperUpdateStarted;
+      } catch (err) {
+        if (err instanceof UpdateRefused) throw new RpcFailure(err.code, err.message);
+        throw err;
+      }
+    },
     "device.unpair": (_params, actor) => {
       const deviceId = actor.startsWith("device:") ? actor.slice("device:".length) : null;
       if (!deviceId) throw new RpcFailure("bad_request", "only a paired device can unpair itself");

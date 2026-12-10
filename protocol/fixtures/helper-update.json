@@ -1,0 +1,60 @@
+{
+  "hostOutdated": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro",
+    "version": "0.10.17",
+    "latestVersion": "0.10.18",
+    "canUpdate": true
+  },
+  "hostCurrent": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro",
+    "version": "0.10.18",
+    "latestVersion": "0.10.18",
+    "canUpdate": true
+  },
+  "hostNotHomebrew": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro",
+    "version": "0.10.17",
+    "canUpdate": false
+  },
+  "hostOlder": {
+    "os": "macos",
+    "name": "Ana's MacBook Pro"
+  },
+  "params": {},
+  "result": {
+    "state": "started"
+  },
+  "eventStarted": {
+    "seq": 31,
+    "ts": 1793620000000,
+    "type": "helper.update",
+    "state": "started",
+    "version": "0.10.18"
+  },
+  "eventDone": {
+    "seq": 32,
+    "ts": 1793620000000,
+    "type": "helper.update",
+    "state": "done",
+    "version": "0.10.18"
+  },
+  "eventFailedChat": {
+    "seq": 32,
+    "ts": 1793620000000,
+    "type": "helper.update",
+    "state": "failed",
+    "version": "0.10.18",
+    "sessionId": "9b1f0e52-7c3a-4d1e-8a64-2f5d9c0b7e11",
+    "message": "Homebrew couldn't update Relay. Claude is looking into it on your computer."
+  },
+  "eventFailed": {
+    "seq": 32,
+    "ts": 1793620000000,
+    "type": "helper.update",
+    "state": "failed",
+    "message": "Homebrew couldn't update Relay."
+  }
+}

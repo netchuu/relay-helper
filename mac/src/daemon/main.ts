@@ -1,15 +1,24 @@
 import { existsSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { ensureHome, isTestHelper, loadConfig, paths, resolveClaudeBin, VERSION } from "../config.ts";
 import { RELAY_BIN } from "../install.ts";
 import { askForAccessibility, axAllowed, setAccessibilityAskStore } from "../integrations/claudeDesktop.ts";
 import { errMessage, log } from "../log.ts";
 import { run } from "../platform/exec.ts";
-import { setCanStartSessions, setClaudeNotice } from "../platform/index.ts";
+import { setCanStartSessions, setClaudeNotice, setUpdateInfo } from "../platform/index.ts";
 import { watchAccessibility } from "./accessibilityWatch.ts";
 import { startAppServer, startLocalServer } from "./api.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { BackgroundTracker } from "./background.ts";
-import { BrewUpdater, findBrew, readCheck, writeCheck } from "./brewUpdate.ts";
+import {
+  BrewUpdater,
+  brewRun,
+  findBrew,
+  joinOutput,
+  readCheck,
+  UpdateLock,
+  writeCheck,
+} from "./brewUpdate.ts";
 import { Broker } from "./broker.ts";
 import { atLedgerFloor, claudeNotice, readClaudeVersion } from "./claudeFloor.ts";
 import { getSetting, openDb, setSetting } from "./db.ts";
@@ -18,6 +27,7 @@ import { loadOrCreateIdentity } from "./e2e.ts";
 import { EventLog } from "./events.ts";
 import { Handover } from "./handover.ts";
 import { HeldReplies } from "./held.ts";
+import { HelperUpdate } from "./helperUpdate.ts";
 import { HiddenAttach } from "./hiddenAttach.ts";
 import { HookHandler } from "./hooks.ts";
 import { setHiddenAttach } from "./inject.ts";
@@ -37,6 +47,7 @@ import { deliverQueued, ReplyQueue } from "./replyQueue.ts";
 import { createRpc } from "./rpc.ts";
 import { anySessionWorking, brewCandidates, SelfUpdater, underServiceManager } from "./selfUpdate.ts";
 import { SentMessages } from "./sentMessages.ts";
+import { startSession } from "./startSession.ts";
 import { StepTracker } from "./steps.ts";
 import { TurnStopper } from "./stop.ts";
 import { SuggestionWatcher } from "./suggestion.ts";
@@ -161,9 +172,46 @@ export async function runDaemon(): Promise<void> {
         )
         .get(id)?.id ?? null,
   });
+  const updateLock = new UpdateLock();
+  const helperUpdate = new HelperUpdate({
+    lock: updateLock,
+    brew: () => findBrew(brewCandidates()),
+    restartsOnExit: VERSION !== "0.1.0" && underServiceManager(),
+    run: async (cmd) => {
+      const r = await run(cmd, { timeoutMs: 600_000 });
+      return { code: r.code, out: joinOutput(r) };
+    },
+    busy: () => broker.listOpen().length > 0,
+    working: () => anySessionWorking(registry.list()),
+    latest: () => readCheck(paths.updateCheck)?.latest,
+    emit: (body) => void events.emit(body),
+    startChat: async (text) =>
+      (
+        await startSession({
+          db,
+          registry,
+          claudeBin,
+          terminal,
+          sent,
+          directory: homedir(),
+          text,
+          ownFolder: true,
+        })
+      ).sessionId,
+    install: () => updater.check(),
+  });
+  setUpdateInfo(() => {
+    const latest = readCheck(paths.updateCheck)?.latest;
+    return {
+      version: VERSION,
+      ...(latest ? { latestVersion: latest } : {}),
+      canUpdate: helperUpdate.available(),
+    };
+  });
   const deps = {
     ...baseDeps,
     handover,
+    helperUpdate,
     held,
     sent,
     stopper,
@@ -295,7 +343,7 @@ export async function runDaemon(): Promise<void> {
     ownBin: RELAY_BIN,
     run: async (cmd) => {
       const r = await run(cmd, { timeoutMs: 120_000 });
-      return { code: r.code, out: r.out || r.err };
+      return { code: r.code, out: joinOutput(r) };
     },
     restartsOnExit: underServiceManager(),
     busy: () => broker.listOpen().length > 0,
@@ -305,12 +353,10 @@ export async function runDaemon(): Promise<void> {
   // A release build only: from source, `relay install` builds the checkout instead.
   if (VERSION !== "0.1.0") updater.start();
   const brewUpdater = new BrewUpdater({
+    lock: updateLock,
     enabled: () => loadConfig().autoUpdate,
     brew: () => findBrew(brewCandidates()),
-    run: async (cmd) => {
-      const r = await run(cmd, { timeoutMs: 600_000 });
-      return { code: r.code, out: r.out || r.err };
-    },
+    run: brewRun((cmd) => run(cmd, { timeoutMs: 600_000 })),
     busy: () => broker.listOpen().length > 0,
     working: () => anySessionWorking(registry.list()),
     last: () => readCheck(paths.updateCheck),

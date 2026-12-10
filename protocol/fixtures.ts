@@ -21,6 +21,7 @@ import {
   DialogResult,
   EndResult,
   HelloParams,
+  HelperUpdateStarted,
   HostInfo,
   InterruptResult,
   MakeBackgroundResult,
@@ -1935,4 +1936,49 @@ write("agents-rows.json", {
   }),
   daemonStopped: agentRow(5, { id: "00000005", kind: "background", state: "stopped" }),
   daemonFailed: agentRow(6, { id: "00000006", kind: "background", state: "failed" }),
+});
+
+// Updating the helper from the phone: what `hello` says about versions, the request, and its progress events.
+const updateHost = { os: "macos", name: "Ana's MacBook Pro" } as const;
+write("helper-update.json", {
+  hostOutdated: HostInfo.parse({
+    ...updateHost,
+    version: "0.10.17",
+    latestVersion: "0.10.18",
+    canUpdate: true,
+  }),
+  hostCurrent: HostInfo.parse({
+    ...updateHost,
+    version: "0.10.18",
+    latestVersion: "0.10.18",
+    canUpdate: true,
+  }),
+  hostNotHomebrew: HostInfo.parse({ ...updateHost, version: "0.10.17", canUpdate: false }),
+  hostOlder: HostInfo.parse(updateHost),
+  params: RpcSchemas["helper.update"].parse({}),
+  result: HelperUpdateStarted.parse({ state: "started" }),
+  eventStarted: RelayEvent.parse({
+    seq: 31,
+    ts: now,
+    type: "helper.update",
+    state: "started",
+    version: "0.10.18",
+  }),
+  eventDone: RelayEvent.parse({ seq: 32, ts: now, type: "helper.update", state: "done", version: "0.10.18" }),
+  eventFailedChat: RelayEvent.parse({
+    seq: 32,
+    ts: now,
+    type: "helper.update",
+    state: "failed",
+    version: "0.10.18",
+    sessionId: "9b1f0e52-7c3a-4d1e-8a64-2f5d9c0b7e11",
+    message: "Homebrew couldn't update Relay. Claude is looking into it on your computer.",
+  }),
+  eventFailed: RelayEvent.parse({
+    seq: 32,
+    ts: now,
+    type: "helper.update",
+    state: "failed",
+    message: "Homebrew couldn't update Relay.",
+  }),
 });

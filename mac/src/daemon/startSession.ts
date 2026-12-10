@@ -231,6 +231,8 @@ interface StartOptions {
   parkedPollMs?: number;
   /** The ledger the first message is noted in, so its first hook is known as the phone's. */
   sent?: SentMessages;
+  /** The helper itself chose the folder (not a phone), so it needn't be one of a past chat's. */
+  ownFolder?: boolean;
 }
 
 export async function startSession(opts: StartOptions): Promise<{ sessionId: string; name: string | null }> {
@@ -238,7 +240,9 @@ export async function startSession(opts: StartOptions): Promise<{ sessionId: str
     throw new StartError("bad_request", "Write a first message to start a session.");
   if (!opts.claudeBin) throw new StartError("unavailable", "Claude Code wasn't found on this computer.");
   // Only a folder the helper would list itself, never an arbitrary path.
-  const known = sessionDirectories(opts.db, { existing: false }).find((d) => d.path === opts.directory);
+  const known = opts.ownFolder
+    ? { path: opts.directory }
+    : sessionDirectories(opts.db, { existing: false }).find((d) => d.path === opts.directory);
   if (!known) throw new StartError("not_found", "That folder isn't one of your past chats' folders.");
   if (!isDirectory(known.path))
     throw new StartError("not_found", "That folder no longer exists on this computer.");

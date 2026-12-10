@@ -56,6 +56,10 @@ export interface HostInfo {
   canStopBackgroundAgents?: boolean;
   /** Plain words when the computer's Claude Code is older than Relay needs: which version, and how to update. */
   claudeNotice?: string;
+  version?: string;
+  latestVersion?: string;
+  /** Whether the phone may ask for an update (a Homebrew install run by launchd or systemd). */
+  canUpdate?: boolean;
   /** What this helper does beyond the base protocol; the phone ignores a name it doesn't know. */
   capabilities?: string[];
 }

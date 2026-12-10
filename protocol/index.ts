@@ -727,6 +727,12 @@ export const HostInfo = z.object({
   canResumeChats: z.boolean().optional(),
   /** Plain words when this computer's Claude Code is older than Relay needs: which version, and how to update. The phone shows it as is. */
   claudeNotice: z.string().max(300).optional(),
+  /** The helper's own version ("0.10.17"). Older helpers lack it. */
+  version: z.string().max(40).optional(),
+  /** The newest release Homebrew knew of at the helper's last daily look; absent when it hasn't looked or couldn't. */
+  latestVersion: z.string().max(40).optional(),
+  /** Whether `helper.update` works here: true only for a Homebrew install run by launchd or systemd. Older helpers lack it: the phone offers no update. */
+  canUpdate: z.boolean().optional(),
   /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`. A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
@@ -1000,6 +1006,19 @@ export const EventBody = z.discriminatedUnion("type", [
     text: z.string(),
     rev: Rev.optional(),
   }),
+  /**
+   * Where a `helper.update` stands, sent to every phone: `started` (Homebrew is upgrading), `done` (upgraded; the
+   * helper restarts when nothing is open, so the phone reconnects), `failed` (`message` says so in plain words, and
+   * `sessionId` is the chat that now fixes it on the computer, when one could be started).
+   */
+  z.object({
+    type: z.literal("helper.update"),
+    state: z.enum(["started", "done", "failed"]),
+    /** The release being installed, when known. */
+    version: z.string().optional(),
+    sessionId: z.string().optional(),
+    message: z.string().optional(),
+  }),
 ]);
 export type EventBody = z.infer<typeof EventBody>;
 
@@ -1231,6 +1250,16 @@ export const RpcSchemas = {
     eventCursor: z.number().int().nonnegative(),
     pendingCmdIds: z.array(CmdId).max(200),
   }),
+  /**
+   * Upgrades the helper through Homebrew (`brew upgrade netchuu/tap/relay`). The reply comes at once with
+   * HelperUpdateStarted; progress follows as `helper.update` events. Errors: `unavailable` when this isn't a
+   * Homebrew install (HostInfo.canUpdate is false), `conflict` while a prompt is open, a session is working, or an
+   * update is already running. Older helpers: "unknown method".
+   */
+  "helper.update": z.object({
+    /** As in `session.send`. */
+    cmdId: CmdId.optional(),
+  }),
   /** Revokes the calling device (the phone's "Unpair"): its token stops working and it gets no more pushes. */
   "device.unpair": z.object({
     /** As in `session.send`. */
@@ -1238,6 +1267,10 @@ export const RpcSchemas = {
   }),
 } as const;
 export type RpcMethod = keyof typeof RpcSchemas;
+
+/** `helper.update`'s result: the update has begun. */
+export const HelperUpdateStarted = z.object({ state: z.literal("started") });
+export type HelperUpdateStarted = z.infer<typeof HelperUpdateStarted>;
 
 /** The relay closes a stream's link on a frame over this many bytes (cloud/src/index.ts MAX_FRAME). */
 export const RELAY_FRAME_BYTES = 256 * 1024;
