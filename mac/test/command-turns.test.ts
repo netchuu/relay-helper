@@ -234,7 +234,11 @@ describe("local slash commands", () => {
   test("no done push for it", () => {
     const turn = { sessionId: "s1", summary: "Context: 1k", command: { name: "context" } } as unknown as Turn;
     expect(alertFor({ type: "turn.done", turn } as RelayEvent, () => "chat")).toBeNull();
-    const model = { sessionId: "s1", summary: "Done." } as unknown as Turn;
+    const model = {
+      sessionId: "s1",
+      summary: "Done.",
+      stats: { toolCalls: 0, filesEdited: [] },
+    } as unknown as Turn;
     expect(alertFor({ type: "turn.done", turn: model } as RelayEvent, () => "chat")).not.toBeNull();
   });
 

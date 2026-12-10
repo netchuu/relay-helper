@@ -1,0 +1,30 @@
+{
+  "key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+  "enc": "1rfvkhfq7/3n0Tb8TDg+9kddr3DTbZahUDKt+bfnSrqlyfCGvbNRhfAhqqd0fdurtAjBiTtrGuYQhEPIxA2ABjeNChoj/Rl2I79Pic1JqO1o7KNusun86lKALtqf5+BlTguAw8idx352qULEPXZADzmG4gvwg+VFCm6x4Q6mzmwDlKdz8H05XQ0sOq6Fo+OEdG0jR6Ur592cQQXbzhvg/275Yl6KCmjCU0ckGWkn9tzh75eJvXbyilLxTeLP+HchCGq3TNY8Q0TTSqfvdFxbJrdvG6puCQ4toM7j31N9PsqEsxq8hdv9hX2oIosTNab/ZCR/mhhbHF2WyNlElKcIC27KaFxTjV0aP3m740S+uzdMEZC4WdqMtR+gaa6WFeRCZMEGN+tSxs6MjAo/FtYD+AzEl/zJ2XzMBsvNr6ORlgfjfkYUdVUg8n4B5cuysco956G52M4UIBZEmU1wkF1vd1lxckF8RxnbtMOamlPxpurI6KUJ7p4CR9eUIyocKvCcc1pISe8a4SFVowtxJYuI/DL49R3EHf9sV2THoskKm0O3l7W6NpMhNm4NAQNw4sX3USKy07w7AaYL/rszuQL2D5bvaIBCpCaQhFpOcmEoNzf2gdbLsXVn21rX3SQNlgIGxU/MKQIhQQYy6w==",
+  "plaintext": {
+    "title": "checkout-redesign is done",
+    "body": "Tidied the cart and removed the unused coupon code.",
+    "data": {
+      "sessionId": "s_fixture",
+      "turnId": "t_fixture",
+      "turn": {
+        "id": "t_fixture",
+        "sessionId": "s_fixture",
+        "prompt": "Tidy the cart",
+        "summary": "Tidied the cart and removed the unused coupon code.",
+        "fullLength": 52,
+        "truncated": false,
+        "stats": {
+          "durationMs": 42000,
+          "toolCalls": 6,
+          "filesEdited": [
+            "Cart.swift"
+          ]
+        },
+        "failed": false,
+        "startedAt": 1700000000000,
+        "endedAt": 1700000042000
+      }
+    }
+  }
+}

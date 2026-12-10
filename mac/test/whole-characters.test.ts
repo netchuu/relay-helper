@@ -26,7 +26,11 @@ describe("cuts land on whole characters", () => {
   });
 
   test("notification text", () => {
-    const turn = { summary: `${"a".repeat(178)}😀 tail`, stopped: false } as unknown as Turn;
+    const turn = {
+      summary: `${"a".repeat(178)}😀 tail`,
+      stopped: false,
+      stats: { toolCalls: 0, filesEdited: [] },
+    } as unknown as Turn;
     expect(turnAlert(turn, "s").body.isWellFormed()).toBe(true);
     const prompt = {
       sessionId: "s",

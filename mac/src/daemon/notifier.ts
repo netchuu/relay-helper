@@ -181,7 +181,27 @@ export function turnAlert(turn: Turn, name: string): Alert {
     threadId: turn.sessionId,
     // The newest answer replaces the older ones on a phone that was away.
     collapseId: `done-${turn.sessionId}`,
-    data: { sessionId: turn.sessionId, turnId: turn.id },
+    data: { sessionId: turn.sessionId, turnId: turn.id, turn: pushedTurn(turn) },
+  };
+}
+
+/** The finished turn as the phone's chat can show it before it is connected: no nulls (a notification's userInfo can't hold them), no steps. */
+export function pushedTurn(turn: Turn): Record<string, unknown> {
+  return {
+    id: turn.id,
+    sessionId: turn.sessionId,
+    ...(turn.prompt ? { prompt: clip(turn.prompt, 300) } : {}),
+    summary: turn.summary,
+    fullLength: turn.fullLength,
+    truncated: turn.truncated,
+    stats: {
+      ...(turn.stats.durationMs != null ? { durationMs: turn.stats.durationMs } : {}),
+      toolCalls: turn.stats.toolCalls,
+      filesEdited: turn.stats.filesEdited.slice(0, 5),
+    },
+    failed: turn.failed,
+    ...(turn.startedAt != null ? { startedAt: turn.startedAt } : {}),
+    endedAt: turn.endedAt,
   };
 }
 
@@ -190,10 +210,35 @@ export const MAX_SEALED_BYTES = 2800;
 
 const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), "utf8");
 
-/** The alert cut to fit MAX_SEALED_BYTES: question first, then buttons, then title and body. */
+/** The alert with its pushed turn made smaller until `fits`: without the prompt and file names, then with a shorter summary. Null when none fits. */
+function fitTurn(alert: Alert, fits: (a: Alert) => boolean): Alert | null {
+  const turn = alert.data.turn as Record<string, unknown>;
+  const withTurn = (t: Record<string, unknown>): Alert => ({ ...alert, data: { ...alert.data, turn: t } });
+  const { prompt: _p, ...noPrompt } = turn;
+  const lean = { ...noPrompt, stats: { ...(turn.stats as object), filesEdited: [] } };
+  if (fits(withTurn(lean))) return withTurn(lean);
+  const summary = String(turn.summary);
+  const short = (n: number) => withTurn({ ...lean, summary: clip(summary, n), truncated: true });
+  let lo = 0;
+  let hi = summary.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (fits(short(mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 && fits(short(lo)) ? short(lo) : null;
+}
+
+/** The alert cut to fit MAX_SEALED_BYTES: the pushed turn first, then question, then buttons, then title and body. */
 export function fitAlert(alert: Alert): Alert {
   const plain = (a: Alert) => ({ title: a.title, body: a.body, data: a.data });
   if (jsonBytes(plain(alert)) <= MAX_SEALED_BYTES) return alert;
+  if (alert.data.turn !== undefined) {
+    const fitted = fitTurn(alert, (a) => jsonBytes(plain(a)) <= MAX_SEALED_BYTES);
+    if (fitted) return fitted;
+    const { turn: _t, ...rest } = alert.data;
+    return fitAlert({ ...alert, data: rest });
+  }
   const question = alert.data.question;
   if (typeof question === "string") {
     const fits = (n: number) =>
