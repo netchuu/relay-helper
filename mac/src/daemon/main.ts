@@ -9,6 +9,7 @@ import { watchAccessibility } from "./accessibilityWatch.ts";
 import { startAppServer, startLocalServer } from "./api.ts";
 import { AttachmentStore } from "./attachments.ts";
 import { BackgroundTracker } from "./background.ts";
+import { BrewUpdater, findBrew, readCheck, writeCheck } from "./brewUpdate.ts";
 import { Broker } from "./broker.ts";
 import { atLedgerFloor, claudeNotice, readClaudeVersion } from "./claudeFloor.ts";
 import { getSetting, openDb, setSetting } from "./db.ts";
@@ -303,6 +304,19 @@ export async function runDaemon(): Promise<void> {
   });
   // A release build only: from source, `relay install` builds the checkout instead.
   if (VERSION !== "0.1.0") updater.start();
+  const brewUpdater = new BrewUpdater({
+    enabled: () => loadConfig().autoUpdate,
+    brew: () => findBrew(brewCandidates()),
+    run: async (cmd) => {
+      const r = await run(cmd, { timeoutMs: 600_000 });
+      return { code: r.code, out: r.out || r.err };
+    },
+    busy: () => broker.listOpen().length > 0,
+    working: () => anySessionWorking(registry.list()),
+    last: () => readCheck(paths.updateCheck),
+    save: (check) => writeCheck(paths.updateCheck, check),
+  });
+  if (VERSION !== "0.1.0" && underServiceManager()) brewUpdater.start();
 
   log.info("relay daemon started", {
     version: VERSION,
@@ -316,6 +330,7 @@ export async function runDaemon(): Promise<void> {
   const shutdown = (signal: string, code = 0) => {
     log.info("shutting down", { signal });
     updater.stop();
+    brewUpdater.stop();
     for (const t of timers) clearInterval(t);
     presence.stop();
     dialogs.stop();

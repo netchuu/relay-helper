@@ -40,6 +40,8 @@ export const paths = {
   identity: join(RELAY_HOME, "identity.json"),
   log: join(RELAY_HOME, "daemon.log"),
   pushOutcomes: join(RELAY_HOME, "push-outcomes.json"),
+  /** When the daily Homebrew update check last ran, and what it found. */
+  updateCheck: join(RELAY_HOME, "update-check.json"),
   /** Photos and files from the phone (attachments): <session>/<id8>-<name>, and .partial/ while uploading. */
   attachments: join(RELAY_HOME, "attachments"),
 } as const;
@@ -70,6 +72,8 @@ const ConfigSchema = z.object({
   zed: z.boolean().default(true),
   /** The Claude Code settings file `relay install --settings` chose. Updates and `relay pair` keep using it. */
   settingsPath: z.string().optional(),
+  /** Upgrade through Homebrew once a day when a newer release is out (Homebrew installs only). */
+  autoUpdate: z.boolean().default(true),
 });
 export type RelayConfig = z.infer<typeof ConfigSchema>;
 

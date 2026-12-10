@@ -15,6 +15,7 @@ import type {
 import { type InterruptResult, KEY_NAMES, type KeyResult, PROTOCOL_VERSION } from "../../protocol/index.ts";
 import { isHelp, parseArgs } from "./cliArgs.ts";
 import { loadConfig, paths, resolveClaudeBin, saveConfig, VERSION } from "./config.ts";
+import { configCommand, describeUpdates, findBrew, readCheck } from "./daemon/brewUpdate.ts";
 import { claudeNotice, readClaudeVersion } from "./daemon/claudeFloor.ts";
 import { openDb } from "./daemon/db.ts";
 import { b64url, loadOrCreateIdentity } from "./daemon/e2e.ts";
@@ -25,6 +26,7 @@ import { kittyDoctorNote } from "./daemon/paneTerminals.ts";
 import { liveTmuxSockets } from "./daemon/presence.ts";
 import { readPushOutcomes, summarizePushes } from "./daemon/pushOutcomes.ts";
 import { appRouteOf, pinnedFirst, Registry } from "./daemon/registry.ts";
+import { brewCandidates } from "./daemon/selfUpdate.ts";
 import {
   BIN_DIR,
   chooseSettingsPath,
@@ -93,6 +95,7 @@ Usage:
   relay uninstall [--settings <path>] [--no-service] [--purge] [--allow-real-home]
                                      --purge also deletes ~/.relay, so paired phones stop working
   relay restart                      restart the background helper
+  relay config [auto-update on|off]  show or set the daily Homebrew update (on by default)
   relay doctor                       check hooks, daemon, presence, push
   relay pair [--allow-real-home]     show a QR code to pair the iPhone app
   relay devices [revoke <id|name>]   list or revoke paired phones
@@ -516,6 +519,12 @@ async function doctor(): Promise<void> {
   else if (service.state === "stopped") bad(`service: ${service.mode}, stopped — \`relay restart\``);
   else ok(`service: ${service.mode}`);
   for (const note of service.notes) ({ ok, warn, bad })[note.level](`service: ${note.text}`);
+  const updates = describeUpdates(
+    config.autoUpdate,
+    findBrew(brewCandidates()) !== null,
+    readCheck(paths.updateCheck),
+  );
+  ({ ok, warn })[updates.level](updates.text);
   const saved = savedSettingsPath(config.settingsPath);
   const settingsPath = saved ?? DEFAULT_SETTINGS;
   const settings = readSettings(settingsPath);
@@ -979,6 +988,13 @@ async function main(argv: string[]): Promise<void> {
       if (await daemonAlive()) console.log("daemon running");
       else throw new Error(`daemon did not start; see ${paths.log}`);
       return;
+    case "config": {
+      const r = configCommand(args, loadConfig().autoUpdate);
+      if (r.error) throw new Error(r.error);
+      if (r.autoUpdate !== undefined) saveConfig({ autoUpdate: r.autoUpdate });
+      for (const line of r.lines) console.log(line);
+      return;
+    }
     case "doctor":
       return doctor();
     case "pair":
