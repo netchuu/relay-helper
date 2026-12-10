@@ -20,7 +20,7 @@ export function readTasksPanel(screen: string): TasksPanel | null {
     .replace(/\r/g, "")
     .split("\n")
     .map((l) => styledLine(l).text.replace(/\s+$/, ""));
-  const footerAt = lastIndex(lines, (l) => /x to stop/.test(l) && /Esc to close/.test(l));
+  const footerAt = lastIndex(lines, (l) => /x to stop/i.test(l) && /Esc to close/i.test(l));
   if (footerAt < 0) return null;
   const headerAt = lastIndex(lines.slice(0, footerAt), (l) => l.trim() === "Background");
   if (headerAt >= 0) {

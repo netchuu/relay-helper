@@ -45,7 +45,8 @@ const KNOWN: Known[] = [
   { kind: "login", re: /Please run \/login|OAuth token has expired/, canClose: false },
 ];
 
-const FOOTER = /Enter to (?:confirm|select|save)|Esc to (?:cancel|exit|close|go back|reject)/;
+// Claude Code 2.1.341 lowercased its footers ("enter to confirm · esc to cancel").
+const FOOTER = /Enter to (?:confirm|select|save)|Esc to (?:cancel|exit|close|go back|reject)/i;
 const OPTION = /^(\s*)(❯\s+)?(?:\d+\.\s+)?(\S.*?)\s*$/;
 const isRule = (l: string) => /^(?:[╭╰]?─{8,}(?: [^─\n]{1,60} ─+)?[╮╯]?|▔{8,})$/.test(l.trim());
 /** A search box inside a dialog: not the top of it. */

@@ -156,6 +156,29 @@ describe("the pty route reads its screen", () => {
     expect(await readSuggestion(sessionWith(), ptyOps({ ptyScreen: async () => null }))).toBeUndefined();
   });
 
+  test("another question with a lowercase footer is left alone, not waited out", async () => {
+    const other = [
+      "",
+      RULE,
+      " Choose a theme",
+      "",
+      " ❯ 1. Dark mode",
+      "   2. Light mode",
+      "",
+      " enter to confirm · esc to cancel",
+    ].join("\n");
+    let enters = 0;
+    const ops = ptyOps({
+      ptyScreen: async () => other,
+      enterPty: async () => {
+        enters++;
+        return { ok: true };
+      },
+    });
+    expect(await confirmModelSwitch(sessionWith(), "pty", "sonnet", ops, 0, 50)).toBe("other");
+    expect(enters).toBe(0);
+  });
+
   test("Switch model? is confirmed with one Enter", async () => {
     const keys: string[] = [];
     const ops = ptyOps({

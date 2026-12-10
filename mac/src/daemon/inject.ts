@@ -505,7 +505,7 @@ const MODEL_QUESTION = /^\s*Switch model\?\s*$/m;
 const MODEL_QUESTION_YES = /^\s*(?:❯\s*)?1\.\s+Yes, switch to (.+?)\s*$/m;
 const MODEL_DONE = /^\s*⎿\s+(?:Set|Kept) model/m;
 /** Any list Claude Code asks to be answered with Enter: a picker, a trust or permission question. */
-const ASKING = /Enter to (?:confirm|save|select)|Esc to cancel/;
+const ASKING = /Enter to (?:confirm|save|select)|Esc to cancel/i;
 
 /** Whether the question's model (`Sonnet 5.5`) is the one asked for (`sonnet`, `claude-sonnet-5-5`, `sonnet[1m]`). */
 function sameModel(asked: string, shown: string): boolean {

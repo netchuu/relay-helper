@@ -55,6 +55,21 @@ test("an unknown dialog is `other`, with a title and the id of what it shows", (
   expect(detectDialog(THEME)?.id).toBe(d?.id);
 });
 
+test("a lowercase footer, as Claude Code 2.1.341 draws it, is still a footer", () => {
+  const d = detectDialog(
+    THEME.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"),
+  );
+  expect(d?.title).toBe("Choose a theme");
+  expect(d?.options).toEqual(["Dark mode", "Light mode"]);
+  expect(d?.canClose).toBe(true);
+});
+
+test("the 2.1.341 trust screen, with its lowercase footer, is a trust dialog with two options", () => {
+  const d = detectDialog([TRUST, "", " enter to confirm · esc to cancel"].join("\n"));
+  expect(d?.kind).toBe("trust");
+  expect(d?.options).toEqual(["No, exit", "Yes, I trust this folder"]);
+});
+
 // Recorded from Claude Code 2.1.332 in a scratch folder, one screen per file.
 const recorded = (name: string) =>
   detectDialog(

@@ -110,6 +110,11 @@ describe("the recorded /tasks screens", () => {
     });
   });
 
+  test("the panel with Claude Code 2.1.341's lowercase footer still reads", () => {
+    const lower = fixture("detail").replace("Esc to close", "esc to close");
+    expect(readTasksPanel(lower)).toEqual({ kind: "detail", command: "sleep 700" });
+  });
+
   test("one task shows its detail with the command", () => {
     expect(readTasksPanel(fixture("detail"))).toEqual({ kind: "detail", command: "sleep 700" });
   });
