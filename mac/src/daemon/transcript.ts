@@ -446,21 +446,6 @@ function isFinishedAnswer(entry: Entry): boolean {
   return blocks.some((b) => b.type === "text" && b.text?.trim());
 }
 
-function readTail(path: string): string {
-  const size = statSync(path).size;
-  const start = Math.max(0, size - TAIL_BYTES);
-  const fd = openSync(path, "r");
-  try {
-    const buf = Buffer.alloc(size - start);
-    readSync(fd, buf, 0, buf.length, start);
-    const text = buf.toString("utf8");
-    // Drop the partial first line when reading from the middle.
-    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /**
  * A message Claude Code inserts itself (command echoes, reminders, notifications, other sessions' or agents' messages).
  * Phone replies use the same inbox but start with the phone's own line, so they stay yours.
@@ -499,15 +484,170 @@ function isUnansweredPhotoPath(current: Draft, prompt: string, phoneMessages: re
   });
 }
 
-/** The transcript's tail read by structure: each turn with its own entries. */
+function readTail(path: string): string {
+  const size = statSync(path).size;
+  const start = Math.max(0, size - TAIL_BYTES);
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(size - start);
+    readSync(fd, buf, 0, buf.length, start);
+    const text = buf.toString("utf8");
+    // Drop the partial first line when reading from the middle.
+    return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+type Cached = {
+  reader: TurnReader;
+  ino: number;
+  mtimeMs: number;
+  size: number;
+  /** The next read starts here: the end of the last complete line consumed. */
+  offset: number;
+  /** Where this entry began reading: 0 when it holds the whole file. */
+  from: number;
+  /** The last bytes consumed, to tell an appended file from a rewritten one. */
+  mark: Buffer;
+  /** Where the line that opened each held turn starts, parallel to reader.turns. */
+  starts: number[];
+  /** Read whole because the tail held no turn: the window rule applies once a turn starts inside it. */
+  fallback: boolean;
+};
+
+const MARK_BYTES = 256;
+const CACHE_MAX_ENTRIES = 12;
+const CACHE_MAX_SPAN = 64 * 1024 * 1024;
+const readerCache = new Map<string, Cached>();
+/** Bytes read from transcripts by the turn reader, for tests. */
+export const transcriptReadStats = { bytes: 0 };
+
+function readRange(fd: number, start: number, length: number): Buffer {
+  const buf = Buffer.alloc(length);
+  let got = 0;
+  while (got < length) {
+    const n = readSync(fd, buf, got, length - got, start + got);
+    if (n <= 0) break;
+    got += n;
+  }
+  transcriptReadStats.bytes += got;
+  return got < length ? buf.subarray(0, got) : buf;
+}
+
+/** Feeds the complete lines of `buf` (which begins at file offset `base`) and returns the bytes used; a last line without newline counts when it is whole JSON. */
+function feedLines(reader: TurnReader, buf: Buffer, base: number, starts: number[]): number {
+  const feed = (line: string, at: number) => {
+    const before = reader.turns.length;
+    reader.feed(line);
+    for (let i = before; i < reader.turns.length; i++) starts.push(at);
+  };
+  const cut = buf.lastIndexOf(0x0a) + 1;
+  if (cut > 0) {
+    let at = base;
+    for (const line of buf.subarray(0, cut).toString("utf8").split("\n")) {
+      feed(line, at);
+      at += Buffer.byteLength(line) + 1;
+    }
+  }
+  const rest = buf.subarray(cut).toString("utf8");
+  if (!rest.trim()) return buf.length;
+  try {
+    JSON.parse(rest);
+  } catch {
+    return cut;
+  }
+  feed(rest, base + cut);
+  return buf.length;
+}
+
+/** Drops the turns a fresh tail read would not hold: those opened at or before the window's first byte. */
+function trimToWindow(c: Cached): void {
+  const from = Math.max(0, c.size - TAIL_BYTES);
+  if (from === 0) return;
+  let drop = 0;
+  while (drop < c.starts.length && c.starts[drop]! <= from) drop++;
+  if (drop === 0) return;
+  c.reader.turns.splice(0, drop);
+  c.starts.splice(0, drop);
+}
+
+function fresh(fd: number, st: { size: number; ino: number; mtimeMs: number }, whole: boolean): Cached {
+  const from = whole ? 0 : Math.max(0, st.size - TAIL_BYTES);
+  let buf = readRange(fd, from, st.size - from);
+  let start = from;
+  // Drop the partial first line when reading from the middle.
+  if (from > 0) {
+    const nl = buf.indexOf(0x0a) + 1;
+    buf = buf.subarray(nl);
+    start += nl;
+  }
+  const reader = new TurnReader(true);
+  const starts: number[] = [];
+  const used = feedLines(reader, buf, start, starts);
+  return {
+    reader,
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    offset: start + used,
+    from,
+    mark: Buffer.from(buf.subarray(Math.max(0, used - MARK_BYTES), used)),
+    starts,
+    fallback: whole && st.size > TAIL_BYTES,
+  };
+}
+
+function trimCache(): void {
+  let span = 0;
+  for (const c of readerCache.values()) span += c.size - c.from;
+  for (const [key, c] of readerCache) {
+    if (readerCache.size <= CACHE_MAX_ENTRIES && span <= CACHE_MAX_SPAN) return;
+    span -= c.size - c.from;
+    readerCache.delete(key);
+  }
+}
+
+/** The transcript's tail read by structure: each turn with its own entries. Kept per file, so a later call parses only what was appended. */
 function recentReader(path: string): TurnReader {
-  const tail = new TurnReader(true);
-  for (const line of readTail(path).split("\n")) tail.feed(line);
-  if (tail.turns.length > 0 || statSync(path).size <= TAIL_BYTES) return tail;
-  // The tail begins inside one very long turn: its prompt is further back.
-  const whole = new TurnReader(true);
-  whole.read(path);
-  return whole;
+  const st = statSync(path);
+  let cached = readerCache.get(path);
+  const fd = openSync(path, "r");
+  try {
+    if (
+      cached &&
+      (cached.ino !== st.ino ||
+        st.size < cached.offset ||
+        (cached.from > 0 && st.size - cached.from > 2 * TAIL_BYTES))
+    )
+      cached = undefined;
+    if (cached && (cached.mtimeMs !== st.mtimeMs || cached.size !== st.size)) {
+      const markAt = cached.offset - cached.mark.length;
+      if (cached.mark.length > 0 && !readRange(fd, markAt, cached.mark.length).equals(cached.mark)) {
+        cached = undefined;
+      } else {
+        const buf = readRange(fd, cached.offset, st.size - cached.offset);
+        const used = feedLines(cached.reader, buf, cached.offset, cached.starts);
+        if (used > 0) cached.mark = Buffer.concat([cached.mark, buf.subarray(0, used)]).subarray(-MARK_BYTES);
+        cached.offset += used;
+        cached.size = st.size;
+        cached.mtimeMs = st.mtimeMs;
+        if (cached.fallback) {
+          const from = Math.max(0, st.size - TAIL_BYTES);
+          if (cached.starts.some((at) => at > from)) cached = undefined;
+        } else trimToWindow(cached);
+      }
+    }
+    if (!cached) cached = fresh(fd, st, false);
+    // The tail begins inside one very long turn: its prompt is further back.
+    if (cached.reader.turns.length === 0 && cached.from > 0) cached = fresh(fd, st, true);
+    readerCache.delete(path);
+    readerCache.set(path, cached);
+    trimCache();
+    return cached.reader;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export const recentTurns = (path: string): ReaderTurn[] => recentReader(path).turns;
