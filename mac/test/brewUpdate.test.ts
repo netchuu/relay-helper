@@ -117,6 +117,31 @@ describe("daily Homebrew update", () => {
     expect(await o.u.check()).toBe("failed");
   });
 
+  test("an untrusted tap is named, not called a failure", async () => {
+    const err =
+      "Error: Refusing to load formula netchuu/tap/relay from untrusted tap netchuu/tap.\nRun brew trust --formula netchuu/tap/relay";
+    const t = setup({ outdated: "", outdatedCode: 1, outdatedErr: err });
+    expect(await t.u.check()).toBe("untrusted");
+    expect(t.saved()?.outcome).toBe("untrusted");
+    expect(await t.u.check()).toBeNull();
+    const text = describeUpdates(true, true, { at: 0, outcome: "untrusted" }, 3_600_000);
+    expect(text.level).toBe("warn");
+    expect(text.text).toContain("brew trust --formula netchuu/tap/relay");
+    expect(text.text).not.toContain("failed");
+  });
+
+  test("an untrusted refusal from brew upgrade is named too", async () => {
+    const t = setup({
+      outdated: NEWER,
+      outdatedCode: 1,
+      run: async (cmd) =>
+        cmd[1] === "outdated"
+          ? { code: 1, out: NEWER }
+          : { code: 1, out: "", err: "Error: Refusing to load formula x from untrusted tap y." },
+    });
+    expect(await t.u.check()).toBe("untrusted");
+  });
+
   test("an answer that isn't brew's JSON counts as failed", async () => {
     const t = setup({ outdated: "relay\n" });
     expect(await t.u.check()).toBe("failed");

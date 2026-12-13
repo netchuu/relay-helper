@@ -11,7 +11,7 @@ export const FORMULA = "netchuu/tap/relay";
 export const DAY_MS = 24 * 60 * 60_000;
 export const POLL_MS = 10 * 60_000;
 
-export type UpdateOutcome = "newer" | "latest" | "busy" | "failed" | "off" | "not-homebrew";
+export type UpdateOutcome = "newer" | "latest" | "busy" | "failed" | "untrusted" | "off" | "not-homebrew";
 
 export interface UpdateCheck {
   at: number;
@@ -66,6 +66,13 @@ export function parseOutdated(out: string): string | null {
   if (v.formulae?.length) throw new Error("no version in brew's answer");
   return null;
 }
+
+/** Homebrew 7 refuses a formula from a tap the person hasn't trusted: no stdout, `Refusing to load … from untrusted tap` on stderr. */
+export function isUntrustedTap(r: { out: string; err?: string }): boolean {
+  return /refusing to load .*untrusted tap/i.test(joinOutput({ out: r.out, err: r.err ?? "" }));
+}
+
+export const TRUST_COMMAND = `brew trust --formula ${FORMULA}`;
 
 export function writeCheck(path: string, check: UpdateCheck): void {
   writeFileSync(path, `${JSON.stringify(check)}\n`, { mode: 0o600 });
@@ -144,6 +151,10 @@ export class BrewUpdater {
     // `brew outdated` refreshes Homebrew's own metadata first, so a release made today shows up.
     const outdated = await this.deps.run([brew, "outdated", "--formula", "--json=v2", FORMULA]);
     // `brew outdated <formula>` exits 1 when that formula is outdated.
+    if (isUntrustedTap(outdated)) {
+      log.warn("Homebrew won't load the relay formula: its tap isn't trusted", { run: TRUST_COMMAND });
+      return { outcome: "untrusted" };
+    }
     if (outdated.code !== 0 && outdated.code !== 1) {
       log.warn("brew outdated failed", { out: joinOutput({ err: "", ...outdated }).slice(-300) });
       return { outcome: "failed" };
@@ -164,6 +175,10 @@ export class BrewUpdater {
     log.info("a newer helper is out; upgrading through Homebrew");
     const upgrade = await this.deps.run([brew, "upgrade", FORMULA]);
     if (upgrade.code !== 0) {
+      if (isUntrustedTap(upgrade)) {
+        log.warn("Homebrew won't load the relay formula: its tap isn't trusted", { run: TRUST_COMMAND });
+        return { outcome: "untrusted", latest };
+      }
       log.warn("brew upgrade failed", { out: joinOutput({ err: "", ...upgrade }).slice(-300) });
       return { outcome: "failed", latest };
     }
@@ -176,6 +191,7 @@ const OUTCOME_WORDS: Record<UpdateOutcome, string> = {
   latest: "already the latest",
   busy: "a prompt or session was busy, will retry",
   failed: "Homebrew failed, will try again tomorrow",
+  untrusted: `Homebrew doesn't trust the tap; run \`${TRUST_COMMAND}\` to allow updates`,
   off: "off",
   "not-homebrew": "not installed with Homebrew",
 };
@@ -202,7 +218,7 @@ export function describeUpdates(
         ? `${hours} h ago`
         : `${Math.floor(hours / 24)} days ago`;
   const text = `updates: on, last checked ${ago}: ${OUTCOME_WORDS[last.outcome]}`;
-  return { level: last.outcome === "failed" ? "warn" : "ok", text };
+  return { level: last.outcome === "failed" || last.outcome === "untrusted" ? "warn" : "ok", text };
 }
 
 /** `relay config [auto-update [on|off]]`: returns the lines to print and the new setting, when it changed. */
