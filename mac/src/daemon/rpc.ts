@@ -628,11 +628,21 @@ export function createRpc(d: RpcDeps): DaemonRpc {
 
     "session.interrupt": async ({ sessionId }, actor) => {
       if (!d.stopper) throw new RpcFailure("unavailable", "stopping isn't available");
+      const asked = d.registry.get(sessionId);
+      log.info("session.interrupt asked", {
+        sessionId,
+        actor,
+        status: asked?.status ?? null,
+        pty: asked?.ptySocket ?? null,
+      });
       try {
         await sendSettled(sessionId);
         return await d.stopper.interrupt(sessionId, actor);
       } catch (err) {
-        if (err instanceof StopError) throw new RpcFailure(err.code, err.message);
+        if (err instanceof StopError) {
+          log.info("session.interrupt refused", { sessionId, code: err.code, reason: err.message });
+          throw new RpcFailure(err.code, err.message);
+        }
         throw err;
       }
     },

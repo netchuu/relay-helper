@@ -159,12 +159,18 @@ test("a tmux chat with a dialog open is held, and nothing is typed", async () =>
   expect(tmuxTyped).toEqual([]);
 });
 
-test("a screen with no prompt on it is held, not typed into", async () => {
+test("a screen with no prompt on it is not typed into, and not held as a question", async () => {
   for (const screen of [STATUS, LOGIN]) {
     const { rpc, typed, state } = setup();
     state.tab = { front: false, screen };
     const out = await rpc("session.send", msg, "phone", { dialogs: true });
-    expect(out).toEqual({ result: { via: "queued", reason: "dialog" } });
+    expect(out).toEqual({
+      error: {
+        code: "unavailable",
+        message:
+          "Claude Code's prompt isn't showing on your computer. Close what is open there, then send again",
+      },
+    });
     expect(typed).toEqual([]);
   }
 });

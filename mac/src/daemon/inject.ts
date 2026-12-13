@@ -248,6 +248,12 @@ export function inboxUsable(s: Pick<SessionRecord, "kind" | "socketPath">): bool
   return !!s.socketPath && s.kind !== "background";
 }
 
+interface Why {
+  reason?: string;
+  /** A terminal was reachable but showed no prompt line. */
+  noPrompt?: true;
+}
+
 /**
  * Delivers free text from the phone into a session: its own terminal (at once, whatever is in the prompt), then the
  * desktop app, then the inbox socket. The text is cleaned first; Relay presses Enter itself.
@@ -258,7 +264,7 @@ export async function deliver(
   opts: DeliverOptions,
   ops: TypeOps = defaultTypeOps,
 ): Promise<DeliveryResult> {
-  const why: { reason?: string } = {};
+  const why: Why = {};
   try {
     const res = await deliverVia(session, raw, opts, ops, why);
     log.info("send", {
@@ -284,7 +290,7 @@ async function deliverVia(
   raw: string,
   opts: DeliverOptions,
   ops: TypeOps,
-  why: { reason?: string },
+  why: Why,
 ): Promise<DeliveryResult> {
   const text = cleanTypedText(raw);
   let noPanel = false;
@@ -292,7 +298,7 @@ async function deliverVia(
   let hidden = false;
   if (opts.preferTyping) {
     await settleAfterEscape(session, ops);
-    const typed = await typeIntoTerminal(session, text, opts, ops);
+    const typed = await typeIntoTerminal(session, text, opts, ops, why);
     if (typed) {
       const submitted = await confirmSubmitted(session, text, typed.route, opts, ops, typed.cleared, why);
       const unsent = submitted === false || (typed.partial && submitted !== true);
@@ -335,6 +341,10 @@ async function deliverVia(
   if (!session.socketPath || !inboxUsable(session)) {
     if (hidden) throw new DeliveryError("Unlock your Mac to send to the Claude app");
     if (opts.preferTyping && noPanel) throw new OpenEditorPanel();
+    if (why.noPrompt)
+      throw new DeliveryError(
+        "Claude Code's prompt isn't showing on your computer. Close what is open there, then send again",
+      );
     if (session.kind === "background")
       throw new DeliveryError(
         "Relay can't type into this background session right now, and Claude Code doesn't deliver messages sent any other way",
@@ -568,6 +578,12 @@ export async function confirmModelSwitch(
 const MODEL_QUESTION_WAIT_MS = 3000;
 const MODEL_QUESTION_POLL_MS = 250;
 
+const PROMPT_POLLS = 6;
+const PROMPT_POLL_MS = 250;
+
+/** The screen has content but no prompt line to type into. */
+const promptMissing = (screen: string) => screen.trim() !== "" && promptTextRead(screen) === undefined;
+
 /**
  * Types into the session's own terminal at once; null when none is reachable. Every message is typed after Claude
  * Code's stash key (Ctrl+S), which sets a draft aside, brings it back once the message is sent, and does nothing on an
@@ -578,18 +594,27 @@ async function typeIntoTerminal(
   text: string,
   opts: DeliverOptions,
   ops: TypeOps,
+  why: Why,
 ): Promise<{ route: TerminalRoute; partial?: true; cleared?: Cleared } | null> {
   for (const route of routesFor(session, typeWire(ops))) {
     const ready = await route.probe();
     if (!ready) continue;
     // The pty probe has no screen of its own: read it for this check.
-    const seen =
+    let seen =
       ready.screen ??
       (route.kind === "pty" ? ((await route.read().catch(() => null))?.screen ?? null) : null);
+    // No prompt line and no known dialog: Claude Code is redrawing (after an Esc, say). Look again, then try another route.
+    for (let polls = 0; seen !== null && !detectDialog(seen) && promptMissing(seen); polls++) {
+      if (polls >= PROMPT_POLLS) break;
+      await (ops.sleep ?? Bun.sleep)(PROMPT_POLL_MS);
+      seen = (await route.read().catch(() => null))?.screen ?? seen;
+    }
     const dialog = seen === null ? null : detectDialog(seen);
     if (dialog) throw new DialogOpen(dialog.title);
-    if (seen !== null && seen.trim() !== "" && promptTextRead(seen) === undefined) {
-      throw new DialogOpen("Claude Code's prompt isn't showing");
+    if (seen !== null && promptMissing(seen)) {
+      log.info("prompt not showing", { sessionId: session.id, route: route.kind });
+      why.noPrompt = true;
+      continue;
     }
     // The same message sent again while its unsent copy sits there: press Enter for that copy, don't type another.
     // A grey suggestion is not an unsent copy: Enter on it submits nothing, and the chip sends exactly that text.

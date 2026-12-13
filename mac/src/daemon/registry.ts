@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import type {
   BackgroundTask,
   CommandRoute,
@@ -15,7 +15,7 @@ import { axAllowed, desktopTitle } from "../integrations/claudeDesktop.ts";
 import { isIdeSessionSync } from "../integrations/ideExtension.ts";
 import { errMessage, log } from "../log.ts";
 import { processState, type SavedProcess, startTimeOf } from "../platform/processIdentity.ts";
-import { hostIdOf } from "../shell/ptyHost.ts";
+import { hostIdOf, readHostState } from "../shell/ptyHost.ts";
 import { backgroundOf } from "./background.ts";
 import {
   addressOf,
@@ -594,6 +594,11 @@ export class Registry {
     if (!reportsRoute(env) && !leavingHelper) return;
     const prev = this.channel(id);
     const address = addressOf(env);
+    if (address.ptySocket && this.terminalHeldByOther(address.ptySocket, id, env.claudePid ?? null)) {
+      address.ptySocket = null;
+      address.ptyToken = null;
+      address.hostId = null;
+    }
     // The host's own hooks name its socket without its id; the id belongs to the terminal, so a /clear or
     // /resume inside it takes it from any chat that shares the socket.
     if (address.ptySocket && !address.hostId)
@@ -604,6 +609,56 @@ export class Registry {
     const wasRelays = prev?.address.hostId != null || leavingHelper;
     const movedAt = address.hostId ? null : wasRelays ? Date.now() : (prev?.movedAt ?? null);
     this.saveChannel(id, address, movedAt);
+    if (address.ptySocket) this.releasePty(address.ptySocket, id, env.claudePid ?? null);
+  }
+
+  /** A live chat that still owns the terminal while the claimant is another process (a nested Claude Code): the claimant gets no key route into it. */
+  private terminalHeldByOther(socket: string, self: string, claimantPid: number | null): boolean {
+    const others = this.db
+      .query<{ session_id: string }, [string, string]>(
+        `SELECT c.session_id FROM session_channels c JOIN sessions s ON s.id = c.session_id
+         WHERE json_extract(c.address, '$.ptySocket') = ? AND c.session_id != ? AND s.status != 'ended'`,
+      )
+      .all(socket, self);
+    return others.some(
+      ({ session_id }) =>
+        !this.ownsTerminal(session_id, socket, this.channel(session_id)?.address.hostId ?? null, claimantPid),
+    );
+  }
+
+  /** A terminal runs one chat: when a hook shows which, the live chats that still point at it lose it, so no key reaches the wrong one. */
+  private releasePty(socket: string, owner: string, claimantPid: number | null): void {
+    const others = this.db
+      .query<{ session_id: string }, [string, string]>(
+        `SELECT c.session_id FROM session_channels c JOIN sessions s ON s.id = c.session_id
+         WHERE json_extract(c.address, '$.ptySocket') = ? AND c.session_id != ? AND s.status != 'ended'`,
+      )
+      .all(socket, owner);
+    for (const { session_id: other } of others) {
+      const prev = this.channel(other);
+      if (!prev) continue;
+      if (!this.ownsTerminal(other, socket, prev.address.hostId, claimantPid)) continue;
+      this.saveChannel(
+        other,
+        { ...prev.address, ptySocket: null, ptyToken: null, hostId: null },
+        prev.movedAt,
+      );
+      this.publish(other);
+    }
+  }
+
+  /** A Claude Code started inside the terminal's chat inherits its socket: only the terminal's own process (or one that replaced a dead holder) takes it over. */
+  private ownsTerminal(
+    holder: string,
+    socket: string,
+    hostId: string | null,
+    claimantPid: number | null,
+  ): boolean {
+    if (claimantPid === null) return true;
+    const row = this.get(holder);
+    if (!row || row.pid === null || row.pid === claimantPid || !sessionAlive(row)) return true;
+    const state = hostId ? readHostState(dirname(socket), hostId) : null;
+    return state?.pid === claimantPid;
   }
 
   private hostIdOfSocket(socket: string): string | null {
