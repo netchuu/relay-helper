@@ -170,6 +170,8 @@ export class TurnStopper {
   >();
   /** The transcript's size and mtime, and whether the session was idle, when endLeftover last read a turn: unchanged, nothing new to find. */
   private readonly looked = new Map<string, string>();
+  /** Turns Esc was pressed for that Claude Code never marked as ended: they end stopped once the session is idle or a newer turn starts. */
+  private readonly escUnmarked = new Map<string, string>();
   /** When the stop message went into a session's inbox: the turn it starts is the Stop's own. */
   private readonly inboxSentAt = new Map<string, number>();
   private readonly t: Timing;
@@ -249,7 +251,12 @@ export class TurnStopper {
       const seen = open ? await this.confirm(sessionId, open, this.t.markerMs) : null;
       if (open && seen && !seen.ended && (await this.putBackOnScreen(fresh, open)))
         return done(route, open.id, false, true);
-      if (seen && !seen.ended) log.warn("no turn end after Esc", { sessionId, turnId: open?.id });
+      if (open && seen && !seen.ended) {
+        log.warn("no turn end after Esc", { sessionId, turnId: open.id });
+        this.escUnmarked.set(sessionId, open.id);
+        const now = this.d.registry.get(sessionId)?.status;
+        if (now === "idle") return done(route, this.endStopped(open.id), false, false);
+      }
       if (open && (seen?.turnId || seen?.putBack)) notePutBack(sessionId, open.prompt);
       return done(route, seen?.turnId ?? null, false, seen?.putBack === true);
     }
@@ -307,6 +314,7 @@ export class TurnStopper {
     const rows = this.leftoverRows();
     const open = new Set(rows.map((r) => r.id));
     for (const id of this.looked.keys()) if (!open.has(id)) this.looked.delete(id);
+    for (const [sid, id] of this.escUnmarked) if (!open.has(id)) this.escUnmarked.delete(sid);
     for (const r of rows) if (!this.inflight.has(r.session_id)) this.settle(r, idleIds);
   }
 
@@ -335,6 +343,18 @@ export class TurnStopper {
     // Claude Code writes no marker when the inbox's stop message cuts a turn off; the message starting the next turn is the sign.
     if (this.cutByInboxStop(r)) {
       const info = this.transcriptInfo(r.session_id, r.started_at as number, undefined, r.prompt);
+      const id = this.endStopped(r.id, info);
+      return id ? { id } : null;
+    }
+    // Esc got no marker from Claude Code, but the session went idle or moved on to a newer turn: the turn was stopped.
+    if (this.escUnmarked.get(r.session_id) === r.id && (idle || r.ended_at !== null)) {
+      this.escUnmarked.delete(r.session_id);
+      const info = this.transcriptInfo(
+        r.session_id,
+        r.started_at as number,
+        r.ended_at ?? undefined,
+        r.prompt,
+      );
       const id = this.endStopped(r.id, info);
       return id ? { id } : null;
     }

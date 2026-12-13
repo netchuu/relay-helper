@@ -179,3 +179,37 @@ test("the inbox sends the stop message word for word", async () => {
   await s.stopper.interrupt("s1", "d");
   expect(s.sent).toEqual([STOP_MESSAGE]);
 });
+
+const ptyEnv = kinds[0]?.env as HookEnv;
+
+test("Esc gets no turn end, the session goes idle, a new send follows: the stopped turn keeps its answers", async () => {
+  let s: ReturnType<typeof setup>;
+  s = setup(ptyEnv, () => writeFileSync(s.transcript, s.prompt() + s.answer()));
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  const result = await s.stopper.interrupt("s1", "d");
+  expect(result.turnId).toBeNull();
+  expect(s.done()).toEqual([]);
+  s.registry.setStatus("s1", "idle");
+  await s.hook("UserPromptSubmit", { prompt: "Next question" });
+  s.stopper.endLeftover(["s1"]);
+  expect(s.done().map((t) => ({ prompt: t.prompt, summary: t.summary, stopped: t.stopped }))).toEqual([
+    { prompt: PROMPT, summary: "Partial.", stopped: true },
+  ]);
+  expect(s.done()[0]?.replaced).toBeUndefined();
+});
+
+test("Esc gets no turn end and the session is idle by then: the turn ends stopped at once", async () => {
+  let s: ReturnType<typeof setup>;
+  s = setup(ptyEnv, () => {
+    writeFileSync(s.transcript, s.prompt() + s.answer());
+    setTimeout(() => s.registry.setStatus("s1", "idle"), 20);
+  });
+  await s.hook("SessionStart");
+  await s.hook("UserPromptSubmit", { prompt: PROMPT });
+  const result = await s.stopper.interrupt("s1", "d");
+  expect(result.turnId).not.toBeNull();
+  expect(s.done().map((t) => ({ summary: t.summary, stopped: t.stopped }))).toEqual([
+    { summary: "Partial.", stopped: true },
+  ]);
+});
