@@ -23,8 +23,10 @@ if (args[0] === "crash") {
     note("CONT");
     process.stdout.write("continued\r\n");
   });
+  // STUB_BOOT_MS: Claude Code draws its prompt before it reads keys; a slow start makes that gap long
+  const boot = Number(process.env.STUB_BOOT_MS ?? 0);
+  if (boot) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, boot);
   process.stdin.setRawMode(true);
-  note("READY");
   let all = "";
   process.stdin.on("data", (d) => {
     const text = d.toString("utf8");
@@ -33,4 +35,5 @@ if (args[0] === "crash") {
     all += text;
     if (all.includes("/exit") && all.endsWith("\r")) process.exit(Number(process.env.STUB_CODE ?? 0));
   });
+  note("READY");
 }
