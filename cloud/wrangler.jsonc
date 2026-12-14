@@ -3,7 +3,9 @@
   "name": "relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
-  "observability": { "enabled": true },
+  // Workers Logs keeps the Worker's own console lines but not the per-request invocation log, which holds the
+  // client address and the full URL (room and phone ids). The privacy page says so; test/cloud-logs.test.ts checks both.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   "durable_objects": {
     "bindings": [{ "name": "ROOM", "class_name": "Room" }]
   },

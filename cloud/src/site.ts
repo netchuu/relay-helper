@@ -2,7 +2,7 @@
 
 // Published on the support and privacy pages; the App Store needs a reachable contact.
 const SUPPORT_EMAIL = "medenov.azamat.t@gmail.com";
-const UPDATED = "29 November 2026";
+const UPDATED = "14 December 2026";
 const TERMS_UPDATED = "25 November 2026";
 
 const PAGES: Record<string, { title: string; body: string }> = {
@@ -84,7 +84,8 @@ messages between your phone and your Mac are encrypted so that only those two de
 <p>The Relay helper keeps a local database in <code>~/.relay</code>: session names, recent questions and your
 answers, short summaries of Claude's replies, and a log of paired phones. It removes keys, tokens and passwords it
 recognises from summaries and notifications. <code>relay uninstall</code> stops the helper; deleting
-<code>~/.relay</code> removes the data.</p>
+<code>~/.relay</code> removes the data. Once a day the helper asks Homebrew whether a newer version exists and
+installs it; <code>relay config auto-update off</code> turns that off.</p>
 
 <h2>Your iPhone</h2>
 <p>The app stores the key it got when you paired (in the Keychain), your Mac's address, your settings and a copy of
@@ -95,8 +96,10 @@ also cancels the key on your Mac.</p>
 <p>If your phone and Mac aren't on the same private network, they talk through a relay we run on Cloudflare
 Workers. The relay passes encrypted data along and can't decrypt it. It does see a random ID for your Mac, IP
 addresses, when connections open and close, and how much data goes through. It doesn't store any of the content.
-Cloudflare keeps short-lived request logs; see <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's
-privacy policy</a>.</p>
+It uses an address only to count requests, so one client can't flood it, and keeps no address, token or ID in its
+own logs; the per-request logs Cloudflare offers are switched off. Cloudflare runs the network the relay sits on
+and handles connections under <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy
+policy</a>.</p>
 
 <h2>Notifications</h2>
 <p>While you're away from your Mac, Relay sends notifications through Apple's push service. A notification holds a
@@ -156,8 +159,17 @@ you log out, and start Claude Code inside tmux.</li>
 <p>Relay only notifies you when you're away from the Mac: it's been idle for two minutes, the screen is locked,
 or you set yourself to Away in the app. Also check Settings → Notifications → Relay on the iPhone.</p>
 <h3>My reply shows up as a message "from another session"</h3>
-<p>In iTerm2 and tmux, Relay types your reply into the session as if you'd typed it. Other terminals only accept it
-through Claude Code's session inbox, which labels it that way. On Linux, run Claude Code inside tmux.</p>
+<p>Relay types your reply into the session as if you'd typed it, in every supported terminal and editor. It falls
+back to that label only when it can't type there: on a Mac, when Accessibility (or Automation for iTerm) isn't
+allowed for <code>relay</code>, or in Zed with a custom shell. <code>relay doctor</code> says which and how to fix
+it. On Linux, run Claude Code inside tmux.</p>
+<h3>My message hasn't arrived</h3>
+<p>While your Mac is locked or you're typing in the session, a message waits and is sent when you unlock it or
+stop typing. The app says so under the message.</p>
+<h3>The app says the helper is out of date</h3>
+<p>Tap Update on the Sessions screen or in Settings; the Mac runs <code>brew upgrade</code> and the app shows how
+it goes. The helper also checks for a new version once a day and installs it by itself. To stop that, run
+<code>relay config auto-update off</code>.</p>
 <h3>I lost my phone</h3>
 <p>On the Mac, run <code>relay devices</code> to find it, then <code>relay devices revoke &lt;id&gt;</code>.</p>
 
