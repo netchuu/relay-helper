@@ -31,6 +31,7 @@ import { HelperUpdate } from "./helperUpdate.ts";
 import { HiddenAttach } from "./hiddenAttach.ts";
 import { HookHandler } from "./hooks.ts";
 import { setHiddenAttach } from "./inject.ts";
+import { closeOnKeptOpen } from "./keptOpen.ts";
 import { listAgents, SessionLedger, ShadowCheck, takeSnapshot, worthLooking } from "./ledger.ts";
 import { lockDaemon } from "./lock.ts";
 import { MessageTracker } from "./messages.ts";
@@ -227,6 +228,14 @@ export async function runDaemon(): Promise<void> {
     ptys,
   };
   registry.onEnded = (id) => deps.turnShadow?.forget(id);
+  closeOnKeptOpen({ db, registry, broker, stopper, dialogs });
+  const lastAliveAt = getSetting<number | null>(db, "helper.lastAliveAt", null);
+  if (lastAliveAt !== null) {
+    const kept = registry.reviveAfterReboot(lastAliveAt);
+    if (kept > 0) log.info("chats kept open after a reboot", { kept });
+  }
+  const beat = () => setSetting(db, "helper.lastAliveAt", Date.now());
+  beat();
   const hooks = new HookHandler(deps);
   const shadow = new ShadowCheck(ledger);
   hooks.resumeOpenTurns();
@@ -294,6 +303,7 @@ export async function runDaemon(): Promise<void> {
     setInterval(() => events.prune(7 * 86_400_000), 3_600_000),
     setInterval(sweepAttachments, 10 * 60_000),
     setInterval(() => stopper.endLeftover(), 2_000),
+    setInterval(beat, 10_000),
   ];
   if (claudeBin) {
     const version = await readClaudeVersion(claudeBin);
@@ -375,6 +385,7 @@ export async function runDaemon(): Promise<void> {
 
   const shutdown = (signal: string, code = 0) => {
     log.info("shutting down", { signal });
+    beat();
     updater.stop();
     brewUpdater.stop();
     for (const t of timers) clearInterval(t);

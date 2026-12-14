@@ -14,7 +14,13 @@ import { CHILD_PATH } from "../config.ts";
 import { axAllowed, desktopTitle } from "../integrations/claudeDesktop.ts";
 import { isIdeSessionSync } from "../integrations/ideExtension.ts";
 import { errMessage, log } from "../log.ts";
-import { processState, type SavedProcess, startTimeOf } from "../platform/processIdentity.ts";
+import {
+  processState,
+  type SavedProcess,
+  startedBeforeBoot,
+  startTimeOf,
+  writtenBeforeBoot,
+} from "../platform/processIdentity.ts";
 import { hostIdOf, readHostState } from "../shell/ptyHost.ts";
 import { backgroundOf } from "./background.ts";
 import {
@@ -28,6 +34,7 @@ import {
   kindOf,
   reportsRoute,
 } from "./channel.ts";
+import { chatFile } from "./chats.ts";
 import type { DB } from "./db.ts";
 import { atMacOfSession } from "./dialogWatch.ts";
 import type { EventLog } from "./events.ts";
@@ -670,6 +677,59 @@ export class Registry {
     return row?.id ?? null;
   }
 
+  /** Called when a chat is kept open without its process: its open turn and prompts end there. */
+  onKeptOpen?: (id: string) => void;
+
+  /**
+   * The chat stays listed as idle without a terminal or a process (the computer went down under it); the next
+   * message continues it. `stopped_pid` stays empty: pids are reused after a boot.
+   */
+  keepOpen(id: string): void {
+    this.db
+      .query(
+        "INSERT OR REPLACE INTO idle_stopped_sessions (session_id, stopped_at, stopped_pid) VALUES (?, ?, NULL)",
+      )
+      .run(id, Date.now());
+    this.db.query("DELETE FROM session_end_reasons WHERE session_id = ?").run(id);
+    this.db.query("UPDATE sessions SET pid = NULL, status = 'idle', ended_at = NULL WHERE id = ?").run(id);
+    this.db.query("DELETE FROM session_pid_starts WHERE session_id = ?").run(id);
+    const prev = this.channel(id);
+    if (prev) this.saveChannel(id, EMPTY_ADDRESS, prev.movedAt);
+    this.onKeptOpen?.(id);
+    this.publish(id);
+  }
+
+  /**
+   * Whether the chat's process went down with the computer: it started before this boot and its conversation is on
+   * disk. A row with no saved start falls back to when the chat was last written.
+   */
+  private lostToReboot(s: SessionRecord): boolean {
+    const before = s.pidStart !== null ? startedBeforeBoot(s.pidStart) : writtenBeforeBoot(s.updatedAt);
+    return before && (transcriptPathFor(s) !== null || chatFile(s.cwd, s.id) !== null);
+  }
+
+  /**
+   * After a reboot, chats that ended in the minutes before the helper stopped (a clean shutdown ends them first)
+   * come back as kept open; `lastAlive` is when the earlier helper last ran.
+   */
+  reviveAfterReboot(lastAlive: number, windowMs = 120_000): number {
+    if (!writtenBeforeBoot(lastAlive)) return 0;
+    const rows = this.db
+      .query<{ id: string }, [number]>(
+        "SELECT id FROM sessions WHERE status = 'ended' AND ended_at >= ? ORDER BY ended_at",
+      )
+      .all(lastAlive - windowMs);
+    let kept = 0;
+    for (const { id } of rows) {
+      const s = this.get(id);
+      if (!s || (s.endReason !== "closed" && s.endReason !== "other") || s.replacedBy) continue;
+      if (transcriptPathFor(s) === null && chatFile(s.cwd, s.id) === null) continue;
+      this.keepOpen(s.id);
+      kept++;
+    }
+    return kept;
+  }
+
   /** The chat runs again (or ended): it is no longer kept open without a process. */
   clearKeptOpen(id: string): void {
     this.db.query("DELETE FROM idle_stopped_sessions WHERE session_id = ?").run(id);
@@ -1016,6 +1076,10 @@ export class Registry {
     if (s.pid && !sessionAlive(s)) {
       this.db.query("UPDATE sessions SET pid = NULL WHERE id = ?").run(s.id);
       this.db.query("DELETE FROM session_pid_starts WHERE session_id = ?").run(s.id);
+    }
+    if (this.lostToReboot(s)) {
+      this.keepOpen(s.id);
+      return;
     }
     this.setStatus(s.id, "ended", { endReason: "closed" });
   }

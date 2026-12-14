@@ -9,6 +9,8 @@ export interface ProcessReader {
   wallStart?(pid: number): number | null;
   /** When the computer last booted, in ms since the epoch. */
   bootTime(): number;
+  /** Linux: the key of the current boot, which `startTime` values carry. Absent where `startTime` is wall time. */
+  bootKey?(): number | null;
 }
 
 /** What was saved with a pid: its start time, or for older records only when the pid was written. */
@@ -106,6 +108,10 @@ export function systemReader(src: SystemSources = realSources): ProcessReader {
       return ms === null ? null : bootTimeMs() + ms;
     },
     bootTime: bootTimeMs,
+    bootKey() {
+      const id = src.readProc("/proc/sys/kernel/random/boot_id");
+      return id === null ? null : bootKey(id.trim());
+    },
   };
 }
 
@@ -163,4 +169,16 @@ export function signalSaved(pid: number, saved: SavedProcess, signal: NodeJS.Sig
   } catch {
     return false;
   }
+}
+
+/** Whether something written at `savedAt` (ms since the epoch) is from before the computer last booted. */
+export function writtenBeforeBoot(savedAt: number): boolean {
+  return savedAt < reader.bootTime();
+}
+
+/** Whether a saved process start (a `startTime` value) is from before the computer last booted. */
+export function startedBeforeBoot(start: number): boolean {
+  if (!reader.bootKey) return start < reader.bootTime();
+  const key = reader.bootKey();
+  return key !== null && Math.floor(start / BOOT_SPAN_MS) !== key;
 }

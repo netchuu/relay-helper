@@ -120,6 +120,8 @@ describe("session.resume", () => {
     try {
       ended(ID, child.pid, "idle");
       db.query("DELETE FROM session_pid_starts WHERE session_id = ?").run(ID);
+      // Written after the boot: the pid was reused by a newer process, not lost to a reboot.
+      db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(boot + 1000, ID);
       (registry as unknown as { sweep(): void }).sweep();
       expect(registry.get(ID)?.status).toBe("ended");
       expect(sessionAlive(registry.get(ID) as never)).toBe(false);
