@@ -1,0 +1,77 @@
+{
+  "shipped": {
+    "schema": 1,
+    "latest": {
+      "version": "1.0",
+      "inStore": false,
+      "lines": []
+    },
+    "minimum": null,
+    "remindAfterDays": 7,
+    "notices": [],
+    "todos": [
+      "notifications"
+    ]
+  },
+  "full": {
+    "schema": 1,
+    "latest": {
+      "version": "1.10",
+      "inStore": true,
+      "appStoreId": "6760000000",
+      "lines": [
+        {
+          "en": "Chats open faster.",
+          "de": "Chats öffnen schneller.",
+          "fr": "Les discussions s'ouvrent plus vite."
+        },
+        {
+          "en": "Fewer dropped connections."
+        }
+      ]
+    },
+    "minimum": "1.2",
+    "remindAfterDays": 3,
+    "notices": [
+      {
+        "id": "slow-relay",
+        "title": {
+          "en": "Messages are slow today",
+          "de": "Nachrichten sind heute langsam"
+        },
+        "text": {
+          "en": "We know about it and are working on it."
+        },
+        "action": {
+          "kind": "page",
+          "label": {
+            "en": "Read more"
+          },
+          "path": "/support"
+        },
+        "minVersion": "1.0",
+        "maxVersion": "1.9",
+        "start": "2026-12-20T08:00:00Z",
+        "end": "2026-12-22T08:00:00Z"
+      },
+      {
+        "id": "turn-on-helper-update",
+        "title": {
+          "en": "Update Relay on your Mac"
+        },
+        "text": {
+          "en": "A new version of the helper is ready."
+        },
+        "action": {
+          "kind": "updateHelper",
+          "label": {
+            "en": "Update"
+          }
+        }
+      }
+    ],
+    "todos": [
+      "notifications"
+    ]
+  }
+}

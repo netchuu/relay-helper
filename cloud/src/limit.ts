@@ -13,11 +13,12 @@ export interface LimitEnv {
 }
 
 /** What a request is counted as: each class has its own count per address, so pushes don't use up connects. */
-export type RouteClass = "mac" | "phone" | "push";
+export type RouteClass = "mac" | "phone" | "push" | "app";
 
 /** The class of a /v1/ request, or null for a route that is not limited. */
 export function routeClass(url: URL): RouteClass | null {
   if (url.pathname === "/v1/push") return "push";
+  if (url.pathname === "/v1/app/ios.json") return "app";
   if (url.pathname === "/v1/connect") return url.searchParams.get("role") === "mac" ? "mac" : "phone";
   return null;
 }

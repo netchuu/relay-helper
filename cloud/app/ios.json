@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "latest": { "version": "1.0", "inStore": false,"lines": [] },
+  "minimum": null,
+  "remindAfterDays": 7,
+  "notices": [],
+  "todos": ["notifications"]
+}

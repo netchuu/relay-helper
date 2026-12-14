@@ -30,6 +30,13 @@ When Claude Code asks something while the phone is closed, the helper encrypts t
 phone and asks the relay to deliver it through Apple. Apple shows "New activity on your Mac" and hands the
 encrypted part to the app, which opens it on the phone and shows the real text.
 
+## Notices for the iPhone app
+
+The relay also serves one public file, `GET /v1/app/ios.json` (from `cloud/app/ios.json`), with the newest app
+version, short texts and what to do about them. The app reads it at most once a day with a plain request that
+carries no identifier, and shows its words in the app only. The file picks from a fixed list of actions; it can't
+add a feature to the app.
+
 ## What each service can see
 
 - **Your paired phone:** what Claude Code asks and does in your sessions, including the commands it runs and the
