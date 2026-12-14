@@ -185,7 +185,9 @@ const STYLE = `
 :root { color-scheme: light dark; --bg: #FAF9F5; --text: #1A1918; --muted: #5E5A53; --accent: #B4532A; --card: #F0EEE6; }
 @media (prefers-color-scheme: dark) { :root { --bg: #242322; --text: #F7F5F0; --muted: #ADA99F; --accent: #EF9068; --card: #2F2D2B; } }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+html { font: 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+@supports (font: -apple-system-body) { html { font: -apple-system-body; } }
+body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.6; }
 main { max-width: 680px; margin: 0 auto; padding: 48px 16px 64px; }
 h1 { font-family: ui-serif, Georgia, serif; font-weight: 600; font-size: 2.2rem; line-height: 1.2; margin: 0 0 8px; }
 h2 { font-size: 1.15rem; margin: 2em 0 0.5em; }
