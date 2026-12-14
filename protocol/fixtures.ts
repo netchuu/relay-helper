@@ -5,7 +5,6 @@ import { z } from "zod";
 import { transcriptTurns } from "../mac/src/daemon/transcript.ts";
 import {
   Answer,
-  AppNoticesFile,
   ATTACHMENT_CHUNK_BYTES,
   AttachmentChunkAck,
   AttachmentData,
@@ -1981,49 +1980,5 @@ write("helper-update.json", {
     type: "helper.update",
     state: "failed",
     message: "Homebrew couldn't update Relay.",
-  }),
-});
-
-// The iOS app's notices file (cloud/app/ios.json): the file as shipped, and one that uses every part.
-write("app-notices.json", {
-  shipped: AppNoticesFile.parse(
-    JSON.parse(readFileSync(join(import.meta.dir, "../cloud/app/ios.json"), "utf8")),
-  ),
-  full: AppNoticesFile.parse({
-    schema: 1,
-    latest: {
-      version: "1.10",
-      inStore: true,
-      appStoreId: "6760000000",
-      lines: [
-        {
-          en: "Chats open faster.",
-          de: "Chats öffnen schneller.",
-          fr: "Les discussions s'ouvrent plus vite.",
-        },
-        { en: "Fewer dropped connections." },
-      ],
-    },
-    minimum: "1.2",
-    remindAfterDays: 3,
-    todos: ["notifications"],
-    notices: [
-      {
-        id: "slow-relay",
-        title: { en: "Messages are slow today", de: "Nachrichten sind heute langsam" },
-        text: { en: "We know about it and are working on it." },
-        action: { kind: "page", label: { en: "Read more" }, path: "/support" },
-        minVersion: "1.0",
-        maxVersion: "1.9",
-        start: "2026-12-20T08:00:00Z",
-        end: "2026-12-22T08:00:00Z",
-      },
-      {
-        id: "turn-on-helper-update",
-        title: { en: "Update Relay on your Mac" },
-        text: { en: "A new version of the helper is ready." },
-        action: { kind: "updateHelper", label: { en: "Update" } },
-      },
-    ],
   }),
 });

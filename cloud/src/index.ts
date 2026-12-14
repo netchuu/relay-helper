@@ -1,6 +1,5 @@
 /** Relay's Cloudflare Worker: forwards end-to-end-encrypted bytes between an iPhone and its Mac, never plaintext. */
 import { DurableObject } from "cloudflare:workers";
-import { APP_NOTICES_PATH, appNoticesResponse } from "./app-notices";
 import { type LimitEnv, routeClass, withinLimit } from "./limit";
 import {
   MAX_PUSH_BODY,
@@ -51,7 +50,6 @@ export default {
         ? Response.json({ reason: "too many requests" }, { status: 429, headers })
         : new Response("too many requests", { status: 429, headers });
     }
-    if (url.pathname === APP_NOTICES_PATH && request.method === "GET") return appNoticesResponse();
     if (url.pathname === "/v1/push" && request.method === "POST") return handlePush(request, env);
     if (url.pathname !== "/v1/connect") {
       if (request.method === "GET") {

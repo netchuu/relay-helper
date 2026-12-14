@@ -8,8 +8,7 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
-    "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "app/*.json"]
+  "include": ["src/**/*.ts"]
 }
