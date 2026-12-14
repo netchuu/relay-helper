@@ -231,8 +231,8 @@ describe("relay wrap", () => {
     await w.proc.exited;
     expect(w.out()).toContain("code=7");
     const s = setup();
-    const x = s.start([], { env: { STUB_CODE: "3", STUB_BOOT_MS: "1500" } });
-    expect(await s.waitFor(() => s.route() !== null)).toBe(true); // READY: the stub reads keys now
+    const x = s.start([], { env: { STUB_CODE: "3" } });
+    expect(await s.waitFor(() => x.out().includes("❯"))).toBe(true);
     x.type("/exit\r");
     await x.proc.exited;
     expect(x.out()).toContain("code=3");

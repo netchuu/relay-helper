@@ -93,8 +93,7 @@ esac
   return { dir, bin, registry, ptys, hidden, session, read, rowsFile };
 }
 
-// Returns as soon as the check holds; the budget only ends a real hang, however busy the machine is.
-async function until(check: () => boolean, ms = 60_000): Promise<void> {
+async function until(check: () => boolean, ms = 8000): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out");

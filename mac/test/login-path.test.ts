@@ -23,22 +23,21 @@ function fakeShell(body: string, name = "zsh") {
 describe("login shell PATH", () => {
   test("reads the PATH a login shell builds, ignoring startup noise", async () => {
     const { bin } = fakeShell(`echo "welcome"; export PATH="/fake/bun/bin:$PATH"; eval "$4"`);
-    const path = await readLoginPath(bin, 60_000);
+    const path = await readLoginPath(bin);
     expect(path?.split(":")[0]).toBe("/fake/bun/bin");
   });
 
   test("a fish shell is asked with fish syntax", async () => {
     const { bin } = fakeShell(
-      `sleep 1; case "$4" in *"string join"*) echo "__relay_path_start__/fish/bin:/usr/bin__relay_path_end__";; esac`,
+      `case "$4" in *"string join"*) echo "__relay_path_start__/fish/bin:/usr/bin__relay_path_end__";; esac`,
       "fish",
     );
-    // the shell answers late; this test is about the syntax, so the timeout is out of the way
-    expect(await readLoginPath(bin, 60_000)).toBe("/fish/bin:/usr/bin");
+    expect(await readLoginPath(bin)).toBe("/fish/bin:/usr/bin");
   });
 
   test("a shell that fails or prints nothing useful gives null", async () => {
-    expect(await readLoginPath(fakeShell("exit 1").bin, 60_000)).toBeNull();
-    expect(await readLoginPath(fakeShell("echo nothing").bin, 60_000)).toBeNull();
+    expect(await readLoginPath(fakeShell("exit 1").bin)).toBeNull();
+    expect(await readLoginPath(fakeShell("echo nothing").bin)).toBeNull();
     expect(await readLoginPath("/no/such/shell")).toBeNull();
   });
 
@@ -76,7 +75,7 @@ describe("PATH set only in the interactive rc file", () => {
       process.env.HOME = home;
       delete process.env.ZDOTDIR;
       try {
-        expect((await readLoginPath(bin, 60_000))?.split(":")).toContain("/rc/only/bin");
+        expect((await readLoginPath(bin))?.split(":")).toContain("/rc/only/bin");
       } finally {
         process.env.HOME = saved;
         if (savedZ !== undefined) process.env.ZDOTDIR = savedZ;
