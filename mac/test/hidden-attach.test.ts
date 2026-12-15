@@ -81,6 +81,7 @@ esac
     ptys,
     claudeBin: () => bin,
     dir,
+    list: async () => readFileSync(rowsFile, "utf8"),
     procs: async () => [],
     followMs: 20,
     ...opts,
@@ -142,6 +143,12 @@ describe("a hidden attach for a daemon session with no viewer", () => {
     expect(await deliver(session(), "hello", opts, typeOps)).toEqual({ via: "pty" });
     await until(() => read().includes("key o"));
     expect(read()).toContain("key h");
+  });
+
+  test("a client that never shows a prompt does not hold the message back for good", async () => {
+    process.env.FAKE_SLOW = "30";
+    const { hidden } = setup([ROW], { readyMaxMs: 200 });
+    expect(await hidden.open(UUID)).not.toBeNull();
   });
 
   test("Esc is pressed in the hidden client", async () => {

@@ -95,6 +95,8 @@ export interface HiddenAttachOptions {
   /** Runs `fn` after `ms` and returns what cancels it; a test drives it by hand. */
   schedule?: (fn: () => void, ms: number) => () => void;
   followMs?: number;
+  /** How long a new client may take to show its prompt before the message is typed anyway. */
+  readyMaxMs?: number;
 }
 
 function unrefTimer(fn: () => void, ms: number): () => void {
@@ -314,7 +316,7 @@ export class HiddenAttach {
     // Start-up hooks keep drawing before the prompt: a message typed earlier finds a screen with no prompt.
     for (
       const began = Date.now();
-      Date.now() - began < READY_MAX_MS && proc.exitCode === null;
+      Date.now() - began < (this.o.readyMaxMs ?? READY_MAX_MS) && proc.exitCode === null;
       await Bun.sleep(25)
     ) {
       const screen = await channel.screen();
