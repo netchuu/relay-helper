@@ -299,7 +299,7 @@ const steps = {
     ],
     stepsMore: 37,
   }),
-  session: Session.parse({ ...session, status: "working", step: reading }),
+  session: Session.parse({ ...session, status: "working", step: reading, turnId: "t_live" }),
   live: { turnId: "t_live", prompt: "Fix the cart total", startedAt: now - 30_000, step: reading },
 };
 

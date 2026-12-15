@@ -700,6 +700,88 @@ describe("what a phone sees when it connects mid-turn", () => {
     expect(SessionSchema.safeParse(t.session()).success).toBe(true);
   });
 
+  test("a working session names its running turn in the upsert and the snapshot, and not after the turn", async () => {
+    const t = setup();
+    await t.hook("UserPromptSubmit", { prompt: "go" });
+    const liveNow = await t.call<{ turnId: string }>("session.live", { sessionId: "s1" });
+    const upsert = t.seen.findLast(({ e }) => e.type === "session.upsert")?.e as Extract<
+      RelayEvent,
+      { type: "session.upsert" }
+    >;
+    expect(upsert.session.turnId).toBe(liveNow.turnId);
+    const res = await t.call<{ snapshot?: { sessions: Session[] } }>("sync", { sinceSeq: 0 });
+    if (res.snapshot) expect(res.snapshot.sessions.find((s) => s.id === "s1")?.turnId).toBe(liveNow.turnId);
+    t.registry.setStatus("s1", "idle");
+    expect("turnId" in t.session()).toBe(false);
+    const idle = t.seen.findLast(({ e }) => e.type === "session.upsert")?.e as Extract<
+      RelayEvent,
+      { type: "session.upsert" }
+    >;
+    expect("turnId" in idle.session).toBe(false);
+  });
+
+  describe("the named turn is the open row interrupt checks", () => {
+    const openIds = (t: ReturnType<typeof setup>) =>
+      (
+        t.db
+          .query("SELECT id FROM turns WHERE session_id = 's1' AND ended_at IS NULL ORDER BY started_at DESC")
+          .all() as { id: string }[]
+      ).map((r) => r.id);
+
+    test("idle and then working again with the turn still open", async () => {
+      const t = setup();
+      await t.hook("UserPromptSubmit", { prompt: "go" });
+      const [id] = openIds(t);
+      t.registry.setStatus("s1", "idle");
+      t.registry.setStatus("s1", "working");
+      expect(id).toBeDefined();
+      expect(t.session().turnId).toBe(id);
+    });
+
+    test("a helper restart leaves no live steps, and the open turn is still named", async () => {
+      const t = setup();
+      await t.hook("UserPromptSubmit", { prompt: "go" });
+      const [id] = openIds(t);
+      resetLiveSteps();
+      expect(t.session().turnId).toBe(id);
+    });
+
+    test("a newer prompt replaces the named turn", async () => {
+      const t = setup();
+      await t.hook("UserPromptSubmit", { prompt: "first" });
+      const first = openIds(t)[0];
+      t.clock.advance(2000);
+      await t.hook("UserPromptSubmit", { prompt: "second" });
+      const newest = openIds(t)[0];
+      expect(newest).not.toBe(first);
+      expect(t.session().turnId).toBe(newest);
+    });
+
+    test("a turn put back no longer names its deleted row", async () => {
+      const t = setup();
+      await t.hook("UserPromptSubmit", { prompt: "queued" });
+      const [id] = openIds(t);
+      expect(t.session().turnId).toBe(id);
+      t.db.query("DELETE FROM turns WHERE id = ?").run(id as string);
+      expect("turnId" in t.session()).toBe(false);
+    });
+
+    test("a prompt queued while a stop waits is the named turn", async () => {
+      const t = setup();
+      await t.hook("UserPromptSubmit", { prompt: "first" });
+      t.registry.setStatus("s1", "idle");
+      t.clock.advance(1000);
+      await t.hook("UserPromptSubmit", { prompt: "queued during stop" });
+      const [id] = openIds(t);
+      expect(t.session().turnId).toBe(id);
+      const upsert = t.seen.findLast(({ e }) => e.type === "session.upsert")?.e as Extract<
+        RelayEvent,
+        { type: "session.upsert" }
+      >;
+      expect(upsert.session.turnId).toBe(id);
+    });
+  });
+
   test("a sync snapshot (phone far behind) carries Session.step", async () => {
     const t = setup();
     await t.hook("UserPromptSubmit", { prompt: "go" });

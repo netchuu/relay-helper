@@ -626,7 +626,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       return { ...publicSession(renamed), rev: d.events.rev(sessionId) };
     },
 
-    "session.interrupt": async ({ sessionId }, actor) => {
+    "session.interrupt": async ({ sessionId, turnId }, actor) => {
       if (!d.stopper) throw new RpcFailure("unavailable", "stopping isn't available");
       const asked = d.registry.get(sessionId);
       log.info("session.interrupt asked", {
@@ -637,7 +637,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       });
       try {
         await sendSettled(sessionId);
-        return await d.stopper.interrupt(sessionId, actor);
+        return await d.stopper.interrupt(sessionId, actor, turnId);
       } catch (err) {
         if (err instanceof StopError) {
           log.info("session.interrupt refused", { sessionId, code: err.code, reason: err.message });

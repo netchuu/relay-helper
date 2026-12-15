@@ -185,7 +185,7 @@ export class TurnStopper {
   }
 
   /** session.interrupt. One stop at a time per session: a second call while one runs gets the same result. */
-  interrupt(sessionId: string, actor: string): Promise<InterruptResult> {
+  interrupt(sessionId: string, actor: string, turnId?: string): Promise<InterruptResult> {
     const session = this.d.registry.get(sessionId);
     if (!session || session.status === "ended")
       throw new StopError("not_found", "session not found or ended");
@@ -193,6 +193,9 @@ export class TurnStopper {
     if (running) return running;
     if (session.status !== "working" && session.status !== "waiting")
       throw new StopError("conflict", "nothing to stop: the session isn't working");
+    // A Stop kept on the phone arrives late: it only ever stops the turn it was pressed on.
+    if (turnId !== undefined && this.openTurn(sessionId)?.id !== turnId)
+      throw new StopError("conflict", "nothing to stop: that turn is over");
     // A quick second tap sends no second Esc (two open the rewind menu) and never stops a turn you haven't seen.
     // Same turn still running: the first tap's answer, unless a prompt opened, which is answered (no key).
     const recent = this.lastEsc.get(sessionId);
@@ -235,7 +238,7 @@ export class TurnStopper {
       const seen = open ? await this.confirm(sessionId, open, this.t.markerMs) : null;
       // Claude Code denied the prompt itself: the turn is stopped even when its marker isn't written yet.
       const turnId = open ? (seen?.turnId ?? (seen?.ended ? null : this.endStopped(open.id))) : null;
-      if (!open) this.d.registry.setStatus(sessionId, "idle");
+      if (!open) this.d.registry.turnClosed(sessionId);
       return done("prompt", turnId);
     }
 
@@ -556,7 +559,7 @@ export class TurnStopper {
     if (row.ended_at === null) {
       const s = this.d.registry.get(row.session_id);
       if (s && s.status !== "ended")
-        this.d.registry.setStatus(row.session_id, "idle", summary ? { lastSummary: summary } : undefined);
+        this.d.registry.turnClosed(row.session_id, summary ? { lastSummary: summary } : undefined);
     }
     log.info(failed ? "turn failed: process gone" : stopped ? "turn stopped" : "stale open turn ended", {
       turnId: row.id,

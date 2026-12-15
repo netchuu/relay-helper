@@ -403,6 +403,8 @@ export const Session = z.object({
   pinnedAt: z.number().nullable().optional(),
   /** What Claude is doing right now (live form), while the session works; absent otherwise. */
   step: TurnStep.nullable().optional(),
+  /** The id of the turn running now, while the session works; absent otherwise and on older helpers. */
+  turnId: z.string().optional(),
   /** Shells and agents still running in the background (background-work); absent when none. */
   background: z.array(BackgroundTask).optional(),
   /** The model the session runs, as people read it ("Fable 5.2"); absent when the helper doesn't know. */
@@ -733,7 +735,7 @@ export const HostInfo = z.object({
   latestVersion: z.string().max(40).optional(),
   /** Whether `helper.update` works here: true only for a Homebrew install run by launchd or systemd. Older helpers lack it: the phone offers no update. */
   canUpdate: z.boolean().optional(),
-  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`. A phone ignores a name it doesn't know. */
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`, `turnStop` (`session.interrupt` checks `turnId`). A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
@@ -1162,9 +1164,11 @@ export const RpcSchemas = {
     /** As in `session.send`. */
     cmdId: CmdId.optional(),
   }),
-  /** Stops Claude's current turn, as Esc does. Result: InterruptResult. Errors: not_found, conflict (nothing running), unavailable. */
+  /** Stops Claude's current turn, as Esc does. Result: InterruptResult. Errors: not_found, conflict (nothing running, or `turnId` is not the running turn), unavailable. */
   "session.interrupt": z.object({
     sessionId: z.string(),
+    /** The turn the Stop was pressed on. When another turn runs (or none), nothing is pressed and the call is a conflict. */
+    turnId: z.string().optional(),
     /** As in `session.send`. */
     cmdId: CmdId.optional(),
   }),

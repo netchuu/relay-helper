@@ -229,6 +229,10 @@ describe("a whole attachment file as one message", () => {
     expect(order).toEqual([`body ${2 * 1024 * 1024}`, "after"]);
   });
 
+  test("the helper says turnStop in its capabilities", async () => {
+    expect((await hostInfo()).capabilities).toContain("turnStop");
+  });
+
   test("the helper says attachmentBody in its capabilities", async () => {
     expect((await hostInfo()).capabilities).toContain("attachmentBody");
   });

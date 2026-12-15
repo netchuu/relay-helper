@@ -73,6 +73,7 @@ interface SessionRow {
   ch_resolved_at: number | null;
   moved_at: number | null;
   idle_stopped_at: number | null;
+  open_turn: string | null;
   end_reason: string | null;
   replaced_by: string | null;
   replaces: string | null;
@@ -180,7 +181,8 @@ export function defaultSocketPath(pid: number | null): string | null {
 }
 
 /** A session with its channel record (the columns are NULL for a session that has none). */
-const SELECT_SESSIONS = `SELECT s.*, ps.pid_start, c.kind AS ch_kind, c.address AS ch_address, c.resolved_at AS ch_resolved_at, c.moved_at, i.stopped_at AS idle_stopped_at, er.reason AS end_reason, sl.replaced_by, sl.replaces
+const SELECT_SESSIONS = `SELECT s.*, ps.pid_start, c.kind AS ch_kind, c.address AS ch_address, c.resolved_at AS ch_resolved_at, c.moved_at, i.stopped_at AS idle_stopped_at, er.reason AS end_reason, sl.replaced_by, sl.replaces,
+  (SELECT t.id FROM turns t WHERE t.session_id = s.id AND t.ended_at IS NULL ORDER BY t.started_at DESC LIMIT 1) AS open_turn
   FROM sessions s LEFT JOIN session_channels c ON c.session_id = s.id LEFT JOIN session_pid_starts ps ON ps.session_id = s.id LEFT JOIN idle_stopped_sessions i ON i.session_id = s.id LEFT JOIN session_end_reasons er ON er.session_id = s.id LEFT JOIN session_links sl ON sl.session_id = s.id`;
 
 const cleanNullable = <T extends string | null>(s: T): T => (s == null ? s : (cleanName(s) as T));
@@ -238,6 +240,7 @@ function toRecord(r: SessionRow): SessionRecord {
     ...(r.status === "ended" ? { endReason: r.end_reason ?? "other" } : {}),
     ...(r.status === "ended" && r.replaced_by ? { replacedBy: r.replaced_by } : {}),
     ...(r.replaces ? { replaces: r.replaces } : {}),
+    ...(r.open_turn ? { turnId: r.open_turn } : {}),
   };
 }
 
@@ -398,10 +401,11 @@ function backgroundField(id: string): { background?: BackgroundTask[] } {
 }
 
 /** The live step while the session works (turn-steps), so a phone that connects mid-turn sees it. */
-function stepOf(s: SessionRecord): { step?: TurnStep } {
+function stepOf(s: SessionRecord): { step?: TurnStep; turnId?: string } {
   if (s.status !== "working" && s.status !== "waiting") return {};
   const step = liveStep(s.id);
-  return step ? { step } : {};
+  // The open row is what session.interrupt checks, so the id named here is always one it accepts.
+  return { ...(step ? { step } : {}), ...(s.turnId ? { turnId: s.turnId } : {}) };
 }
 
 /** Pinned sessions first, newest pin first, like the phones; the rest keep their order. */
@@ -808,8 +812,16 @@ export class Registry {
 
   /** Esc put the turn's prompt back in the box: the turn is over even while Claude Code still reports busy. */
   turnPutBack(id: string): void {
+    this.turnClosed(id);
+  }
+
+  /**
+   * The helper ended the turn itself (a Stop, a missed hook) and Claude Code fires no Stop hook then: the ledger is
+   * told, or a snapshot that says busy (a background task is running) would turn the chat back to working.
+   */
+  turnClosed(id: string, extra?: { lastSummary?: string }): void {
     this.ledger?.hook(id, "Stop");
-    this.setStatus(id, "idle");
+    this.setStatus(id, "idle", extra);
   }
 
   setStatus(

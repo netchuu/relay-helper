@@ -18,7 +18,15 @@ export async function hostInfo(): Promise<HostInfo> {
   const host = await cachedHost;
   const stops = platform.name === "linux" ? {} : { canStopBackground: true, canStopBackgroundAgents: true };
   const notice = claudeNoticeText ? { claudeNotice: claudeNoticeText } : {};
-  const capabilities = ["promptIdTurns", "rev", "resume", "phonePieces", "attachmentBody", "ledger"];
+  const capabilities = [
+    "promptIdTurns",
+    "rev",
+    "resume",
+    "phonePieces",
+    "attachmentBody",
+    "ledger",
+    "turnStop",
+  ];
   const update = updateInfo?.() ?? {};
   return canStartSessions
     ? {
