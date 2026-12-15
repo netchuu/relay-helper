@@ -25,7 +25,7 @@ export function claudeNotice(version: string | null): string | null {
 }
 
 /** The text `claude --version` prints, or null when it can't be run. */
-export async function readClaudeVersion(claudeBin: string, timeoutMs = 30_000): Promise<string | null> {
+export async function readClaudeVersion(claudeBin: string, timeoutMs = 5_000): Promise<string | null> {
   try {
     const proc = Bun.spawn([claudeBin, "--version"], {
       stdout: "pipe",

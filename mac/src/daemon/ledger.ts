@@ -270,11 +270,8 @@ export async function takeSnapshot(
   return true;
 }
 
-/** Claude Code starts slowly on a busy or battery-saving computer, so only a real hang should end the wait. */
-export const AGENTS_TIMEOUT_MS = 30_000;
-
 /** The output of `claude agents --json --all`. */
-export async function listAgents(claudeBin: string, timeoutMs = AGENTS_TIMEOUT_MS): Promise<string> {
+export async function listAgents(claudeBin: string, timeoutMs = 5_000): Promise<string> {
   const proc = Bun.spawn([claudeBin, "agents", "--json", "--all"], {
     stdout: "pipe",
     stderr: "ignore",
