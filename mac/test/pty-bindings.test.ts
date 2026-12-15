@@ -189,7 +189,16 @@ describe("an attach argument that is not the session id", () => {
   });
 
   test("listAgents reads the rows of the claude it runs", async () => {
-    expect(JSON.parse(await listAgents(fakeClaude(rows)))).toEqual(rows);
+    expect(JSON.parse(await listAgents(fakeClaude(rows), 60_000))).toEqual(rows);
+  });
+
+  test("listAgents gives up on a claude that never answers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "relay-ptyb-"));
+    dirs.push(dir);
+    const bin = join(dir, "claude");
+    writeFileSync(bin, "#!/bin/sh\nexec sleep 30\n");
+    chmodSync(bin, 0o755);
+    await expect(listAgents(bin, 200)).rejects.toThrow();
   });
 
   test("a lookup that fails binds nothing and is tried again later", async () => {

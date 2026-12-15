@@ -53,14 +53,14 @@ test("doctor says which Claude Code version is needed and how to update", async 
 
 test("a Claude Code at the floor gets no notice", async () => {
   const { bin } = fakeClaude("2.1.333");
-  const version = await readClaudeVersion(bin);
+  const version = await readClaudeVersion(bin, 60_000);
   expect(version).toBe("2.1.333 (Claude Code)");
   expect(claudeNotice(version)).toBeNull();
 });
 
 test("an old Claude Code gets the update notice, which install prints and goes on", async () => {
   const { bin } = fakeClaude("2.1.200");
-  const notice = claudeNotice(await readClaudeVersion(bin));
+  const notice = claudeNotice(await readClaudeVersion(bin, 60_000));
   expect(notice).toContain("Claude Code 2.1.200 is too old for Relay");
   expect(notice).toContain("claude update");
 });

@@ -208,6 +208,7 @@ describe("relay wrap", () => {
     const t = setup();
     const w = t.start(["--"], { after: "" });
     expect(await t.waitFor(() => w.out().includes("❯"))).toBe(true);
+    expect(await t.waitFor(() => t.route() !== null)).toBe(true);
     const state = async () => {
       const ps = Bun.spawn(["ps", "-o", "stat=", "-p", String(wrapperPid())], { stdout: "pipe" });
       return (await new Response(ps.stdout).text()).trim();
@@ -256,6 +257,7 @@ describe("relay wrap", () => {
     const t = setup();
     const w = t.start([], { after: "stty -a | grep -o -e '-icanon' -e ' icanon'" });
     expect(await t.waitFor(() => w.out().includes("❯"))).toBe(true);
+    expect(await t.waitFor(() => t.route() !== null)).toBe(true);
     const pid = Number(/w-(\d+)\.sock/.exec(t.route()?.socket ?? "")?.[1]);
     expect(pid).toBeGreaterThan(1);
     process.kill(pid, "SIGHUP");
