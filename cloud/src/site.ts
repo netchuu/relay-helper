@@ -2,7 +2,7 @@
 
 // Published on the support and privacy pages; the App Store needs a reachable contact.
 const SUPPORT_EMAIL = "medenov.azamat.t@gmail.com";
-const UPDATED = "14 December 2026";
+const UPDATED = "15 December 2026";
 const TERMS_UPDATED = "25 November 2026";
 
 const PAGES: Record<string, { title: string; body: string }> = {
@@ -122,6 +122,20 @@ your Mac.</p>
 Claude like anything else you type into it, under your own Claude account. That's covered by your agreement with
 Anthropic. The app explains this and asks you to agree once, right after pairing; you can read it again in
 Settings → What Relay Sends.</p>
+
+<h2>Who else handles your data</h2>
+<p>Relay uses two companies. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare</a> passes the encrypted
+data along and can't read it. <a href="https://www.apple.com/legal/privacy/">Apple</a> handles notifications,
+dictation and the subscription. Both commit in their own policies to safeguard personal data and not to sell it, the
+same protection we promise here. Relay shares your data with no one else and never sells it.</p>
+<p>What you send also goes to <a href="https://www.anthropic.com/legal/privacy">Anthropic</a>, because Claude Code on
+your computer works under your own Claude account. Anthropic protects it under its own privacy policy and your
+agreement with them. Your Claude account's settings and plan decide how long it is kept and whether it may be used to
+improve Claude.</p>
+
+<h2>Changing your mind</h2>
+<p>To withdraw your agreement, tap Unpair This iPhone in Settings. Nothing more is sent from the app, and it deletes
+its copy. For what already reached Anthropic, use your Claude account's privacy settings or ask Anthropic.</p>
 
 <h2>Children</h2>
 <p>Relay is a tool for software developers and isn't meant for children under 13.</p>
