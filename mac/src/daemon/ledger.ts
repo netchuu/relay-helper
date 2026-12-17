@@ -91,6 +91,9 @@ export class SessionLedger {
 
   /** One hook, at the time it arrived (or `at`). */
   hook(id: string, event: string, payload: Record<string, unknown> = {}, at: number = this.now()): void {
+    // Compacting by itself neither starts nor ends a turn. A `/compact` is one: whoever records it ends it.
+    if (event === "PreCompact" && payload.trigger !== "manual") return;
+    if (event === "SessionStart" && payload.source === "compact") return;
     const e = this.entry(id, at);
     // A background agent's tool calls arrive under the session's id, after its turn ended: they are not a turn.
     if (typeof payload.agent_id === "string" && payload.agent_id && WORKING_HOOKS.has(event)) return;

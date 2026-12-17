@@ -45,9 +45,22 @@ test("Esc without a hook: the next snapshot says idle", () => {
   expect(l.status("s1")).toBe("idle");
 });
 
-test("compacting that fires no Stop ends with the next idle snapshot", () => {
+test("compacting by itself leaves the state as it was, before and after it", () => {
   const l = new SessionLedger();
-  l.hook("s1", "PreCompact", { trigger: "auto" }, 10);
+  for (const [event, status] of [
+    ["Stop", "idle"],
+    ["UserPromptSubmit", "working"],
+  ] as const) {
+    l.hook("s1", event, {}, 10);
+    l.hook("s1", "PreCompact", { trigger: "auto" }, 20);
+    l.hook("s1", "SessionStart", { source: "compact" }, 30);
+    expect(l.status("s1")).toBe(status);
+  }
+});
+
+test("a /compact that fires no Stop ends with the next idle snapshot", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "PreCompact", { trigger: "manual" }, 10);
   expect(l.status("s1")).toBe("working");
   l.snapshot([idle], 20);
   expect(l.status("s1")).toBe("idle");

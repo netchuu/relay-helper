@@ -140,6 +140,7 @@ const HELD_NOTICE_MS = 2000;
 /** What the turn of a `/compact` says once it is done. */
 const COMPACTING_LABEL = "Compacting the conversation";
 export const COMPACTED = "Conversation compacted.";
+const COMPACT_PROMPT = /^\/compact(\s|$)/;
 const QUIT = "Claude Code was quit.";
 const CLEARED = "Cleared. The conversation continues in a new chat.";
 const BLOCKED_PREFIX = "A hook on your computer blocked this message";
@@ -294,18 +295,20 @@ export class HookHandler {
         if (source === "compact" || source === "clear") noteContextFull(sessionId, false);
         if (source === "compact") this.steps.waitEnded(sessionId);
         // The turn a `/compact` started ends here: compacting writes no answer and fires no Stop.
-        let compacting = source === "compact" ? this.compacting.get(sessionId) : undefined;
+        let open = source === "compact" ? this.openTurn(sessionId) : null;
         this.compacting.delete(sessionId);
         // Settings from before the PreCompact hook: the phone's `/compact` still gets its turn, at the end.
-        const typed =
-          source === "compact" && !compacting && !this.openTurn(sessionId)
-            ? this.sent.open(sessionId).findLast((e) => /^\/compact(\s|$)/.test(e.text))
-            : undefined;
-        if (typed) compacting = this.beginTurn(sessionId, typed.text, null, session.cwd, [], [typed]);
-        const open = compacting ? this.openTurn(sessionId) : null;
-        if (open && open.id === compacting) {
+        if (source === "compact" && !open) {
+          const typed = this.sent.open(sessionId).findLast((e) => COMPACT_PROMPT.test(e.text));
+          if (typed) {
+            this.beginTurn(sessionId, typed.text, null, session.cwd, [], [typed]);
+            open = this.openTurn(sessionId);
+          }
+        }
+        // The prompt tells the `/compact` turn from one compacted in its middle, also after a helper restart.
+        if (open && COMPACT_PROMPT.test(open.prompt ?? "")) {
           const turn = this.finishTurn(sessionId, open, COMPACTED, false, null, session.cwd);
-          this.d.registry.setStatus(sessionId, "idle", { lastSummary: turn.summary });
+          this.d.registry.turnClosed(sessionId, { lastSummary: turn.summary });
           return NO_OUTPUT;
         }
         this.d.registry.publish(sessionId);
@@ -353,7 +356,7 @@ export class HookHandler {
           const open = this.openTurn(sessionId);
           if (open?.id !== turnId) return;
           const turn = this.finishTurn(sessionId, open, COMPACT_FAILED, true, null, session.cwd);
-          this.d.registry.setStatus(sessionId, "idle", { lastSummary: turn.summary });
+          this.d.registry.turnClosed(sessionId, { lastSummary: turn.summary });
         }, this.compactGiveUpMs);
         giveUp.unref?.();
         return NO_OUTPUT;
