@@ -30,6 +30,8 @@ interface Internal extends LedgerEntry {
   turnOpen: boolean | null;
   /** Consecutive snapshots that started after `observedAt` and did not list the session. */
   missing: number;
+  /** Arrival number of the newest hook that set the status; a snapshot leaves it alone. */
+  hookArrival?: number;
 }
 
 const WORKING_HOOKS = new Set([
@@ -60,12 +62,19 @@ export function agentRowEnded(row: Pick<AgentRow, "state" | "pid">): boolean {
 export class SessionLedger {
   private readonly sessions = new Map<string, Internal>();
 
+  private arrivals = 0;
+
   constructor(private readonly now: () => number = Date.now) {}
+
+  /** A hook's place in line, taken before anything waits. The clock can tie or step back. */
+  arrival(): number {
+    return ++this.arrivals;
+  }
 
   get(id: string): LedgerEntry | undefined {
     const e = this.sessions.get(id);
     if (!e) return undefined;
-    const { turnOpen: _t, missing: _m, ...entry } = e;
+    const { turnOpen: _t, missing: _m, hookArrival: _h, ...entry } = e;
     return entry;
   }
 
@@ -89,8 +98,14 @@ export class SessionLedger {
     e.turnOpen = turnOpen;
   }
 
-  /** One hook, at the time it arrived (or `at`). */
-  hook(id: string, event: string, payload: Record<string, unknown> = {}, at: number = this.now()): void {
+  /** One hook, at the time it is applied. It can have arrived before the last one, which it then doesn't replace. */
+  hook(
+    id: string,
+    event: string,
+    payload: Record<string, unknown> = {},
+    at: number = this.now(),
+    arrival: number = this.arrival(),
+  ): void {
     // Compacting by itself neither starts nor ends a turn. A `/compact` is one: whoever records it ends it.
     if (event === "PreCompact" && payload.trigger !== "manual") return;
     if (event === "SessionStart" && payload.source === "compact") return;
@@ -98,6 +113,8 @@ export class SessionLedger {
     // A background agent's tool calls arrive under the session's id, after its turn ended: they are not a turn.
     if (typeof payload.agent_id === "string" && payload.agent_id && WORKING_HOOKS.has(event)) return;
     const set = (status: SessionStatus, turnOpen: boolean | null = e.turnOpen) => {
+      if (e.hookArrival !== undefined && arrival < e.hookArrival) return;
+      e.hookArrival = arrival;
       e.status = status;
       e.turnOpen = turnOpen;
       e.observedAt = at;

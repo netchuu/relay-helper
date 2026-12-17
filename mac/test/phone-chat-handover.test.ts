@@ -248,7 +248,7 @@ describe("a Relay chat resumed in your own terminal", () => {
     expect(typed).toEqual(["/dev/ttys004:hello"]);
   });
 
-  test.failing("a turn your terminal opens during the stop keeps the chat working", async () => {
+  test("a turn your terminal opens during the stop keeps the chat working", async () => {
     const t = setup(undefined, async (id) => {
       agentsReport(t.registry, id, "idle");
       await Bun.sleep(150);

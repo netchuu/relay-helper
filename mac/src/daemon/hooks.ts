@@ -241,6 +241,8 @@ export class HookHandler {
     if (!event || !sessionId) return NO_OUTPUT;
 
     const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : undefined);
+    // Taken before any wait: a resume waits for the handover, and a prompt can arrive meanwhile.
+    const arrival = this.d.ledger?.arrival();
     if (this.d.handover?.fromLeftCopy(sessionId, envelope.env)) return NO_OUTPUT;
     if (this.d.registry.fromStoppedProcess(sessionId, envelope.env.claudePid, event)) return NO_OUTPUT;
     if (event === "SessionStart" && str("source") === "resume")
@@ -255,7 +257,7 @@ export class HookHandler {
       keepSuccessor: event === "SessionEnd",
     });
     if (this.d.ledger) {
-      this.d.ledger.hook(sessionId, event, p);
+      this.d.ledger.hook(sessionId, event, p, undefined, arrival);
       this.d.registry.followLedger([sessionId], true);
     }
     if (event === "SessionStart") this.linkSuccessor(sessionId, str("source"), envelope.env);

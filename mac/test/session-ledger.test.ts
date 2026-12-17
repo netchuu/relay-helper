@@ -304,3 +304,45 @@ test("the shadow check compares the kind of live sessions only", () => {
   check.check(ended);
   expect(check.check(ended)).toEqual([]);
 });
+
+test("a hook handled late does not replace a newer hook, with or without a snapshot between", () => {
+  const l = new SessionLedger();
+  const start = l.arrival();
+  l.hook("s1", "UserPromptSubmit", {}, 20);
+  l.hook("s1", "SessionStart", { source: "resume" }, 35, start);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([busy], 40);
+  l.hook("s1", "SessionStart", { source: "resume" }, 45, start);
+  expect(l.status("s1")).toBe("working");
+});
+
+test("a hook newer than the last hook applies, also over a snapshot taken while it waited", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "UserPromptSubmit", {}, 10);
+  const start = l.arrival();
+  l.snapshot([busy], 30);
+  l.hook("s1", "SessionStart", { source: "resume" }, 40, start);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a snapshot that started while a hook waited does not replace it", () => {
+  for (const row of [{ status: "waiting", waitingFor: "old dialog" }, { state: "stopped" }]) {
+    const l = new SessionLedger();
+    l.hook("s1", "PermissionRequest", {}, 5);
+    const start = l.arrival();
+    l.hook("s1", "SessionStart", { source: "resume" }, 35, start);
+    l.snapshot([{ sessionId: "s1", kind: "interactive", pid: 1, ...row }], 25);
+    expect(l.status("s1")).toBe("idle");
+    expect(l.get("s1")?.waitingFor).toBeUndefined();
+  }
+});
+
+test("hooks are ordered by arrival, not by the clock", () => {
+  const l = new SessionLedger();
+  const start = l.arrival();
+  l.hook("s1", "UserPromptSubmit", {}, 100);
+  l.hook("s1", "SessionStart", { source: "resume" }, 100, start);
+  expect(l.status("s1")).toBe("working");
+  l.hook("s1", "Stop", {}, 50);
+  expect(l.status("s1")).toBe("idle");
+});
