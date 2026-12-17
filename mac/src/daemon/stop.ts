@@ -399,6 +399,8 @@ export class TurnStopper {
     }
     if (stopped) return ended(this.endStopped(r.id, info));
     if (r.ended_at !== null) return ended(this.endStopped(r.id, info, false));
+    // The command scan ends it with what was printed: nothing was put back.
+    if (info?.compactFailed) return null;
     if (info?.anchored && unanswered(info) && Date.now() - startedAt >= putBackAfterMs) {
       // Esc right after sending: the prompt is back in the box and Claude never answered
       const id = this.endStopped(r.id, undefined, true, false, true);

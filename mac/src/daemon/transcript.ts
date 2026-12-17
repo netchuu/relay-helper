@@ -259,6 +259,8 @@ export interface TurnInfo {
   failure: string | null;
   /** The reader saw the turn's own end entry, which Claude Code writes after its Stop hook. */
   done: boolean;
+  /** A `/compact` that printed an error. */
+  compactFailed?: boolean;
 }
 
 /** A turn that started before `since` and already wrote its answer or ended by then is an earlier one, even with the same words. */
@@ -433,6 +435,7 @@ export function readTurn(
     anchored,
     failure,
     done: found?.end === "finished",
+    compactFailed: found?.kind === "compact" && found.end === "failed",
   };
 }
 

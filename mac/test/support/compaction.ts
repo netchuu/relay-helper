@@ -1,6 +1,6 @@
 // The helper with its ledger and stopper, fed by hand or by a recorded session, on a clock the test moves.
 import { setSystemTime } from "bun:test";
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RelayEvent, Turn } from "../../../protocol/index.ts";
@@ -25,7 +25,9 @@ export const advance = (ms: number) => startClock(clock + ms);
 export function helper(dirs: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "relay-compaction-"));
   dirs.push(dir);
-  const transcript = join(dir, "t.jsonl");
+  // Where Claude Code keeps one: the timer that looks for command output only reads under `projects`.
+  mkdirSync(join(dir, "projects", "p"), { recursive: true });
+  const transcript = join(dir, "projects", "p", "t.jsonl");
   writeFileSync(transcript, "");
   const db = openDb(":memory:");
   const events = new EventLog(db);
@@ -122,7 +124,12 @@ export const recordedHooks = (name: string): RecordedHook[] =>
 export async function play(
   t: ReturnType<typeof helper>,
   name: string,
-  after: (hook: RecordedHook["payload"], index: number) => void | Promise<void> = () => {},
+  after: (
+    hook: RecordedHook["payload"],
+    index: number,
+    /** Writes what Claude Code wrote once the hook returned, up to where the next one fired. */
+    catchUp: () => void,
+  ) => void | Promise<void> = () => {},
 ): Promise<void> {
   const lines = jsonl(`${name}.jsonl`);
   const installed = relayHooks("relay-hook");
@@ -143,13 +150,14 @@ export async function play(
     }
   };
   let index = 0;
-  for (const h of recordedHooks(name)) {
+  const hooks = recordedHooks(name);
+  for (const [at, h] of hooks.entries()) {
     const { hook_event_name: event, ...payload } = h.payload;
     if (!installed[event]) continue;
     writeTo(h.lines);
     reach(h.at);
     await t.hook(event, payload);
-    await after(h.payload, index++);
+    await after(h.payload, index++, () => writeTo(hooks[at + 1]?.lines ?? lines.length));
   }
   writeTo(lines.length);
 }

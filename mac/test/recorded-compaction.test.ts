@@ -166,15 +166,22 @@ describe("/compact", () => {
     expect(message).toMatchObject({ prompt: "Say OK.", sendIds: ["phone-1"] });
   });
 
-  test.failing("refused by a PreCompact hook: its turn ends at once", async () => {
+  test("refused by a PreCompact hook: its turn ends at once", async () => {
     const t = helper(dirs);
     let checked = false;
-    await play(t, "compact-blocked", (h) => {
+    await play(t, "compact-blocked", (h, _, catchUp) => {
       if (h.hook_event_name !== "PreCompact") return;
+      catchUp();
+      // The sweep can come before the look for what was printed: it must not take the turn for one put back.
       t.sweep("idle");
       t.sweep("idle");
+      expect(t.open()).toEqual(["/compact"]);
+      for (const id of t.hooks.pendingSlashSessions()) t.hooks.scanCommands(id);
       checked = true;
       expect(t.open()).toEqual([]);
+      expect(t.status()).toBe("idle");
+      expect(t.done().at(-1)).toMatchObject({ prompt: "/compact", failed: true });
+      expect(t.done().at(-1)?.summary).toStartWith("Compaction blocked by PreCompact hook");
     });
     expect(checked).toBe(true);
   });

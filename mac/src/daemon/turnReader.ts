@@ -306,14 +306,13 @@ export class TurnReader {
       case "stop_hook_summary":
         if (entry.preventedContinuation !== true) this.finish(turn, "finished", at);
         break;
-      case "local_command":
-        if (
-          turn.kind === "command" &&
-          typeof entry.content === "string" &&
-          /^<local-command-std(out|err)>/.test(entry.content)
-        )
-          this.finish(turn, "finished", at);
+      case "local_command": {
+        const printed =
+          typeof entry.content === "string" ? /^<local-command-std(out|err)>/.exec(entry.content)?.[1] : null;
+        if (turn.kind === "command" && printed) this.finish(turn, "finished", at);
+        if (turn.kind === "compact" && printed === "err") this.finish(turn, "failed", at);
         break;
+      }
       case "api_error":
         turn.apiErrors += 1;
         break;

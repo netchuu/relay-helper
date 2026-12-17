@@ -352,11 +352,9 @@ export class HookHandler {
         // Compacting can fail (it needs room itself) and nothing says so: the turn isn't left running for ever.
         const giveUp = setTimeout(() => {
           if (this.compacting.get(sessionId) !== turnId) return;
-          this.compacting.delete(sessionId);
           const open = this.openTurn(sessionId);
-          if (open?.id !== turnId) return;
-          const turn = this.finishTurn(sessionId, open, COMPACT_FAILED, true, null, session.cwd);
-          this.d.registry.turnClosed(sessionId, { lastSummary: turn.summary });
+          if (open?.id !== turnId) this.compacting.delete(sessionId);
+          else this.failCompact(sessionId, open, COMPACT_FAILED, session.cwd);
         }, this.compactGiveUpMs);
         giveUp.unref?.();
         return NO_OUTPUT;
@@ -849,6 +847,7 @@ export class HookHandler {
       if (now - send.at < SLASH_WATCH_MS && this.openTurn(send.sessionId)) ids.add(send.sessionId);
     // A `!` command can run long: its output is looked for until it comes.
     for (const id of this.bashRuns.keys()) ids.add(id);
+    for (const id of this.compacting.keys()) ids.add(id);
     return [...ids];
   }
 
@@ -865,6 +864,17 @@ export class HookHandler {
       this.hookTrace(sessionId, trace, session.cwd);
     for (const event of this.localCommands.takeBash(sessionId))
       this.bashEvent(sessionId, event, cwd ?? session.cwd);
+    for (const printed of this.localCommands.takeCompactErrors(sessionId)) {
+      const open = this.openTurn(sessionId);
+      if (open && COMPACT_PROMPT.test(open.prompt ?? ""))
+        this.failCompact(sessionId, open, shownOutput(printed).output ?? COMPACT_FAILED, cwd ?? session.cwd);
+    }
+  }
+
+  private failCompact(sessionId: string, open: OpenTurn, text: string, cwd: string | null): void {
+    this.compacting.delete(sessionId);
+    const turn = this.finishTurn(sessionId, open, text, true, null, cwd);
+    this.d.registry.turnClosed(sessionId, { lastSummary: turn.summary });
   }
 
   /** A `!` command is a turn of its own: open while it runs, done with what it printed. */

@@ -35,6 +35,7 @@ interface Cursor {
   offset: number;
   partial: Buffer;
   bash: BashEvent[];
+  compactErrors: string[];
   /** An echo still waiting for its output. */
   echo: { command: LocalCommand; since: number; inTurn: boolean } | null;
   traces: HookTrace[];
@@ -126,6 +127,12 @@ export class LocalCommandReader {
         cursor.bash.push({ kind: "end", ...bashPrinted, ...(entry.uuid ? { uuid: entry.uuid } : {}) });
         continue;
       }
+      // A compaction that was refused fires no hook: what `/compact` printed is all there is.
+      if (cursor.echo?.command.name === "compact" && text.startsWith("<local-command-stderr>")) {
+        cursor.compactErrors.push(parseCommandPrinted(text) ?? "");
+        cursor.echo = null;
+        continue;
+      }
       const echo = parseCommandEcho(text);
       const printed = echo ? null : parseCommandPrinted(text);
       if (printed !== null && cursor.echo && cursor.echo.command.output === undefined) {
@@ -163,6 +170,12 @@ export class LocalCommandReader {
     return cursor ? cursor.bash.splice(0) : [];
   }
 
+  /** What each `/compact` that failed printed, since the last call. */
+  takeCompactErrors(sessionId: string): string[] {
+    const cursor = this.cursors.get(sessionId);
+    return cursor ? cursor.compactErrors.splice(0) : [];
+  }
+
   /** The hook blocks and failures read since the last call. */
   takeTraces(sessionId: string): HookTrace[] {
     const cursor = this.cursors.get(sessionId);
@@ -196,7 +209,15 @@ export class LocalCommandReader {
     } catch {
       // not written yet: everything in it will be new
     }
-    const cursor: Cursor = { path, offset: size, partial: Buffer.alloc(0), bash: [], echo: null, traces: [] };
+    const cursor: Cursor = {
+      path,
+      offset: size,
+      partial: Buffer.alloc(0),
+      bash: [],
+      compactErrors: [],
+      echo: null,
+      traces: [],
+    };
     this.cursors.set(sessionId, cursor);
     return cursor;
   }
