@@ -1,6 +1,7 @@
 /** Records short real Claude Code sessions (Haiku) as redacted transcript fixtures; run `bun run record:transcripts [scenario ...]`. */
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,10 +14,12 @@ import {
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { type Context, firstTimestamp, sanitizeMeta, sanitizeTranscript } from "./sanitize.ts";
+import { type Context, firstTimestamp, sanitizeHooks, sanitizeMeta, sanitizeTranscript } from "./sanitize.ts";
 
 const OUT = join(import.meta.dir, "..", "fixtures", "transcripts");
 const SOCKET = `relay-record-${process.pid}`;
+/** Just above what a fresh session holds (about 33k tokens), so one file or a long paste crosses it. */
+const AUTO_PERCENT = 47;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function tmux(...args: string[]): string {
@@ -27,6 +30,10 @@ function tmux(...args: string[]): string {
 interface Scenario {
   name: string;
   about: string;
+  /** Makes Claude Code compact by itself at this percentage of its smallest window (100k tokens). */
+  compactAtPercent?: number;
+  /** The PreCompact hook refuses the compaction. */
+  blockCompact?: boolean;
   /** Drives the session; `s` types, pastes, presses keys and waits. */
   run: (s: Session) => Promise<void>;
 }
@@ -62,6 +69,15 @@ class Session {
         (e.type === "system" && e.subtype === "turn_duration") ||
         (e.type === "user" && JSON.stringify(e.message).includes("[Request interrupted by user")),
     ).length;
+  }
+  compactions(): number {
+    return this.entries().filter((e) => e.type === "system" && e.subtype === "compact_boundary").length;
+  }
+  /** Types a line and presses Enter, without waiting for anything. */
+  async send(text: string): Promise<void> {
+    this.type(text);
+    await sleep(600);
+    this.enter();
   }
   async until(what: string, ok: () => boolean, timeoutMs = 90_000): Promise<void> {
     const end = Date.now() + timeoutMs;
@@ -139,7 +155,100 @@ function redPng(): Buffer {
   ]);
 }
 
+/** Numbered lines of nothing, to fill the context: about 4 tokens each as the Read tool returns them. */
+function filler(name: string, lines: number): string {
+  return Array.from({ length: lines }, (_, i) => `${name} ${i} ${(i * 7919) % 10007}`).join("\n");
+}
+
+async function twoShortTurns(s: Session): Promise<void> {
+  await s.ask("Say hello in exactly five words.");
+  await s.ask("Name three colours. Do not use any tools.");
+}
+
+async function compactCommand(s: Session, command: string): Promise<void> {
+  const before = s.compactions();
+  await s.send(command);
+  await s.until("the compaction", () => s.compactions() > before, 180_000);
+  await sleep(3000);
+}
+
 export const SCENARIOS: Scenario[] = [
+  {
+    name: "compact",
+    about: "/compact between two turns.",
+    run: async (s) => {
+      await twoShortTurns(s);
+      await compactCommand(s, "/compact");
+      await s.ask("Say OK.");
+    },
+  },
+  {
+    name: "compact-instructions",
+    about: "/compact with instructions.",
+    run: async (s) => {
+      await twoShortTurns(s);
+      await compactCommand(s, "/compact keep the names of the colours");
+      await s.ask("Say OK.");
+    },
+  },
+  {
+    name: "compact-message",
+    about: "A message typed while /compact runs.",
+    run: async (s) => {
+      await twoShortTurns(s);
+      const before = s.compactions();
+      const ended = s.endedTurns();
+      await s.send("/compact");
+      await s.until("the compaction to start", () => /Compacting/i.test(s.pane()), 30_000);
+      await s.send("Say OK.");
+      await s.until("the compaction", () => s.compactions() > before, 180_000);
+      await s.until("the message's turn", () => s.endedTurns() > ended, 120_000);
+      await sleep(2500);
+    },
+  },
+  {
+    name: "compact-blocked",
+    about: "/compact refused by a PreCompact hook.",
+    blockCompact: true,
+    run: async (s) => {
+      await twoShortTurns(s);
+      await s.send("/compact");
+      await sleep(8000);
+      await s.ask("Say OK.");
+    },
+  },
+  {
+    name: "compact-auto-before-answer",
+    about: "Auto-compaction after a prompt is submitted, before its first answer.",
+    compactAtPercent: AUTO_PERCENT,
+    run: async (s) => {
+      await twoShortTurns(s);
+      await s.ask("Say OK. Do not use any tools.", { paste: filler("beta", 1500) });
+    },
+  },
+  {
+    name: "compact-auto-blocked",
+    about: "Auto-compaction refused by a PreCompact hook, between two tool steps.",
+    compactAtPercent: AUTO_PERCENT,
+    blockCompact: true,
+    run: async (s) => {
+      await twoShortTurns(s);
+      await s.ask(
+        "Read the whole file big-a.txt. After that, in a separate step, read notes.txt. Then reply with only the word done.",
+      );
+    },
+  },
+  {
+    name: "compact-auto-between-steps",
+    about: "Auto-compaction between two tool steps of one turn.",
+    compactAtPercent: AUTO_PERCENT,
+    run: async (s) => {
+      await twoShortTurns(s);
+      await s.ask(
+        "Read the whole file big-a.txt. After that, in a separate step, read notes.txt. Then reply with only the word done.",
+      );
+    },
+  },
   {
     name: "plain",
     about: "A plain prompt and its answer.",
@@ -270,8 +379,8 @@ export const SCENARIOS: Scenario[] = [
   },
 ];
 
-function findTranscript(id: string): string | null {
-  const root = join(homedir(), ".claude", "projects");
+function findTranscript(home: string, id: string): string | null {
+  const root = join(home, ".claude", "projects");
   if (!existsSync(root)) return null;
   for (const d of readdirSync(root)) {
     const p = join(root, d, `${id}.jsonl`);
@@ -280,25 +389,74 @@ function findTranscript(id: string): string | null {
   return null;
 }
 
-function freshScratch(): string {
+const HOOK_EVENTS = [
+  "SessionStart",
+  "SessionEnd",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "PreCompact",
+  "PostCompact",
+  "Stop",
+  "StopFailure",
+  "Notification",
+  "PostModelSwitch",
+];
+
+/** With a token or API key in the environment the session gets an empty home, not yours. */
+const TOKEN_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
+
+function freshScratch(sc: Scenario, home: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "relay-record-")));
   spawnSync("git", ["init", "-q"], { cwd: dir });
   for (const n of ["notes", "todo", "ideas"]) writeFileSync(join(dir, `${n}.txt`), `${n}\n`);
   writeFileSync(join(dir, "red.png"), redPng());
+  copyFileSync(join(import.meta.dir, "hookLog.ts"), join(dir, "hookLog.ts"));
+  writeFileSync(join(dir, "big-a.txt"), filler("alpha", 1800));
   // Only the project's own settings count; nothing here needs a permission prompt.
   mkdirSync(join(dir, ".claude"), { recursive: true });
   writeFileSync(
     join(dir, ".claude", "settings.json"),
-    JSON.stringify({ permissions: { allow: ["Bash", "Read", "Write", "Edit", "Agent"] } }),
+    JSON.stringify({
+      permissions: { allow: ["Bash", "Read", "Write", "Edit", "Agent"] },
+      hooks: Object.fromEntries(
+        HOOK_EVENTS.map((e) => [
+          e,
+          [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  // Claude Code writes a blocking hook's command into the transcript: no path of this machine in it.
+                  command: `cd "$CLAUDE_PROJECT_DIR" && bun hookLog.ts hooks.log${sc.blockCompact ? " block" : ""}`,
+                },
+              ],
+            },
+          ],
+        ]),
+      ),
+    }),
   );
+  if (home !== homedir())
+    writeFileSync(
+      join(home, ".claude.json"),
+      JSON.stringify({ hasCompletedOnboarding: true, projects: { [dir]: { hasTrustDialogAccepted: true } } }),
+    );
   return dir;
 }
 
 async function record(sc: Scenario): Promise<void> {
-  const dir = freshScratch();
+  const home = TOKEN_VARS.some((v) => process.env[v])
+    ? realpathSync(mkdtempSync(join(tmpdir(), "relay-record-home-")))
+    : homedir();
+  const dir = freshScratch(sc, home);
   const id = crypto.randomUUID();
-  const session = new Session(id, dir, () => findTranscript(id));
+  const session = new Session(id, dir, () => findTranscript(home, id));
   tmux("kill-server");
+  const auto = sc.compactAtPercent
+    ? `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=${sc.compactAtPercent} `
+    : "";
   tmux(
     "new-session",
     "-d",
@@ -310,7 +468,7 @@ async function record(sc: Scenario): Promise<void> {
     "50",
     "-c",
     dir,
-    `claude --model haiku --setting-sources project,local --strict-mcp-config --session-id ${id}`,
+    `HOME="${home}" ${auto}claude --model haiku --setting-sources project,local --strict-mcp-config --session-id ${id}`,
   );
   try {
     await session.until(
@@ -327,35 +485,46 @@ async function record(sc: Scenario): Promise<void> {
     );
     await sleep(1500);
     await sc.run(session);
-    const path = findTranscript(id);
+    const path = findTranscript(home, id);
     if (!path) throw new Error("no transcript was written");
-    save(sc, id, dir, path);
+    save(sc, id, dir, home, path);
     console.log(`recorded ${sc.name}`);
   } finally {
     tmux("kill-server");
     rmSync(dir, { recursive: true, force: true });
+    if (home !== homedir()) rmSync(home, { recursive: true, force: true });
   }
 }
 
-function save(sc: Scenario, id: string, dir: string, path: string): void {
+function save(sc: Scenario, id: string, dir: string, home: string, path: string): void {
   const raw = readFileSync(path, "utf8");
   const ctx: Context = {
     cwds: [...new Set([dir, dir.replace(/^\/private/, "")])],
-    home: homedir(),
+    home,
     user: userInfo().username,
     sessionId: id,
     fixedSessionId: `rec-${sc.name}`,
     firstAt: firstTimestamp(raw),
   };
+  if (process.env.RELAY_RECORD_RAW) {
+    writeFileSync(join(process.env.RELAY_RECORD_RAW, `${sc.name}.jsonl`), raw);
+    writeFileSync(
+      join(process.env.RELAY_RECORD_RAW, `${sc.name}.hooks`),
+      readFileSync(join(dir, "hooks.log"), "utf8"),
+    );
+  }
   const dest = join(OUT, sc.name);
   rmSync(dest, { recursive: true, force: true });
   rmSync(`${dest}.jsonl`, { force: true });
   mkdirSync(OUT, { recursive: true });
   // The agents' transcripts sit where the helper looks for them: <name>/subagents/ next to <name>.jsonl.
   const sub = `${path.replace(/\.jsonl$/, "")}/subagents`;
-  if (existsSync(sub)) {
+  // Claude Code keeps folders of its own there too.
+  if (existsSync(sub) && readdirSync(sub, { withFileTypes: true }).some((e) => e.isFile())) {
     mkdirSync(join(dest, "subagents"), { recursive: true });
-    for (const f of readdirSync(sub)) {
+    for (const e of readdirSync(sub, { withFileTypes: true })) {
+      if (!e.isFile()) continue;
+      const f = e.name;
       const text = readFileSync(join(sub, f), "utf8");
       if (f.endsWith(".jsonl"))
         writeFileSync(join(dest, "subagents", f), sanitizeTranscript(text, { ...ctx, firstAt: ctx.firstAt }));
@@ -363,6 +532,12 @@ function save(sc: Scenario, id: string, dir: string, path: string): void {
     }
   }
   writeFileSync(join(OUT, `${sc.name}.jsonl`), sanitizeTranscript(raw, ctx));
+  // The hooks matter for the compaction scenarios only.
+  if (sc.name.includes("compact"))
+    writeFileSync(
+      join(OUT, `${sc.name}.hooks.jsonl`),
+      sanitizeHooks(readFileSync(join(dir, "hooks.log"), "utf8"), raw, ctx),
+    );
   const version = /"version":"([^"]+)"/.exec(raw)?.[1] ?? "unknown";
   const meta = JSON.parse(
     existsSync(join(OUT, "index.json")) ? readFileSync(join(OUT, "index.json"), "utf8") : "{}",
@@ -382,6 +557,9 @@ if (import.meta.main) {
       process.exit(1);
     }
   }
+  // A surrounding Claude Code session's variables change how the recorded one behaves.
+  for (const k of Object.keys(process.env))
+    if (/^(CLAUDECODE|CLAUDE_|ANTHROPIC_)/.test(k) && !TOKEN_VARS.includes(k)) delete process.env[k];
   const wanted = process.argv.slice(2);
   const unknown = wanted.filter((n) => !SCENARIOS.some((s) => s.name === n));
   if (unknown.length) {

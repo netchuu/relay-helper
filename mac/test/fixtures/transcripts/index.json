@@ -43,5 +43,40 @@
     "about": "Two prompts typed while an answer is being written, then Esc before it ends.",
     "claudeVersion": "2.1.333",
     "recordedAt": "2026-12-01"
+  },
+  "compact": {
+    "about": "/compact between two turns.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-instructions": {
+    "about": "/compact with instructions.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-message": {
+    "about": "A message typed while /compact runs.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-blocked": {
+    "about": "/compact refused by a PreCompact hook.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-auto-before-answer": {
+    "about": "Auto-compaction after a prompt is submitted, before its first answer.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-auto-blocked": {
+    "about": "Auto-compaction refused by a PreCompact hook, between two tool steps.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "compact-auto-between-steps": {
+    "about": "Auto-compaction between two tool steps of one turn.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
   }
 }

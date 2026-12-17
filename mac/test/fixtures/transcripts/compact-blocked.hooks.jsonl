@@ -1,0 +1,8 @@
+{"at":"2026-11-09T09:59:57.396Z","lines":0,"payload":{"hook_event_name":"SessionStart","source":"startup"}}
+{"at":"2026-11-09T10:00:00.490Z","lines":0,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Say hello in exactly five words.","prompt_id":"93b88f79-47ad-4b34-b4a2-3bfa77285c63"}}
+{"at":"2026-11-09T10:00:03.452Z","lines":2,"payload":{"hook_event_name":"Stop","prompt_id":"93b88f79-47ad-4b34-b4a2-3bfa77285c63","last_assistant_message":"Hello there, friend, good day."}}
+{"at":"2026-11-09T10:00:06.286Z","lines":4,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Name three colours. Do not use any tools.","prompt_id":"e8c93e2d-aae7-48e8-865c-2f5609cfc27b"}}
+{"at":"2026-11-09T10:00:11.137Z","lines":6,"payload":{"hook_event_name":"Stop","prompt_id":"e8c93e2d-aae7-48e8-865c-2f5609cfc27b","last_assistant_message":"Red, blue, green."}}
+{"at":"2026-11-09T10:00:14.187Z","lines":8,"payload":{"hook_event_name":"PreCompact","trigger":"manual","custom_instructions":null,"prompt_id":"166b7dea-9b52-42bf-a5f4-f48c35328cfc"}}
+{"at":"2026-11-09T10:00:23.150Z","lines":11,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Say OK.","prompt_id":"519c46e7-36a8-40f9-bfad-086265d52ffd"}}
+{"at":"2026-11-09T10:00:27.885Z","lines":14,"payload":{"hook_event_name":"Stop","prompt_id":"519c46e7-36a8-40f9-bfad-086265d52ffd","last_assistant_message":"OK"}}

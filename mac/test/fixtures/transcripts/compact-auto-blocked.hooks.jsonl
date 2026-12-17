@@ -1,0 +1,13 @@
+{"at":"2026-11-09T09:59:57.791Z","lines":0,"payload":{"hook_event_name":"SessionStart","source":"startup"}}
+{"at":"2026-11-09T10:00:00.242Z","lines":0,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Say hello in exactly five words.","prompt_id":"17cb4620-11be-494b-a94c-dbc5adb31df6"}}
+{"at":"2026-11-09T10:00:02.424Z","lines":2,"payload":{"hook_event_name":"Stop","prompt_id":"17cb4620-11be-494b-a94c-dbc5adb31df6","last_assistant_message":"Hello there, friend, how are you?"}}
+{"at":"2026-11-09T10:00:05.275Z","lines":4,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Name three colours. Do not use any tools.","prompt_id":"cf5a93d2-1029-4890-86f5-2e632eb70f54"}}
+{"at":"2026-11-09T10:00:06.491Z","lines":6,"payload":{"hook_event_name":"Stop","prompt_id":"cf5a93d2-1029-4890-86f5-2e632eb70f54","last_assistant_message":"Red, blue, green."}}
+{"at":"2026-11-09T10:00:08.901Z","lines":8,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Read the whole file big-a.txt. After that, in a separate step, read notes.txt. Then reply with only the word done.","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6"}}
+{"at":"2026-11-09T10:00:10.472Z","lines":10,"payload":{"hook_event_name":"PreToolUse","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6","tool_name":"Read","tool_use_id":"toolu_01UfkE6g99oWWYcSVeoK8W4u"}}
+{"at":"2026-11-09T10:00:10.639Z","lines":10,"payload":{"hook_event_name":"PostToolUse","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6","tool_name":"Read","tool_use_id":"toolu_01UfkE6g99oWWYcSVeoK8W4u"}}
+{"at":"2026-11-09T10:00:10.754Z","lines":10,"payload":{"hook_event_name":"PreCompact","trigger":"auto","custom_instructions":null,"prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6"}}
+{"at":"2026-11-09T10:00:12.975Z","lines":12,"payload":{"hook_event_name":"PreToolUse","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6","tool_name":"Read","tool_use_id":"toolu_01GsBTy8YeWdRQsQ9DWjc1De"}}
+{"at":"2026-11-09T10:00:13.114Z","lines":12,"payload":{"hook_event_name":"PostToolUse","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6","tool_name":"Read","tool_use_id":"toolu_01GsBTy8YeWdRQsQ9DWjc1De"}}
+{"at":"2026-11-09T10:00:13.235Z","lines":13,"payload":{"hook_event_name":"PreCompact","trigger":"auto","custom_instructions":null,"prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6"}}
+{"at":"2026-11-09T10:00:14.893Z","lines":14,"payload":{"hook_event_name":"Stop","prompt_id":"cb782494-5400-4d74-b151-a16190f0afd6","last_assistant_message":"done"}}

@@ -34,9 +34,23 @@ const KEEP_TOP = [
   "gitBranch",
   "imagePasteIds",
   "isApiErrorMessage",
+  "isCompactSummary",
+  "logicalParentUuid",
+  "compactMetadata",
+  "promptId",
+  "promptSource",
+  "turnOrigin",
+  "turnPosition",
+  "content",
+  "interruptedMessageId",
+  "preventedContinuation",
+  "error",
 ];
 const KEEP_MESSAGE = ["role", "content", "model", "id", "stop_reason"];
 const TYPES = new Set(["user", "assistant", "system"]);
+const SYSTEM_SUBTYPES = new Set(["turn_duration", "stop_hook_summary", "compact_boundary", "local_command"]);
+/** The files read to fill a context are long and say nothing. */
+const LONG = 16_000;
 
 function scrubString(s: string, c: Context): string {
   let out = s;
@@ -56,7 +70,8 @@ function scrubString(s: string, c: Context): string {
   out = out.split(c.sessionId).join(c.fixedSessionId);
   // An email address, whatever it is.
   out = out.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "me@example.com");
-  return redact(out);
+  // The end stays: a paste's closing tag is there.
+  return redact(out.length > LONG ? `${out.slice(0, LONG - 500)} …\n${out.slice(-300)}` : out);
 }
 
 function scrub(value: unknown, c: Context): unknown {
@@ -82,10 +97,12 @@ export function sanitizeEntry(line: string, c: Context): string | null {
   }
   if (raw === null) return null;
   const type = raw.type;
-  if (typeof type !== "string" || !TYPES.has(type)) return null;
+  // Of the attachments only a message queued during a turn is read.
+  const queued = type === "attachment" ? (raw.attachment as { type?: string; prompt?: unknown }) : null;
+  if (queued && queued.type !== "queued_command") return null;
+  if (typeof type !== "string" || (!queued && !TYPES.has(type))) return null;
   // System entries: only the turn bookkeeping the helper looks at.
-  if (type === "system" && raw.subtype !== "turn_duration" && raw.subtype !== "stop_hook_summary")
-    return null;
+  if (type === "system" && !SYSTEM_SUBTYPES.has(String(raw.subtype))) return null;
   const out: Record<string, unknown> = {};
   for (const k of KEEP_TOP) if (k in raw) out[k] = raw[k];
   if (raw.message && typeof raw.message === "object") {
@@ -94,6 +111,7 @@ export function sanitizeEntry(line: string, c: Context): string | null {
     for (const k of KEEP_MESSAGE) if (k in m) msg[k] = m[k];
     out.message = msg;
   }
+  if (queued) out.attachment = { type: queued.type, prompt: queued.prompt };
   out.sessionId = c.fixedSessionId;
   if (typeof out.timestamp === "string") {
     const t = Date.parse(out.timestamp);
@@ -108,6 +126,44 @@ export function sanitizeTranscript(text: string, c: Context): string {
     .filter(Boolean)
     .map((l) => sanitizeEntry(l, c))
     .filter((l): l is string => l !== null);
+  return `${lines.join("\n")}\n`;
+}
+
+const HOOK_FIELDS = [
+  "hook_event_name",
+  "source",
+  "trigger",
+  "custom_instructions",
+  "compact_summary",
+  "prompt",
+  "prompt_id",
+  "tool_name",
+  "tool_use_id",
+  "last_assistant_message",
+  "notification_type",
+  "reason",
+];
+
+/** The hooks of a recording, each with the number of kept transcript lines that existed when it fired. */
+export function sanitizeHooks(log: string, transcript: string, c: Context): string {
+  const kept = transcript
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => sanitizeEntry(l, c) !== null);
+  const lines = log
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const e = JSON.parse(l) as { at: number; lines: number; payload: Record<string, unknown> };
+      const payload = Object.fromEntries(
+        HOOK_FIELDS.filter((k) => k in e.payload).map((k) => [k, e.payload[k]]),
+      );
+      return JSON.stringify({
+        at: new Date(FIXTURE_START + (e.at - c.firstAt)).toISOString(),
+        lines: kept.slice(0, e.lines).filter(Boolean).length,
+        payload: scrub(payload, c),
+      });
+    });
   return `${lines.join("\n")}\n`;
 }
 

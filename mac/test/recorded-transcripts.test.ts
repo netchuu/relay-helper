@@ -37,6 +37,13 @@ describe("the recordings", () => {
     expect(Object.keys(index).sort()).toEqual(
       [
         "background",
+        "compact",
+        "compact-auto-before-answer",
+        "compact-auto-between-steps",
+        "compact-auto-blocked",
+        "compact-blocked",
+        "compact-instructions",
+        "compact-message",
         "failed-tool",
         "image",
         "plain",
@@ -66,7 +73,7 @@ describe("the recordings", () => {
     expect(text).not.toMatch(/@(?!example\.com)[\w-]+\.\w+/);
     // Only what the helper reads: no system prompts, memory or request bodies.
     expect(text).not.toContain("api-request");
-    expect(text).not.toContain('"type":"attachment"');
+    expect(text).not.toMatch(/"type":"attachment"(?!.*"queued_command")/);
     for (const line of jsonl.join("\n").split("\n").filter(Boolean)) {
       const e = JSON.parse(line) as { type?: string; timestamp?: string };
       if (e.type !== undefined) expect(["user", "assistant", "system"]).toContain(e.type);
@@ -308,6 +315,9 @@ describe("redaction of a new recording", () => {
     expect(sanitizeEntry(JSON.stringify({ type: "api-request", params: {} }), ctx)).toBeNull();
     expect(sanitizeEntry(JSON.stringify({ type: "system", subtype: "informational" }), ctx)).toBeNull();
     expect(sanitizeEntry("not json", ctx)).toBeNull();
+    expect(
+      sanitizeEntry(JSON.stringify({ type: "system", subtype: "compact_boundary" }), ctx),
+    ).not.toBeNull();
     for (const line of ["null", "42", "[]", '"str"', "true"]) expect(sanitizeEntry(line, ctx)).toBeNull();
     const kept = JSON.parse(
       sanitizeEntry(

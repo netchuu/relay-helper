@@ -415,11 +415,12 @@ describe("sanitizing a new recording: inputs", () => {
     expect(o.message.content).toBe("see rec-x");
   });
 
-  test("only the two bookkeeping system entries are kept", () => {
+  test("only the system entries the helper reads are kept", () => {
     const sys = (subtype?: string) => JSON.stringify({ type: "system", subtype, durationMs: 5 });
     expect(out(sys("turn_duration")).durationMs).toBe(5);
     expect(out(sys("stop_hook_summary")).type).toBe("system");
-    expect(sanitizeEntry(sys("compact_boundary"), ctx)).toBeNull();
+    expect(out(sys("compact_boundary")).type).toBe("system");
+    expect(sanitizeEntry(sys("informational"), ctx)).toBeNull();
     expect(sanitizeEntry(sys(undefined), ctx)).toBeNull();
   });
 
@@ -467,7 +468,7 @@ describe("sanitizing a new recording: state and privacy", () => {
       for (const e of readdirSync(d, { withFileTypes: true })) {
         const p = join(d, e.name);
         if (e.isDirectory()) walk(p);
-        else if (e.name.endsWith(".jsonl")) files.push(p);
+        else if (e.name.endsWith(".jsonl") && !e.name.endsWith(".hooks.jsonl")) files.push(p);
       }
     };
     walk(FIXTURES);
