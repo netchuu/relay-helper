@@ -302,7 +302,7 @@ export function readTurn(
 ): TurnInfo | null {
   let reader: TurnReader;
   try {
-    reader = recentReader(path);
+    reader = recentRead(path).reader;
   } catch {
     return null;
   }
@@ -575,9 +575,9 @@ function trimToWindow(c: Cached): void {
   c.starts.splice(0, drop);
 }
 
-function fresh(fd: number, st: { size: number; ino: number; mtimeMs: number }, whole: boolean): Cached {
-  const from = whole ? 0 : Math.max(0, st.size - TAIL_BYTES);
-  let buf = readRange(fd, from, st.size - from);
+/** The turns in the bytes from `from` to `to`; a first line cut by `from` is left out. */
+function readTurns(fd: number, from: number, to: number) {
+  let buf = readRange(fd, from, to - from);
   let start = from;
   // Drop the partial first line when reading from the middle.
   if (from > 0) {
@@ -588,6 +588,12 @@ function fresh(fd: number, st: { size: number; ino: number; mtimeMs: number }, w
   const reader = new TurnReader(true);
   const starts: number[] = [];
   const used = feedLines(reader, buf, start, starts);
+  return { reader, starts, start, used, buf };
+}
+
+function fresh(fd: number, st: { size: number; ino: number; mtimeMs: number }, whole: boolean): Cached {
+  const from = whole ? 0 : Math.max(0, st.size - TAIL_BYTES);
+  const { reader, starts, start, used, buf } = readTurns(fd, from, st.size);
   return {
     reader,
     ino: st.ino,
@@ -612,7 +618,7 @@ function trimCache(): void {
 }
 
 /** The transcript's tail read by structure: each turn with its own entries. Kept per file, so a later call parses only what was appended. */
-function recentReader(path: string): TurnReader {
+function recentRead(path: string): Cached {
   const st = statSync(path);
   let cached = readerCache.get(path);
   const fd = openSync(path, "r");
@@ -647,13 +653,60 @@ function recentReader(path: string): TurnReader {
     readerCache.delete(path);
     readerCache.set(path, cached);
     trimCache();
-    return cached.reader;
+    return cached;
   } finally {
     closeSync(fd);
   }
 }
 
-export const recentTurns = (path: string): ReaderTurn[] => recentReader(path).turns;
+export const recentTurns = (path: string): ReaderTurn[] => recentRead(path).reader.turns;
+
+/** The transcript's turns, newest chunk first. A chunk's first turn may be cut, so the next window reads it again. */
+function* turnChunks(path: string): Generator<ReaderTurn[]> {
+  const { reader, starts, size } = recentRead(path);
+  if (size <= TAIL_BYTES) {
+    yield reader.turns;
+    return;
+  }
+  let end = starts[1] ?? size;
+  if (starts[1] !== undefined) yield reader.turns.slice(1);
+  for (let span = TAIL_BYTES; end > 0; ) {
+    const from = Math.max(0, end - span);
+    const fd = openSync(path, "r");
+    let window: ReturnType<typeof readTurns>;
+    try {
+      window = readTurns(fd, from, end);
+    } finally {
+      closeSync(fd);
+    }
+    // One turn longer than the window: look further back.
+    if (from > 0 && window.starts.length < 2) {
+      span *= 2;
+      continue;
+    }
+    yield from > 0 ? window.reader.turns.slice(1) : window.reader.turns;
+    if (from === 0) return;
+    end = window.starts[1]!;
+    span = TAIL_BYTES;
+  }
+}
+
+/** The drafts of each chunk of `turnChunks`. */
+function* draftChunks(
+  path: string,
+  cwd: string | null = null,
+  phoneMessages: readonly string[] = [],
+): Generator<Draft[]> {
+  // The newer chunk's first turns, up to a prompt: a command entry just before them belongs to that prompt's turn.
+  let next: ReaderTurn[] = [];
+  for (const turns of turnChunks(path)) {
+    const taken = new Set(next.map((t) => t.uuid));
+    yield draftsFrom([...turns, ...next], path, cwd, phoneMessages).filter((d) => !taken.has(d.uuid));
+    const all = [...turns, ...next];
+    const prompt = all.findIndex((t) => t.entries[0] && promptText(t.entries[0] as Entry) !== null);
+    next = prompt < 0 ? all : all.slice(0, prompt + 1);
+  }
+}
 
 function draftsFrom(
   turns: readonly ReaderTurn[],
@@ -763,7 +816,10 @@ function toTurn(sessionId: string, d: Draft, previewChars: number): Turn {
   };
 }
 
-/** Finished turns (answered with text), newest first; the newest is left out while the session works. */
+/**
+ * Finished turns (answered with text), newest first; the newest is left out while the session works.
+ * Reads further back than the tail until it has `atLeast` turns or reaches the start of the file.
+ */
 export function transcriptTurns(
   sessionId: string,
   path: string,
@@ -772,6 +828,8 @@ export function transcriptTurns(
     previewChars: number;
     working: boolean;
     before?: number;
+    /** By default a page before a time is filled, and a newest page only must not be empty. */
+    atLeast?: number;
     cwd?: string | null;
     /** Messages sent from the phone with photos (text and paths), which say which text a path-only entry belongs to. */
     phoneMessages?: readonly string[];
@@ -779,20 +837,33 @@ export function transcriptTurns(
     recorded?: ReadonlySet<string>;
   },
 ): Turn[] {
-  let drafts: Draft[];
-  try {
-    drafts = draftsFrom(recentTurns(path), path, opts.cwd ?? null, opts.phoneMessages ?? []);
-  } catch {
-    return [];
-  }
-  if (opts.working) drafts = drafts.slice(0, -1);
-  return drafts
-    .filter(
+  const atLeast = opts.atLeast ?? (opts.before === undefined ? 1 : opts.limit);
+  const phone = opts.phoneMessages ?? [];
+  const listed = (drafts: Draft[], running = opts.working) =>
+    (running ? drafts.slice(0, -1) : drafts).filter(
       (d) =>
         (d.text || d.stopped) &&
         (opts.before === undefined || d.endedAt < opts.before) &&
         !opts.recorded?.has(d.promptId),
-    )
+    );
+  let found: Draft[] = [];
+  try {
+    // The newest page is the tail as it is, unless that doesn't hold enough.
+    const tail = opts.before === undefined || atLeast === 0;
+    if (tail) found = listed(draftsFrom(recentTurns(path), path, opts.cwd ?? null, phone));
+    if (!tail || found.length < atLeast) {
+      found = [];
+      let working = opts.working;
+      for (const drafts of draftChunks(path, opts.cwd ?? null, phone)) {
+        found = [...listed(drafts, working), ...found];
+        if (drafts.length) working = false;
+        if (found.length >= atLeast) break;
+      }
+    }
+  } catch {
+    return [];
+  }
+  return found
     .slice(-opts.limit)
     .reverse()
     .map((d) => toTurn(sessionId, d, opts.previewChars));
@@ -801,7 +872,13 @@ export function transcriptTurns(
 /** The full (redacted) answer of a transcript turn, for `turn.full`. */
 export function transcriptTurnText(path: string, uuid: string): string | null {
   try {
-    const draft = draftsFrom(recentTurns(path), path).find((d) => d.uuid === uuid);
+    const has = (d: Draft) => d.uuid === uuid;
+    let draft = draftsFrom(recentTurns(path), path).find(has);
+    if (!draft)
+      for (const drafts of draftChunks(path)) {
+        draft = drafts.find(has);
+        if (draft) break;
+      }
     return draft ? redact(draft.text) : null;
   } catch {
     return null;

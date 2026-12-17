@@ -527,6 +527,8 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           previewChars: d.config.previewChars,
           working: session.status === "working" && recorded.length === 0,
           before: oldest,
+          // Paging back fills the page from however far it takes; an empty page tells the phone the chat starts here.
+          atLeast: before !== undefined ? limit - recorded.length : recorded.length ? 0 : 1,
           cwd: session.cwd,
           phoneMessages: phoneMessagesWithPhotos(d.db, sessionId),
           recorded: recordedPromptIds(d.db, sessionId),

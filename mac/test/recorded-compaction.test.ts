@@ -239,14 +239,20 @@ describe("history after a compaction", () => {
     expect(summaries(await t.history())).toEqual(before);
   });
 
-  test.failing("turns read from the transcript alone stay when it outgrows the tail", async () => {
+  test("turns read from the transcript alone stay when it outgrows the tail", async () => {
     const t = helper(dirs);
+    await t.hook("SessionStart", { source: "startup" });
     writeFileSync(
       t.transcript,
       readFileSync(join(import.meta.dir, "fixtures", "transcripts", "compact.jsonl")),
     );
+    const whole = summaries(await t.history());
+    expect(whole.map(([prompt]) => prompt)).toContain(HELLO);
     outgrown(t);
-    const turns = transcriptTurns("s1", t.transcript, { limit: 20, previewChars: 600, working: false });
-    expect(turns.map((turn) => turn.prompt)).toContain(HELLO);
+    const newest = await t.history();
+    expect(newest.map((turn) => turn.prompt)).not.toContain(HELLO);
+    const older = await t.history(newest.at(-1)?.startedAt as number);
+    expect(summaries([...newest, ...older])).toEqual(whole);
+    expect(await t.history(older.at(-1)?.startedAt as number)).toEqual([]);
   });
 });

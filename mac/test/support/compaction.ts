@@ -25,7 +25,7 @@ export const advance = (ms: number) => startClock(clock + ms);
 export function helper(dirs: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "relay-compaction-"));
   dirs.push(dir);
-  // Where Claude Code keeps one: the timer that looks for command output only reads under `projects`.
+  // Where Claude Code keeps one: history and the command output timer only read under `projects`.
   mkdirSync(join(dir, "projects", "p"), { recursive: true });
   const transcript = join(dir, "projects", "p", "t.jsonl");
   writeFileSync(transcript, "");
@@ -91,10 +91,10 @@ export function helper(dirs: string[]) {
         .query("SELECT prompt FROM turns WHERE ended_at IS NULL")
         .all()
         .map((r) => (r as { prompt: string }).prompt),
-    history: async (): Promise<Turn[]> => {
+    history: async (before?: number): Promise<Turn[]> => {
       const reply = await rpc(
         "session.turns" as never,
-        { sessionId: "s1", limit: 20 } as never,
+        { sessionId: "s1", limit: 20, before } as never,
         "device:x",
         {},
       );
