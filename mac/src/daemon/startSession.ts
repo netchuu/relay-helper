@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { stripVTControlCharacters } from "node:util";
 import type { SessionDirectory } from "../../../protocol/index.ts";
 import { errMessage, log } from "../log.ts";
 import { chatFile } from "./chats.ts";
@@ -64,7 +65,11 @@ export function sessionDirectories(
 
 /** Claude Code's own words for why it refused, one short line (nothing of the message). */
 function firstLine(text: string): string {
-  const line = text.split("\n").find((l) => l.trim()) ?? "";
+  // The screen carries colour codes; the phone shows plain text.
+  const line =
+    stripVTControlCharacters(text)
+      .split("\n")
+      .find((l) => l.trim()) ?? "";
   return head(line.trim(), 200);
 }
 
@@ -185,7 +190,7 @@ async function watchParked(
         await terminal.close(pane).catch(() => {});
         if (UNTRUSTED_LINE.test(seen.screen)) {
           const line = seen.screen.split("\n").find((l) => UNTRUSTED_LINE.test(l));
-          registry.end(sessionId, "untrusted", head((line ?? "").trim(), 200));
+          registry.end(sessionId, "untrusted", head(stripVTControlCharacters(line ?? "").trim(), 200));
         } else registry.end(sessionId, "other");
         return;
       }

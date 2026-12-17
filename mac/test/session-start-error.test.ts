@@ -46,3 +46,8 @@ test("a plain error line is still cut at 200 units", async () => {
   const m = await startError("b".repeat(300));
   expect(m).toBe(`${PREFIX}${"b".repeat(200)}`);
 });
+
+test("a coloured refusal reaches the phone as plain text", async () => {
+  const m = await startError("\x1b[0m\n\x1b[0m\x1b[38;5;211mNo conversation found\x1b[0m");
+  expect(m).toBe(`${PREFIX}No conversation found`);
+});

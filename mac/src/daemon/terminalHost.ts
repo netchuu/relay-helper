@@ -132,10 +132,12 @@ export function hostLauncher(
       if (state.exited) return { screen: state.exited.screen, exited: true };
       const reply = await ask(pane.socket, { op: "screen", token: pane.token });
       if (reply?.ok) return { screen: reply.screen ?? "", exited: false };
-      // No answer: busy for a moment, or killed without a record.
-      return processState(state.hostPid, hostSaved(dir, pane.id, state)) !== "dead"
-        ? { screen: "", exited: false }
-        : null;
+      // No answer: busy for a moment, or gone.
+      const gone = processState(state.hostPid, hostSaved(dir, pane.id, state)) === "dead";
+      // Read again, after that check: a host may write its last screen and end while being asked.
+      const last = readHostState(dir, pane.id)?.exited;
+      if (last) return { screen: last.screen, exited: true };
+      return gone ? null : { screen: "", exited: false };
     },
     async close(pane) {
       const state = readHostState(dir, pane.id);

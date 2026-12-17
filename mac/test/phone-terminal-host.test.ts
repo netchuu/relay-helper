@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/daemon/db.ts";
@@ -8,7 +9,7 @@ import { deliver, typeIntoPty } from "../src/daemon/inject.ts";
 import { Registry, replyRouteOf } from "../src/daemon/registry.ts";
 import { StartError, startSession } from "../src/daemon/startSession.ts";
 import { hostLauncher } from "../src/daemon/terminalHost.ts";
-import { hostStatePath, readHostState } from "../src/shell/ptyHost.ts";
+import { hostSocketPath, hostStatePath, readHostState } from "../src/shell/ptyHost.ts";
 import { opts } from "./support/terminals.ts";
 
 // A chat started from the phone runs in a `relay host` of its own, with a stub in place of Claude Code.
@@ -59,7 +60,7 @@ function setup() {
     for (const end = Date.now() + ms; Date.now() < end && !check(); ) await Bun.sleep(25);
     return check();
   };
-  return { dir, bin, log, home, launcher, registry, start, keys, waitFor };
+  return { dir, bin, log, home, launcher, db, registry, start, keys, waitFor };
 }
 
 afterEach(() => {
@@ -176,6 +177,43 @@ setTimeout(() => process.exit(0), 45000);
       existsSync(t.home) ? Bun.spawnSync(["ls", t.home]).stdout.toString().trim() : "";
     await t.waitFor(() => leftovers() === "");
     expect(leftovers()).toBe("");
+  });
+
+  test("a refusal written while the host is being asked, just before it ends, reaches the phone", async () => {
+    const t = setup();
+    mkdirSync(t.home, { recursive: true });
+    const id = "ab12cd34";
+    const socket = hostSocketPath(t.home, id);
+    const record = { socket, token: "x", pid: 1, hostPid: 2 ** 22 - 1 };
+    const save = (more: object) =>
+      writeFileSync(hostStatePath(t.home, id), JSON.stringify({ ...record, ...more }));
+    // Stands in for a host that ends on being asked for its screen: it writes its record and never answers.
+    const host = createServer((sock) =>
+      sock.on("data", () => {
+        save({ exited: { code: 1, screen: "\nWorkspace not trusted." } });
+        sock.end();
+      }),
+    );
+    await new Promise<void>((done) => host.listen(socket, done));
+    const terminal = {
+      ...t.launcher,
+      launch: async () => {
+        save({});
+        return { id, socket, token: "x", pid: 1 };
+      },
+    };
+    try {
+      const err = await startSession({
+        db: t.db,
+        registry: t.registry,
+        claudeBin: t.bin,
+        directory: t.dir,
+        terminal,
+      }).catch((e) => e);
+      expect((err as StartError).message).toBe("Claude Code couldn't start: Workspace not trusted.");
+    } finally {
+      host.close();
+    }
   });
 
   test("many chats at once each have their own terminal", async () => {
