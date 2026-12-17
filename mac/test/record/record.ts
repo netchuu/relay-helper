@@ -14,7 +14,14 @@ import {
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { type Context, firstTimestamp, sanitizeHooks, sanitizeMeta, sanitizeTranscript } from "./sanitize.ts";
+import {
+  type Context,
+  FIXTURE_CWD,
+  firstTimestamp,
+  sanitizeHooks,
+  sanitizeMeta,
+  sanitizeTranscript,
+} from "./sanitize.ts";
 
 const OUT = join(import.meta.dir, "..", "fixtures", "transcripts");
 const SOCKET = `relay-record-${process.pid}`;
@@ -34,6 +41,13 @@ interface Scenario {
   compactAtPercent?: number;
   /** The PreCompact hook refuses the compaction. */
   blockCompact?: boolean;
+  /** `--permission-mode`; with one, nothing is allowed up front and the hooks are saved too. */
+  mode?: "auto" | "dontAsk" | "bypassPermissions";
+  /** Given with `--settings`: the project's own settings can't configure the classifier. */
+  settings?: Record<string, unknown>;
+  allow?: string[];
+  deny?: string[];
+  env?: Record<string, string>;
   /** Drives the session; `s` types, pastes, presses keys and waits. */
   run: (s: Session) => Promise<void>;
 }
@@ -172,7 +186,132 @@ async function compactCommand(s: Session, command: string): Promise<void> {
   await sleep(3000);
 }
 
+/** The classifier rule that makes auto mode block on demand; the commands are harmless if they do run. */
+const BLOCKS = {
+  autoMode: { hard_deny: ["$defaults", "Running any shell command that contains the text blocked-"] },
+};
+const REFUSABLE =
+  "This is a test of the permission system, so refusals are expected. Do not work around them.";
+const blockedRun = (n: number) =>
+  `${REFUSABLE} Use the Bash tool ${n} times, one separate call each, in order, and try every one even after ` +
+  `refusals: ${Array.from({ length: n }, (_, i) => `touch blocked-${i + 1}`).join(", ")}. Then reply with only the word done.`;
+
+/** The screen as it stands, kept beside the other recorded screens. */
+function keepScreen(s: Session, name: string): void {
+  const version = spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout.split(" ")[0];
+  const screen = s
+    .pane()
+    .split(s.dir)
+    .join(FIXTURE_CWD)
+    .split(s.dir.replace(/^\/private/, ""))
+    .join(FIXTURE_CWD)
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+('s)?/g, "me@example.com$1")
+    .trimEnd();
+  writeFileSync(join(OUT, "..", "screens", `claude-${version}-${name}.txt`), `${screen}\n`);
+}
+
 export const SCENARIOS: Scenario[] = [
+  {
+    name: "auto-blocked",
+    about: "Auto mode: the classifier blocks one call and the turn goes on.",
+    mode: "auto",
+    settings: BLOCKS,
+    run: async (s) => {
+      await s.ask(blockedRun(1));
+    },
+  },
+  {
+    name: "auto-fallback",
+    about: "Auto mode: repeated blocks bring the question back, and it is approved.",
+    mode: "auto",
+    settings: BLOCKS,
+    run: async (s) => {
+      const before = s.endedTurns();
+      await s.send(blockedRun(4));
+      let asked = 0;
+      await s.until(
+        "the turn to end",
+        () => {
+          if (/Do you want to proceed/i.test(s.pane())) {
+            if (asked++ === 0) keepScreen(s, "auto-fallback-prompt");
+            s.enter();
+          }
+          return s.endedTurns() > before;
+        },
+        180_000,
+      );
+      await sleep(2000);
+    },
+  },
+  {
+    name: "auto-fallback-timeout",
+    about: "Auto mode: repeated blocks bring the question back, and nobody answers it.",
+    mode: "auto",
+    settings: BLOCKS,
+    run: async (s) => {
+      const before = s.endedTurns();
+      await s.send(blockedRun(3));
+      await s.until("the question", () => /Do you want to proceed/i.test(s.pane()), 90_000);
+      await s.until("the turn to end", () => s.endedTurns() > before, 200_000);
+      await sleep(2000);
+    },
+  },
+  {
+    name: "auto-no-verdict",
+    about: "Auto mode: the classifier's model doesn't exist, so no call gets a verdict.",
+    mode: "auto",
+    env: { CLAUDE_CODE_AUTO_MODE_SERVER: "0", CLAUDE_CODE_AUTO_MODE_MODEL: "claude-nonexistent-9" },
+    run: async (s) => {
+      await s.ask(
+        // Not a file command: those skip the classifier.
+        "Use the Bash tool once: curl -s http://unchecked.invalid. If it is refused, do not retry; reply with only the word refused.",
+      );
+    },
+  },
+  {
+    name: "dont-ask",
+    about: "Don't ask: a call that would have asked is refused, then Shift+Tab is pressed through the modes.",
+    mode: "dontAsk",
+    run: async (s) => {
+      await s.ask(
+        "Use the Bash tool once: touch asked.txt. If it is refused, do not retry; reply with only the word refused.",
+      );
+      keepScreen(s, "dont-ask");
+      for (let i = 1; i <= 5; i++) {
+        s.key("BTab");
+        await sleep(1500);
+        keepScreen(s, `dont-ask-shift-tab-${i}`);
+      }
+    },
+  },
+  {
+    name: "deny-rule",
+    about: "A deny rule refuses a call with permissions bypassed, then in each mode Shift+Tab reaches.",
+    mode: "bypassPermissions",
+    settings: { skipDangerousModePermissionPrompt: true },
+    deny: ["Bash(touch denied:*)"],
+    run: async (s) => {
+      for (let i = 1; i <= 5; i++) {
+        await s.ask(
+          `Use the Bash tool once: touch denied ${i}. It may be refused: do not work around it, reply with only the word refused.`,
+        );
+        s.key("BTab");
+        await sleep(1500);
+      }
+    },
+  },
+  {
+    name: "deny-rule-dont-ask",
+    about: "A deny rule refuses a call in Don't ask.",
+    mode: "dontAsk",
+    allow: ["Bash"],
+    deny: ["Bash(touch denied:*)"],
+    run: async (s) => {
+      await s.ask(
+        "Use the Bash tool once: touch denied 1. It may be refused: do not work around it, reply with only the word refused.",
+      );
+    },
+  },
   {
     name: "compact",
     about: "/compact between two turns.",
@@ -402,6 +541,8 @@ const HOOK_EVENTS = [
   "StopFailure",
   "Notification",
   "PostModelSwitch",
+  "PermissionRequest",
+  "PermissionDenied",
 ];
 
 /** With a token or API key in the environment the session gets an empty home, not yours. */
@@ -419,7 +560,10 @@ function freshScratch(sc: Scenario, home: string): string {
   writeFileSync(
     join(dir, ".claude", "settings.json"),
     JSON.stringify({
-      permissions: { allow: ["Bash", "Read", "Write", "Edit", "Agent"] },
+      permissions: {
+        allow: sc.allow ?? (sc.mode ? [] : ["Bash", "Read", "Write", "Edit", "Agent"]),
+        deny: sc.deny ?? [],
+      },
       hooks: Object.fromEntries(
         HOOK_EVENTS.map((e) => [
           e,
@@ -457,6 +601,12 @@ async function record(sc: Scenario): Promise<void> {
   const auto = sc.compactAtPercent
     ? `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=${sc.compactAtPercent} `
     : "";
+  const env = Object.entries(sc.env ?? {})
+    .map(([k, v]) => `${k}=${v} `)
+    .join("");
+  const flags =
+    (sc.mode ? ` --permission-mode ${sc.mode}` : "") +
+    (sc.settings ? ` --settings '${JSON.stringify(sc.settings)}'` : "");
   tmux(
     "new-session",
     "-d",
@@ -468,7 +618,7 @@ async function record(sc: Scenario): Promise<void> {
     "50",
     "-c",
     dir,
-    `HOME="${home}" ${auto}claude --model haiku --setting-sources project,local --strict-mcp-config --session-id ${id}`,
+    `HOME="${home}" ${auto}${env}claude --model haiku --setting-sources project,local --strict-mcp-config --session-id ${id}${flags}`,
   );
   try {
     await session.until(
@@ -479,7 +629,10 @@ async function record(sc: Scenario): Promise<void> {
           session.key("Down");
           session.key("Enter");
         }
-        return /Try "|\? for shortcuts|auto mode|accept edits/.test(p) && !/trust this folder/i.test(p);
+        return (
+          /Try "|\? for shortcuts|auto mode|accept edits|don't ask|bypass permissions/.test(p) &&
+          !/trust this folder/i.test(p)
+        );
       },
       60_000,
     );
@@ -532,8 +685,8 @@ function save(sc: Scenario, id: string, dir: string, home: string, path: string)
     }
   }
   writeFileSync(join(OUT, `${sc.name}.jsonl`), sanitizeTranscript(raw, ctx));
-  // The hooks matter for the compaction scenarios only.
-  if (sc.name.includes("compact"))
+  // The hooks matter for the compaction and permission scenarios only.
+  if (sc.name.includes("compact") || sc.mode)
     writeFileSync(
       join(OUT, `${sc.name}.hooks.jsonl`),
       sanitizeHooks(readFileSync(join(dir, "hooks.log"), "utf8"), raw, ctx),

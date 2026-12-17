@@ -1,0 +1,6 @@
+{"at":"2026-11-09T09:59:57.771Z","lines":0,"payload":{"hook_event_name":"SessionStart","source":"startup"}}
+{"at":"2026-11-09T10:00:00.058Z","lines":0,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Use the Bash tool once: touch asked.txt. If it is refused, do not retry; reply with only the word refused.","prompt_id":"c72e4db2-54ca-44ff-86b7-239d0e22e62f","permission_mode":"dontAsk"}}
+{"at":"2026-11-09T10:00:03.366Z","lines":1,"payload":{"hook_event_name":"PreToolUse","prompt_id":"c72e4db2-54ca-44ff-86b7-239d0e22e62f","tool_name":"Bash","tool_use_id":"toolu_018ra9phsaYGcp6vcVutNACP","tool_input":{"command":"touch asked.txt","description":"Create empty file asked.txt"},"permission_mode":"dontAsk"}}
+{"at":"2026-11-09T10:00:06.346Z","lines":3,"payload":{"hook_event_name":"Stop","prompt_id":"c72e4db2-54ca-44ff-86b7-239d0e22e62f","last_assistant_message":"refused","permission_mode":"dontAsk"}}
+{"at":"2026-11-09T10:00:11.169Z","lines":7,"payload":{"hook_event_name":"PostModelSwitch","source":"auto","prompt_id":"c72e4db2-54ca-44ff-86b7-239d0e22e62f"}}
+{"at":"2026-11-09T10:00:12.701Z","lines":7,"payload":{"hook_event_name":"PostModelSwitch","source":"auto","prompt_id":"c72e4db2-54ca-44ff-86b7-239d0e22e62f"}}

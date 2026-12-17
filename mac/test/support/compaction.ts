@@ -49,9 +49,10 @@ export function helper(dirs: string[]) {
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
   const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, ledger });
   const rpc = createRpc({ db, events, registry, broker, presence, config } as unknown as RpcDeps);
+  /** What the hook prints; a PermissionRequest's promise stays pending until its prompt closes. */
   const hook = async (event: string, fields: Record<string, unknown> = {}) => {
     advance(10);
-    await hooks.handle(
+    return hooks.handle(
       {
         payload: {
           session_id: "s1",
@@ -66,7 +67,7 @@ export function helper(dirs: string[]) {
     );
   };
   /** The next `claude agents` look and the sweep that follows it. */
-  const sweep = (status: "busy" | "idle" = "busy") => {
+  const sweep = (status: "busy" | "idle" | "waiting" = "busy") => {
     advance(5_000);
     ledger.snapshot([{ sessionId: "s1", pid: 4242, kind: "interactive", status }], Date.now());
     advance(1);
@@ -83,6 +84,8 @@ export function helper(dirs: string[]) {
     hook,
     sweep,
     seen,
+    broker,
+    rpc,
     done: (): Turn[] => seen.flatMap((e) => (e.type === "turn.done" ? [e.turn] : [])),
     status: () => registry.get("s1")?.status,
     /** The turns recorded and not yet ended. */
@@ -129,6 +132,8 @@ export async function play(
     index: number,
     /** Writes what Claude Code wrote once the hook returned, up to where the next one fired. */
     catchUp: () => void,
+    /** What the hook printed, once it has. */
+    printed: ReturnType<ReturnType<typeof helper>["hook"]>,
   ) => void | Promise<void> = () => {},
 ): Promise<void> {
   const lines = jsonl(`${name}.jsonl`);
@@ -156,8 +161,10 @@ export async function play(
     if (!installed[event]) continue;
     writeTo(h.lines);
     reach(h.at);
-    await t.hook(event, payload);
-    await after(h.payload, index++, () => writeTo(hooks[at + 1]?.lines ?? lines.length));
+    const printed = t.hook(event, payload);
+    // It waits for an answer: Claude Code goes on to the next hooks meanwhile.
+    if (event !== "PermissionRequest") await printed;
+    await after(h.payload, index++, () => writeTo(hooks[at + 1]?.lines ?? lines.length), printed);
   }
   writeTo(lines.length);
 }

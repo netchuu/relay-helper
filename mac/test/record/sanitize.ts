@@ -142,6 +142,10 @@ const HOOK_FIELDS = [
   "last_assistant_message",
   "notification_type",
   "reason",
+  "tool_input",
+  "permission_mode",
+  "permission_suggestions",
+  "error",
 ];
 
 /** The hooks of a recording, each with the number of kept transcript lines that existed when it fired. */

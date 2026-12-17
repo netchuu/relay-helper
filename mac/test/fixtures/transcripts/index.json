@@ -78,5 +78,40 @@
     "about": "Auto-compaction between two tool steps of one turn.",
     "claudeVersion": "2.1.351",
     "recordedAt": "2026-12-17"
+  },
+  "auto-blocked": {
+    "about": "Auto mode: the classifier blocks one call and the turn goes on.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "auto-fallback": {
+    "about": "Auto mode: repeated blocks bring the question back, and it is approved.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "auto-fallback-timeout": {
+    "about": "Auto mode: repeated blocks bring the question back, and nobody answers it.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "auto-no-verdict": {
+    "about": "Auto mode: the classifier's model doesn't exist, so no call gets a verdict.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "dont-ask": {
+    "about": "Don't ask: a call that would have asked is refused, then Shift+Tab is pressed through the modes.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "deny-rule": {
+    "about": "A deny rule refuses a call with permissions bypassed, then in each mode Shift+Tab reaches.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
+  },
+  "deny-rule-dont-ask": {
+    "about": "A deny rule refuses a call in Don't ask.",
+    "claudeVersion": "2.1.351",
+    "recordedAt": "2026-12-17"
   }
 }

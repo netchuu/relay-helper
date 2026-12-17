@@ -1,0 +1,4 @@
+{"at":"2026-11-09T09:59:57.781Z","lines":0,"payload":{"hook_event_name":"SessionStart","source":"startup"}}
+{"at":"2026-11-09T10:00:00.069Z","lines":0,"payload":{"hook_event_name":"UserPromptSubmit","prompt":"Use the Bash tool once: touch denied 1. It may be refused: do not work around it, reply with only the word refused.","prompt_id":"8a22bb82-4380-4aa6-b7af-3bfbc78e9d4a","permission_mode":"dontAsk"}}
+{"at":"2026-11-09T10:00:02.671Z","lines":1,"payload":{"hook_event_name":"PreToolUse","prompt_id":"8a22bb82-4380-4aa6-b7af-3bfbc78e9d4a","tool_name":"Bash","tool_use_id":"toolu_01BfLw4U9vmvuZab5K8H8tqm","tool_input":{"command":"touch denied 1","description":"Run touch denied 1 once"},"permission_mode":"dontAsk"}}
+{"at":"2026-11-09T10:00:05.459Z","lines":3,"payload":{"hook_event_name":"Stop","prompt_id":"8a22bb82-4380-4aa6-b7af-3bfbc78e9d4a","last_assistant_message":"refused","permission_mode":"dontAsk"}}

@@ -37,6 +37,10 @@ describe("the recordings", () => {
     expect(Object.keys(index).sort()).toEqual(
       [
         "background",
+        "auto-blocked",
+        "auto-fallback",
+        "auto-fallback-timeout",
+        "auto-no-verdict",
         "compact",
         "compact-auto-before-answer",
         "compact-auto-between-steps",
@@ -44,6 +48,9 @@ describe("the recordings", () => {
         "compact-blocked",
         "compact-instructions",
         "compact-message",
+        "deny-rule",
+        "deny-rule-dont-ask",
+        "dont-ask",
         "failed-tool",
         "image",
         "plain",
