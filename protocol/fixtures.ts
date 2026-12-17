@@ -1227,6 +1227,12 @@ const model = {
   setModel: RpcSchemas["session.model"].parse({ sessionId: session.id, model: "opus" }),
   setModelLong: RpcSchemas["session.model"].parse({ sessionId: session.id, model: "sonnet[1m]" }),
   setEffort: RpcSchemas["session.model"].parse({ sessionId: session.id, effort: "high" }),
+  // With a helper that says `pickIds`.
+  setModelOnce: RpcSchemas["session.model"].parse({
+    sessionId: session.id,
+    model: "opus",
+    cmdId: "c_model_1",
+  }),
   result: ModelResult.parse({ via: "tmux" }),
   // Picked while Claude works: the session shows it as pending, then drops it (with a refusal if typing failed).
   resultQueued: ModelResult.parse({ via: "queued" }),
@@ -1288,6 +1294,12 @@ const permissionMode = {
   setBypass: RpcSchemas["session.permissionMode"].parse({
     sessionId: session.id,
     mode: "bypassPermissions",
+  }),
+  // With a helper that says `pickIds`.
+  setOnce: RpcSchemas["session.permissionMode"].parse({
+    sessionId: session.id,
+    mode: "acceptEdits",
+    cmdId: "c_mode_1",
   }),
   result: PermissionModeResult.parse({ mode: "acceptEdits" }),
   errors: [

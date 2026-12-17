@@ -735,7 +735,7 @@ export const HostInfo = z.object({
   latestVersion: z.string().max(40).optional(),
   /** Whether `helper.update` works here: true only for a Homebrew install run by launchd or systemd. Older helpers lack it: the phone offers no update. */
   canUpdate: z.boolean().optional(),
-  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`, `turnStop` (`session.interrupt` checks `turnId`). A phone ignores a name it doesn't know. */
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`, `turnStop` (`session.interrupt` checks `turnId`), `pickIds` (`session.model` and `session.permissionMode` take `cmdId`). A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;
@@ -1200,13 +1200,24 @@ export const RpcSchemas = {
   "session.backgroundOutput": z.object({ sessionId: z.string(), taskId: z.string() }),
   /** Switches the model or effort (exactly one) by typing `/model` or `/effort` into an idle, empty prompt; while Claude works the pick waits (a later one replaces it) and is typed once idle, before queued messages. Result: ModelResult. */
   "session.model": z
-    .object({ sessionId: z.string(), model: ModelAlias.optional(), effort: EffortLevel.optional() })
+    .object({
+      sessionId: z.string(),
+      model: ModelAlias.optional(),
+      effort: EffortLevel.optional(),
+      /** As in `session.send`; a helper takes it here when it says `pickIds`. */
+      cmdId: CmdId.optional(),
+    })
     .refine(
       (p) => (p.model === undefined) !== (p.effort === undefined),
       "give a model or an effort, not both",
     ),
   /** Presses Shift+Tab in the session's terminal until Claude Code shows `mode`, and gives up after a full turn of the cycle. Result: PermissionModeResult. Errors: not_found, unavailable (this session can't be switched, or the mode never came). */
-  "session.permissionMode": z.object({ sessionId: z.string(), mode: PermissionModeName }),
+  "session.permissionMode": z.object({
+    sessionId: z.string(),
+    mode: PermissionModeName,
+    /** As in `session.model`. */
+    cmdId: CmdId.optional(),
+  }),
   "prompt.answer": z.object({
     promptId: z.string(),
     answer: Answer,

@@ -26,6 +26,7 @@ export async function hostInfo(): Promise<HostInfo> {
     "attachmentBody",
     "ledger",
     "turnStop",
+    "pickIds",
   ];
   const update = updateInfo?.() ?? {};
   return canStartSessions

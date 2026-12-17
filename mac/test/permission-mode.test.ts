@@ -185,6 +185,16 @@ describe("session.permissionMode", () => {
     expect(publicSession(h.registry.get("s1") as never).permissionMode).toBe("plan");
   });
 
+  test("a repeated cmdId returns the first result and presses nothing again", async () => {
+    const h = helper(env, ["default", "acceptEdits", "plan"]);
+    const params = { sessionId: "s1", mode: "plan", cmdId: "c1" };
+    const first = await h.rpc("session.permissionMode", params, "phone");
+    await h.rpc("session.permissionMode", { sessionId: "s1", mode: "acceptEdits", cmdId: "c2" }, "phone");
+    const presses = h.t.presses();
+    expect(await h.rpc("session.permissionMode", params, "phone")).toEqual(first);
+    expect(h.t.presses()).toBe(presses);
+  });
+
   test("a mode the session never showed isn't offered", async () => {
     const h = helper(env, ["default", "acceptEdits", "plan"]);
     const out = await h.rpc(

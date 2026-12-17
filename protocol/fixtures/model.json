@@ -44,6 +44,11 @@
     "sessionId": "4375b77a-1111-2222-3333-444455556666",
     "effort": "high"
   },
+  "setModelOnce": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "model": "opus",
+    "cmdId": "c_model_1"
+  },
   "result": {
     "via": "tmux"
   },

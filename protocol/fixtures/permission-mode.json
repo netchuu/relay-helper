@@ -47,6 +47,11 @@
     "sessionId": "4375b77a-1111-2222-3333-444455556666",
     "mode": "bypassPermissions"
   },
+  "setOnce": {
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "mode": "acceptEdits",
+    "cmdId": "c_mode_1"
+  },
   "result": {
     "mode": "acceptEdits"
   },

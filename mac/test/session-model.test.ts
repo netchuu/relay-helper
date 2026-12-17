@@ -168,6 +168,14 @@ describe("session.model", () => {
     expect(p.safeParse({ sessionId: "s1", model: "opus\n/quit" }).success).toBe(false);
   });
 
+  test("a repeated cmdId types the pick once and returns the first result", async () => {
+    const { rpc, t } = helper();
+    const params = { sessionId: "s1", model: "opus", cmdId: "c1" };
+    const first = await rpc("session.model", params, "phone");
+    expect(await rpc("session.model", params, "phone")).toEqual(first);
+    expect(t.typed).toEqual(["iterm:/model opus"]);
+  });
+
   test("types /model into the terminal when Claude is idle and the prompt is empty", async () => {
     const { rpc, t } = helper();
     expect(await rpc("session.model", { sessionId: "s1", model: "fable" }, "phone")).toEqual({
@@ -208,6 +216,16 @@ describe("session.model", () => {
     expect(out).toEqual({ result: { via: "queued" } });
     expect(t.typed).toEqual([]);
     expect(publicSession(registry.get("s1") as never)).toMatchObject({ pendingModel: "opus" });
+  });
+
+  test("a repeated cmdId of a waiting pick doesn't bring it back over a later one", async () => {
+    const { rpc, registry } = helper();
+    registry.setStatus("s1", "working");
+    const older = { sessionId: "s1", model: "opus", cmdId: "c1" };
+    await rpc("session.model", older, "phone");
+    await rpc("session.model", { sessionId: "s1", model: "sonnet", cmdId: "c2" }, "phone");
+    expect(await rpc("session.model", older, "phone")).toEqual({ result: { via: "queued" } });
+    expect(publicSession(registry.get("s1") as never)).toMatchObject({ pendingModel: "sonnet" });
   });
 
   test("with a prompt open the pick waits", async () => {
