@@ -24,6 +24,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, stepFor } from "../src/daemon/steps.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { countHooks, mergeHooks, relayHooks } from "../src/install.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { FakeClock } from "./support/fake-clock.ts";
 import { StepTranscript } from "./support/step-transcript.ts";
 import { waitFor } from "./support/wait.ts";
@@ -711,7 +712,7 @@ describe("what a phone sees when it connects mid-turn", () => {
     expect(upsert.session.turnId).toBe(liveNow.turnId);
     const res = await t.call<{ snapshot?: { sessions: Session[] } }>("sync", { sinceSeq: 0 });
     if (res.snapshot) expect(res.snapshot.sessions.find((s) => s.id === "s1")?.turnId).toBe(liveNow.turnId);
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     expect("turnId" in t.session()).toBe(false);
     const idle = t.seen.findLast(({ e }) => e.type === "session.upsert")?.e as Extract<
       RelayEvent,
@@ -732,8 +733,8 @@ describe("what a phone sees when it connects mid-turn", () => {
       const t = setup();
       await t.hook("UserPromptSubmit", { prompt: "go" });
       const [id] = openIds(t);
-      t.registry.setStatus("s1", "idle");
-      t.registry.setStatus("s1", "working");
+      agentsReport(t.registry, "s1", "idle");
+      await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
       expect(id).toBeDefined();
       expect(t.session().turnId).toBe(id);
     });
@@ -769,7 +770,7 @@ describe("what a phone sees when it connects mid-turn", () => {
     test("a prompt queued while a stop waits is the named turn", async () => {
       const t = setup();
       await t.hook("UserPromptSubmit", { prompt: "first" });
-      t.registry.setStatus("s1", "idle");
+      agentsReport(t.registry, "s1", "idle");
       t.clock.advance(1000);
       await t.hook("UserPromptSubmit", { prompt: "queued during stop" });
       const [id] = openIds(t);
@@ -795,7 +796,7 @@ describe("what a phone sees when it connects mid-turn", () => {
     const t = setup();
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PreToolUse", "a", "Bash", { command: "rm x" });
-    t.registry.setStatus("s1", "waiting");
+    agentsReport(t.registry, "s1", "waiting");
     expect(t.session().step?.label).toBe("Running rm x");
   });
 
@@ -1380,7 +1381,7 @@ describe("secrets cut at a limit, paths, wide characters, ending mid-step", () =
     await t.tool("PreToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PreToolUse", "b", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "b", "Read", { file_path: `${CWD}/a.ts` });
-    t.registry.setStatus("s1", "ended");
+    t.registry.end("s1", "closed");
     const n = t.stepEvents().length;
     await t.tool("PostToolUse", "a", "Bash", { command: "bun test" });
     await t.tool("PreToolUse", "c", "Read", { file_path: `${CWD}/c.ts` });
@@ -1398,7 +1399,8 @@ describe("secrets cut at a limit, paths, wide characters, ending mid-step", () =
       await t.hook("UserPromptSubmit", { prompt: "go" });
       await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
       expect(t.labels()).toEqual(["Thinking"]);
-      t.registry.setStatus("s1", status);
+      if (status === "ended") t.registry.end("s1", "closed");
+      else agentsReport(t.registry, "s1", status);
       t.clock.advance(400);
       expect(t.labels()).toEqual(["Thinking"]);
       expect(t.storedSteps()).toBe(0);
@@ -1410,22 +1412,26 @@ describe("secrets cut at a limit, paths, wide characters, ending mid-step", () =
     await t.hook("UserPromptSubmit", { prompt: "one" });
     await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
     await t.tool("PostToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     await t.hook("UserPromptSubmit", { prompt: "two" });
     expect(t.session().step?.label).toBe("Thinking");
     await t.tool("PreToolUse", "b", "Bash", { command: "make" });
     expect(t.session().step?.label).toBe("Running make");
     await t.tool("PostToolUse", "b", "Bash", { command: "make" });
     await t.hook("Stop", { last_assistant_message: "Done." });
-    expect(t.lastTurn().steps?.map((s) => s.label)).toEqual(["Ran make"]);
+    // The first turn ends after the second, as replaced.
+    const two = t.seen.flatMap(({ e }) =>
+      e.type === "turn.done" && e.turn.prompt === "two" ? [e.turn] : [],
+    );
+    expect(two[0]?.steps?.map((s) => s.label)).toEqual(["Ran make"]);
   });
 
   test("a rename or pin while working (an upsert that isn't idle) keeps the live step", async () => {
     const t = setup();
     await t.hook("UserPromptSubmit", { prompt: "go" });
     await t.tool("PreToolUse", "a", "Read", { file_path: `${CWD}/a.ts` });
-    t.registry.setStatus("s1", "waiting");
-    t.registry.setStatus("s1", "working");
+    agentsReport(t.registry, "s1", "waiting");
+    agentsReport(t.registry, "s1", "busy");
     expect(t.session().step?.label).toBe("Reading a.ts");
     expect(t.storedSteps()).toBeGreaterThan(0);
   });

@@ -10,6 +10,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { clearDraftKept, deliver, type KeyOps, type TypeOps } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -40,7 +41,7 @@ async function setup(putBack: boolean) {
   const keys: KeyOps = {
     pty: async () => ({ ok: false, reason: "not_foreground" }),
     tmux: async () => {
-      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
+      if (putBack) setTimeout(() => agentsReport(registry, "s1", "idle"), 30);
     },
     tmuxPaneTty: async () => "/dev/ttys010",
     routes: () => [],

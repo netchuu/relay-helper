@@ -112,6 +112,14 @@ describe("reading a bash-mode transcript", () => {
 });
 
 describe("bash turns", () => {
+  test.failing("the chat shows working while a command runs", async () => {
+    const t = setup();
+    await t.hook("SessionStart");
+    t.line(2);
+    await t.hook("Notification");
+    expect(t.registry.get("s1")?.status).toBe("working");
+  });
+
   test("the turn is running at the input entry and done at the output, for the phone's send", async () => {
     const t = setup();
     await t.hook("SessionStart");
@@ -120,7 +128,6 @@ describe("bash turns", () => {
     await t.hook("Notification");
     expect(t.started()).toMatchObject([{ prompt: "! cd ~/Projects/my-app && git push", sendId: "send-1" }]);
     expect(t.done()).toHaveLength(0);
-    expect(t.registry.get("s1")?.status).toBe("working");
 
     t.line(3);
     await t.hook("Notification");

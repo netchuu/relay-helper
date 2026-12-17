@@ -15,6 +15,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, shortCommand, shortPath, stepFor } from "../src/daemon/steps.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { relayHooks } from "../src/install.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { FakeClock } from "./support/fake-clock.ts";
 import { StepTranscript } from "./support/step-transcript.ts";
 
@@ -416,7 +417,7 @@ describe("what phones get when they connect", () => {
   test("an idle session shows no step", async () => {
     const t = setup();
     await t.hook("UserPromptSubmit", { prompt: "x" });
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     expect("step" in t.session()).toBe(false);
   });
 

@@ -24,6 +24,7 @@ import {
   STOP_MESSAGE,
   STOP_TEXT,
 } from "./inject.ts";
+import type { SessionLedger } from "./ledger.ts";
 import { finishedMessages, type MessageTracker, messagesJson, turnMessageFields } from "./messages.ts";
 import { promptTextRead } from "./promptLine.ts";
 import { redact } from "./redact.ts";
@@ -305,6 +306,14 @@ export class TurnStopper {
   /** A new message is new work: the next Stop is its own, not a repeat of the last one. */
   forgetStop(sessionId: string): void {
     this.lastEsc.delete(sessionId);
+  }
+
+  /** What a new snapshot in the ledger changes: session statuses, and the turns it shows are over. */
+  followSnapshot(ledger: SessionLedger): void {
+    this.d.registry.followLedger();
+    this.endLeftover(
+      ledger.ids().filter((id) => ledger.get(id)?.source === "snapshot" && ledger.status(id) === "idle"),
+    );
   }
 
   /**

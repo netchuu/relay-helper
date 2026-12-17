@@ -125,7 +125,7 @@ test("a session the registry ended is not published again and its usage is dropp
     new AbortController().signal,
   );
   t.hooks.statusLine({ session_id: "s2", context_window: { remaining_percentage: 80 } });
-  t.registry.setStatus("s2", "ended");
+  t.registry.end("s2", "closed");
   const before = t.upserts().length;
   for (const used of [10, 20, 30, 40, 50]) {
     t.hooks.statusLine({

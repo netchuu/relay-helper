@@ -173,7 +173,7 @@ test("SessionEnd and an ended session clear it", async () => {
   await t.hook("SessionEnd");
   expect(backgroundOf("s1")).toEqual([]);
   await t.hook("Stop", { last_assistant_message: "a", background_tasks: [SHELL] });
-  t.registry.setStatus("s1", "ended");
+  t.registry.end("s1", "closed");
   expect(backgroundOf("s1")).toEqual([]);
 });
 

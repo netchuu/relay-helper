@@ -10,6 +10,7 @@ import { EventLog } from "../src/daemon/events.ts";
 import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 // Every turn that ends sends turn.done once, whichever of the Stop hook and the idle rule gets there first.
 
@@ -97,7 +98,7 @@ test("the idle rule ends a turn whose Stop never came, and a late Stop records n
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: "go", prompt_id: "p1" });
   s.write(user("u1", "p1", "go"), reply("a1", "u1", "Done."), end("e1", "a1"));
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   s.stopper.endLeftover();
   expect(s.done().map((t) => [t.prompt, t.summary])).toEqual([["go", "Done."]]);
   await s.hook("Stop", { prompt_id: "p1", last_assistant_message: "Done." });
@@ -110,7 +111,7 @@ test("a Stop first, then the idle rule: one turn.done", async () => {
   await s.hook("UserPromptSubmit", { prompt: "go", prompt_id: "p1" });
   s.write(user("u1", "p1", "go"), reply("a1", "u1", "Done."), end("e1", "a1"));
   await s.hook("Stop", { prompt_id: "p1", last_assistant_message: "Done." });
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   s.stopper.endLeftover();
   expect(s.done().map((t) => t.summary)).toEqual(["Done."]);
 });
@@ -120,7 +121,7 @@ test("a turn with no end entry yet waits while the session is idle", async () =>
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: "go", prompt_id: "p1" });
   s.write(user("u1", "p1", "go"), reply("a1", "u1", "Done."));
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   s.stopper.endLeftover();
   expect(s.done()).toEqual([]);
   s.write(end("e1", "a1"));

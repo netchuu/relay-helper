@@ -29,6 +29,7 @@ import { TurnStopper } from "../src/daemon/stop.ts";
 import { actionFields, cutDetail, detailPath, TimelineReader } from "../src/daemon/timeline.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { formatEvent } from "../src/tailFormat.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 const CWD = "/Users/me/Projects/my-app";
 const GH = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123";
@@ -839,7 +840,7 @@ describe("sync and clean-up", () => {
     t.append(use("a", "Bash", { command: "make" }, Date.now() + 5));
     await t.poll();
     expect(t.rows()).toBe(1);
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     expect(t.rows()).toBe(0);
     expect((await t.live())?.actions).toBeUndefined();
   });

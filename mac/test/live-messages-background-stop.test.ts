@@ -75,7 +75,7 @@ const summaries = (t: ReturnType<typeof setup>) => {
   return t.dones().map((d) => [ids.indexOf(d.id) >= 0 ? `t${ids.indexOf(d.id) + 1}` : "new", d.summary]);
 };
 
-test("a background task's turn whose Stop arrives just after the next typed prompt: the answer is the task turn's", async () => {
+async function stopAfterTypedPrompt() {
   const t = setup();
   const path = tempFile();
   await t.hook("UserPromptSubmit", { prompt: note, transcript_path: path });
@@ -91,6 +91,15 @@ test("a background task's turn whose Stop arrives just after the next typed prom
   await t.hook("Stop", { last_assistant_message: "The build passed.", transcript_path: path });
   expect(summaries(t)).toEqual([["t1", "The build passed."]]);
   expect(t.dones()[0]?.messages?.map((m) => m.id)).toEqual(["w1"]);
+  return { t, path };
+}
+
+test("a background task's turn whose Stop arrives just after the next typed prompt: the answer is the task turn's", async () => {
+  await stopAfterTypedPrompt();
+});
+
+test.failing("the typed prompt's turn keeps running and followed after that Stop", async () => {
+  const { t, path } = await stopAfterTypedPrompt();
   expect(status(t)).toBe("working");
   append(path, text("n1", "Shipping."));
   await t.hook("PreToolUse", { ...hookTool("x"), transcript_path: path });

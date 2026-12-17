@@ -11,6 +11,7 @@ import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 // Shapes as Claude Code 2.1.332 writes them when a UserPromptSubmit hook blocks a prompt or exits with an error.
 
@@ -126,6 +127,8 @@ describe("hook blocks and errors", () => {
     expect(t.outcomes()).toMatchObject([{ sendId: "send-2", outcome: "blocked" }]);
     const done = t.seen.flatMap((e) => (e.type === "turn.done" ? [e.turn] : []));
     expect(done).toMatchObject([{ summary: "A hook on your computer blocked this message: not on Fridays" }]);
+    // No Stop follows a block: the next look at Claude Code settles the status.
+    agentsReport(t.registry, t.sid, "idle");
     expect(t.registry.get(t.sid)?.status).toBe("idle");
   });
 

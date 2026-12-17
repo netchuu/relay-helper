@@ -301,7 +301,6 @@ function setup(t: ReturnType<typeof manager>) {
     );
   };
   hook("Stop", { last_assistant_message: "ok", background_tasks: [AGENT] });
-  registry.setStatus("s1", "idle");
   t.connect(hook);
   const rpc = createRpc({
     db,

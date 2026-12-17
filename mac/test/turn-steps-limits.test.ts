@@ -14,6 +14,7 @@ import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker, stepFor } from "../src/daemon/steps.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { FakeClock } from "./support/fake-clock.ts";
 
 const CWD = "/Users/me/Projects/my-app";
@@ -96,7 +97,7 @@ test("a session the reconcile marks idle (no Stop) loses its live step everywher
     tool_name: "Read",
     tool_input: { file_path: `${CWD}/a.ts` },
   });
-  t.registry.setStatus("s1", "idle", { keepUpdatedAt: true }); // what sweep()/reconcile() do
+  agentsReport(t.registry, "s1", "idle");
   const n = t.seen.length;
   t.clock.advance(80);
   expect(t.seen.slice(n).filter((e) => e.type === "turn.step")).toEqual([]);
@@ -162,7 +163,7 @@ test(".. inside the project still shows the path inside it", () => {
 test("an ended session (SessionEnd-less, via the registry) loses its live step too", async () => {
   const t = setup();
   await t.hook("UserPromptSubmit", { prompt: "go" });
-  t.registry.setStatus("s1", "ended");
+  t.registry.end("s1", "closed");
   const res = await t.rpc("session.live" as never, { sessionId: "s1" } as never, "device:x");
   const live = "result" in res ? (res.result as { step?: TurnStep } | null) : null;
   expect(live?.step).toBeUndefined();

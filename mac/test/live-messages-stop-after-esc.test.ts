@@ -99,24 +99,30 @@ async function escThenNewTurn(t: ReturnType<typeof setup>, path: string) {
 test("after an Esc'd turn, the next turn's Stop with the transcript still lagging ends that next turn", async () => {
   const t = setup();
   const path = tempFile();
-  const [, second] = await escThenNewTurn(t, path);
+  const [first, second] = await escThenNewTurn(t, path);
   // The answer isn't flushed to the transcript yet when the helper reads it (the transcript lags behind the hook).
   await t.hook("Stop", { last_assistant_message: "Second done.", transcript_path: path });
-  expect(t.dones().map((d) => [d.id, d.summary])).toEqual([[second, "Second done."]]);
+  expect(t.dones().map((d) => [d.id, d.summary])).toEqual([
+    [first, "Working on the first."],
+    [second, "Second done."],
+  ]);
   expect(t.registry.get("s1")?.status).toBe("idle");
 });
 
 test("after an Esc'd turn, the next turn's StopFailure (an API error as the last message) ends that next turn", async () => {
   const t = setup();
   const path = tempFile();
-  const [, second] = await escThenNewTurn(t, path);
+  const [first, second] = await escThenNewTurn(t, path);
   append(path, { ...text("err", "API Error: 529 Overloaded"), isApiErrorMessage: true });
   await t.hook("StopFailure", {
     last_assistant_message: "API Error: 529 Overloaded",
     error: "overloaded",
     transcript_path: path,
   });
-  expect(t.dones().map((d) => [d.id, d.failed])).toEqual([[second, true]]);
+  expect(t.dones().map((d) => [d.id, d.failed])).toEqual([
+    [first, false],
+    [second, true],
+  ]);
   expect(t.registry.get("s1")?.status).toBe("idle");
 });
 

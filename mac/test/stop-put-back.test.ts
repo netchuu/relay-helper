@@ -12,6 +12,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { clearDraftKept, type KeyOps } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry } from "../src/daemon/registry.ts";
 import { stopWaitsForSend, TurnStopper } from "../src/daemon/stop.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 // A Stop right after a send: Claude Code puts the prompt back in its box and writes no marker: the transcript holds
 // the prompt and nothing after it, and the agents snapshot reports the session idle.
@@ -42,7 +43,7 @@ function setup(putBack = false) {
   const keys: KeyOps = {
     pty: async () => ({ ok: false, reason: "not_foreground" }),
     tmux: async () => {
-      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
+      if (putBack) setTimeout(() => agentsReport(registry, "s1", "idle"), 30);
     },
     tmuxPaneTty: async () => "/dev/ttys010",
     routes: () => [],
@@ -166,7 +167,7 @@ test("The agents snapshot reports the session idle at once: a later sweep still 
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });
   writeFileSync(s.transcript, userEntry(PROMPT));
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   s.stopper.endLeftover();
   expect(s.turnsLeft()).toHaveLength(1);
   await Bun.sleep(1100);
@@ -205,7 +206,7 @@ test("An idle session whose turn was answered keeps the answer's turn", async ()
     userEntry(PROMPT) +
       `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { content: [{ type: "text", text: "The sea," }] } })}\n`,
   );
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   await Bun.sleep(1100);
   s.stopper.endLeftover();
   expect(s.done().filter((t) => t.putBack)).toEqual([]);
@@ -233,7 +234,7 @@ test("An open turn older than a day still ends when its transcript shows Esc", a
     `${JSON.stringify({ type: "user", timestamp: new Date(Date.now() - 25 * 3_600_000).toISOString(), message: { role: "user", content: PROMPT } })}\n` +
       `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } })}\n`,
   );
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   s.stopper.endLeftover();
   expect(s.done()).toMatchObject([{ stopped: true }]);
 });

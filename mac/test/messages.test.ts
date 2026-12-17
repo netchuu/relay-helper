@@ -29,6 +29,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { StepTracker } from "../src/daemon/steps.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { formatEvent } from "../src/tailFormat.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { waitFor } from "./support/wait.ts";
 
 // Live messages: what Claude writes between its tool calls, followed while the turn runs and kept with the finished turn.
@@ -448,7 +449,7 @@ describe("the end of the turn", () => {
     append(path, text("m1", "One."));
     await t.hook("PreToolUse", tool("a"));
     expect(t.rows()).toBe(1);
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     expect(t.rows()).toBe(0);
     append(path, text("m2", "Two."));
     await t.hook("PreToolUse", tool("b"));

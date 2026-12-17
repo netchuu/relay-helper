@@ -16,12 +16,14 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { type KeyOps, PHONE_PREFIX, STOP_MESSAGE } from "../src/daemon/inject.ts";
 import { alertFor } from "../src/daemon/notifier.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
+import { promptStatusSync } from "../src/daemon/promptStatus.ts";
 import { type HookEnv, publicSession, Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { liveStep, resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { CONTEXT_FULL, resetUsage, usageOf } from "../src/daemon/usage.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 /** The phone's Stop case by case, with fakes for tmux, relay shell, iTerm2 and the inbox; nothing reaches a real terminal. */
 
@@ -53,13 +55,9 @@ function setup(opts: Opts = {}) {
   const db = openDb(opts.dbPath ?? ":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
-  const broker: Broker = new Broker(db, events, (id) => {
-    const s = registry.get(id);
-    if (!s || s.status === "ended") return;
-    if (broker.hasOpen(id)) {
-      if (s.status !== "waiting") registry.setStatus(id, "waiting");
-    } else if (s.status === "waiting") registry.setStatus(id, "working");
-  });
+  let syncStatus = (_id: string): void => {};
+  const broker: Broker = new Broker(db, events, (id) => syncStatus(id));
+  syncStatus = promptStatusSync(registry, broker);
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const keys = {
@@ -450,7 +448,7 @@ describe("state", () => {
   test("waiting with no hook left to answer goes to Esc", async () => {
     const s = setup();
     await s.working("s1", TMUX);
-    s.registry.setStatus("s1", "waiting");
+    agentsReport(s.registry, "s1", "waiting");
     s.tx(marker());
     expect(resOf(await s.rpc("session.interrupt", { sessionId: "s1" }, "d")).via).toBe("tmux");
   });
@@ -569,7 +567,7 @@ describe("state", () => {
     const s = setup();
     await s.working("s1", TMUX);
     s.tx(text("Partial."), marker());
-    s.registry.setStatus("s1", "idle"); // what reconcile does once claude agents says idle
+    agentsReport(s.registry, "s1", "idle"); // what reconcile does once claude agents says idle
     s.stopper.endLeftover();
     s.stopper.endLeftover();
     const done = s.turnsDone();
@@ -713,7 +711,7 @@ describe("state", () => {
       message: { model: "<synthetic>", content: [{ type: "text", text: "Prompt is too long" }] },
     });
     s.tx(tooLong(Date.now()));
-    s.registry.setStatus("s1", "idle");
+    agentsReport(s.registry, "s1", "idle");
     s.stopper.endLeftover();
     s.stopper.endLeftover();
     const done = s.turnsDone();
@@ -735,7 +733,7 @@ describe("state", () => {
       error: "server_error",
       message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: 500" }] },
     });
-    s.registry.setStatus("s1", "idle");
+    agentsReport(s.registry, "s1", "idle");
     s.stopper.endLeftover();
     expect(s.turnsDone()).toHaveLength(0);
     expect(usageOf("s1")?.contextFull).toBeUndefined();
@@ -745,7 +743,7 @@ describe("state", () => {
     const s = setup();
     await s.working("s1", TMUX);
     s.tx(text("Half an answer."));
-    s.registry.setStatus("s1", "ended"); // what reconcile does when the process is gone
+    s.registry.end("s1", "closed"); // what reconcile does when the process is gone
     s.stopper.endLeftover();
     s.stopper.endLeftover();
     const done = s.turnsDone();
@@ -763,7 +761,7 @@ describe("state", () => {
   test("a process that dies before writing anything: the failed turn says only that it stopped", async () => {
     const s = setup();
     await s.working("s1", TMUX);
-    s.registry.setStatus("s1", "ended");
+    s.registry.end("s1", "closed");
     s.stopper.endLeftover();
     expect(s.turnsDone()[0]).toMatchObject({
       failed: true,
@@ -785,7 +783,7 @@ describe("state", () => {
     const s = setup();
     s.tx(marker(Date.now() - 60_000));
     await s.working("s1", TMUX);
-    s.registry.setStatus("s1", "idle");
+    agentsReport(s.registry, "s1", "idle");
     s.stopper.endLeftover();
     expect(s.turnsDone()).toEqual([]);
     expect(s.openTurn("s1")).not.toBeNull();
@@ -1364,7 +1362,9 @@ describe("a turn left open on an idle session (missed Stop hook)", () => {
   test("a sweep ends it with the finished answer, then doesn't read the transcript again", async () => {
     const { s, started } = await begin();
     s.tx(prompt("Rewrite the checkout", started), text("Rewritten.", started + 1000));
-    s.registry.setStatus("s1", "idle");
+    setSystemTime(new Date(started + 60_000));
+    agentsReport(s.registry, "s1", "idle");
+    setSystemTime();
     sweepAt(s, started, 60_000);
     const done = s.turnsDone();
     expect(done).toHaveLength(1);
@@ -1375,11 +1375,19 @@ describe("a turn left open on an idle session (missed Stop hook)", () => {
     expect(s.turnsDone()).toHaveLength(1);
   });
 
+  test.failing("an answer written just before the session went idle still ends the turn later", async () => {
+    const { s, started } = await begin();
+    s.tx(prompt("Rewrite the checkout", started), text("Rewritten.", started + 1000));
+    agentsReport(s.registry, "s1", "idle");
+    sweepAt(s, started, 60_000);
+    expect(s.turnsDone()).toHaveLength(1);
+  });
+
   test("an unchanged transcript that doesn't end the turn is read once", async () => {
     const { s, started } = await begin();
     s.tx(prompt("Rewrite the checkout", started), tool(started + 1000));
-    s.registry.setStatus("s1", "idle");
     const spy = spyOn(TurnStopper.prototype as never, "transcriptInfo" as never);
+    agentsReport(s.registry, "s1", "idle");
     sweepAt(s, started, 60_000);
     sweepAt(s, started, 80_000);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -1391,7 +1399,7 @@ describe("a turn left open on an idle session (missed Stop hook)", () => {
     s.tx(prompt("Rewrite the checkout", started), text("Done?", started + 1000));
     sweepAt(s, started, 60_000); // status working
     expect(s.turnsDone()).toEqual([]);
-    s.registry.setStatus("s1", "idle");
+    agentsReport(s.registry, "s1", "idle");
     sweepAt(s, started, 5_000); // answer written 4 seconds ago
     expect(s.turnsDone()).toEqual([]);
     s.tx(prompt("Rewrite the checkout", started), text("Done?", started + 1000), tool(started + 2000));

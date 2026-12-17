@@ -85,12 +85,19 @@ test("a session started while the check ran is not ended by that check", async (
   expect(labels).toContain("Reading a.ts");
 });
 
+/** A session ends once two checks that started after its last hook don't list it. */
+async function twoLooks(t: ReturnType<typeof setup>) {
+  await Bun.sleep(2);
+  await t.registry.reconcile(t.bin);
+  await t.registry.reconcile(t.bin);
+}
+
 test("a resumed session whose prompt arrives during the check is not ended again", async () => {
   const t = setup();
   await t.hook("s1", "SessionStart");
   await t.hook("s2", "SessionStart");
   t.release();
-  await t.registry.reconcile(t.bin);
+  await twoLooks(t);
   expect(t.registry.get("s2")?.status).toBe("ended");
   const reconciling = t.registry.reconcile(t.bin);
   await t.hook("s2", "UserPromptSubmit", { prompt: "again" });
@@ -104,7 +111,7 @@ test("a session not touched since the check began and missing from its list is e
   await t.hook("s1", "SessionStart");
   await t.hook("s2", "SessionStart");
   t.release();
-  await t.registry.reconcile(t.bin);
+  await twoLooks(t);
   expect(t.registry.get("s1")?.status).toBe("idle");
   expect(t.registry.get("s2")?.status).toBe("ended");
 });

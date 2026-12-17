@@ -10,6 +10,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { clearDraftKept, deliver, type KeyOps, notePutBack, type TypeOps } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { StopError, TurnStopper } from "../src/daemon/stop.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -48,7 +49,7 @@ async function setup(known: string[], putBack = false) {
     app: async (_r, tty) => {
       if (!known.includes(tty)) return false;
       pressed.push(tty);
-      if (putBack) setTimeout(() => registry.setStatus("s1", "idle"), 30);
+      if (putBack) setTimeout(() => agentsReport(registry, "s1", "idle"), 30);
       return true;
     },
   };

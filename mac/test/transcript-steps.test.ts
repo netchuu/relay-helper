@@ -10,6 +10,7 @@ import { publicSession, Registry, type SessionRecord } from "../src/daemon/regis
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
 import { TimelineReader } from "../src/daemon/timeline.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { FakeClock } from "./support/fake-clock.ts";
 import { StepTranscript } from "./support/step-transcript.ts";
 import { waitFor } from "./support/wait.ts";
@@ -175,6 +176,7 @@ describe("the live step", () => {
     await prompt;
     t.clock.advance(60);
     expect(t.session().step?.label).toBe("Thinking");
+    agentsReport(t.registry, "s1", "busy");
     expect(t.session().status).toBe("working");
   });
 

@@ -20,6 +20,7 @@ import { publicSession, Registry, type SessionRecord } from "../src/daemon/regis
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import type { TurnStopper } from "../src/daemon/stop.ts";
 import { formatEvent } from "../src/tailFormat.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 // Background work, edge cases: odd background_tasks input, Stops and notifications in any order, an agent's activity,
 // the once-a-second limit, sync and tail. Task shapes are the ones Claude Code sends in the Stop hook.
@@ -392,7 +393,7 @@ describe("state: Stops, notifications, ends", () => {
     await t.hook("UserPromptSubmit", { prompt: "Start it" });
     await t.stop([SHELL]);
     expect(t.pub().status).toBe("idle");
-    t.registry.setStatus("s1", "idle");
+    agentsReport(t.registry, "s1", "idle");
     expect(backgroundOf("s1").map((x) => x.id)).toEqual([SHELL.id]);
   });
 
@@ -411,7 +412,7 @@ describe("state: Stops, notifications, ends", () => {
   test("an ended session (reconcile) clears its list and sends an empty one after the ended upsert", async () => {
     const t = setup();
     await t.stop([SHELL]);
-    t.registry.setStatus("s1", "ended");
+    t.registry.end("s1", "closed");
     expect(backgroundOf("s1")).toEqual([]);
     const ended = t.seen.findIndex((e) => e.type === "session.upsert" && e.session.status === "ended");
     const cleared = t.seen.findLastIndex((e) => e.type === "session.background" && e.tasks.length === 0);
@@ -781,7 +782,7 @@ describe("early activity, PostToolUse, title fallback, ended upsert, old rows", 
     const t = setup();
     await t.stop([SHELL]);
     const since = t.events.latestSeq();
-    t.registry.setStatus("s1", "ended");
+    t.registry.end("s1", "closed");
     const ups = t.seen.filter((e) => e.type === "session.upsert" && e.session.status === "ended");
     for (const u of ups) expect(u.type === "session.upsert" && "background" in u.session).toBe(false);
     const all = (await t.rpc("sessions.list", { includeEnded: true }, "device:a")) as { result: Session[] };

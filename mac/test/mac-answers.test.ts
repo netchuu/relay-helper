@@ -10,6 +10,7 @@ import { EventLog } from "../src/daemon/events.ts";
 import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { type KeyOps, PHONE_PREFIX, STOP_MESSAGE } from "../src/daemon/inject.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
+import { promptStatusSync } from "../src/daemon/promptStatus.ts";
 import { type HookEnv, publicSession, Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
@@ -25,7 +26,6 @@ afterEach(() => {
 });
 
 let sessionCounter = 0;
-/** The ledger is per handler, but the session IDs stay unique per test. */
 const sid = (name = "s") => `mac-answers-${name}-${++sessionCounter}`;
 
 function setup(opts: { dbPath?: string } = {}) {
@@ -36,13 +36,9 @@ function setup(opts: { dbPath?: string } = {}) {
   const db = openDb(opts.dbPath ?? ":memory:");
   const events = new EventLog(db);
   const registry = new Registry(db, events);
-  const broker: Broker = new Broker(db, events, (id) => {
-    const s = registry.get(id);
-    if (!s || s.status === "ended") return;
-    if (broker.hasOpen(id)) {
-      if (s.status !== "waiting") registry.setStatus(id, "waiting");
-    } else if (s.status === "waiting") registry.setStatus(id, "working");
-  });
+  let syncStatus = (_id: string): void => {};
+  const broker: Broker = new Broker(db, events, (id) => syncStatus(id));
+  syncStatus = promptStatusSync(registry, broker);
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const keyOps: KeyOps = {

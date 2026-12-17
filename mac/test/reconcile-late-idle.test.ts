@@ -91,6 +91,8 @@ test("a session that really went idle is still set idle by the next check", asyn
   await t.hook("UserPromptSubmit", { prompt: "go" });
   expect(t.session()?.status).toBe("working");
   t.release();
+  // A check counts when it started after the last hook.
+  await Bun.sleep(2);
   await t.registry.reconcile(t.bin);
   expect(t.session()?.status).toBe("idle");
 });

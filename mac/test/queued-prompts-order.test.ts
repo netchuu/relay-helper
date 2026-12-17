@@ -350,10 +350,12 @@ describe("a photo's path reported as its own prompt", () => {
       answer("seen"),
     );
     await t.hook("Stop", { last_assistant_message: "seen", transcript_path: path });
+    expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "idle" });
     await t.hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "x1" });
     const turns = await t.turns();
     expect(turns.map((x) => x.prompt)).toEqual(["look at this"]);
-    expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "idle" });
+    // The tool hook says Claude is busy, though it opens no turn.
+    expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "working" });
   });
 
   test("a Mac message in between keeps the photo out of its bubble", () => {
@@ -465,8 +467,8 @@ describe("a photo's path reported as its own prompt", () => {
     append(path, user("look at this"), user(photo), answer("a red square"));
     await t.hook("Stop", { last_assistant_message: "a red square", transcript_path: path });
     const bash = { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "b1" };
-    await t.hook("PreToolUse", bash);
     expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "idle" });
+    await t.hook("PreToolUse", bash);
     expect(t.db.query("SELECT count(*) AS n FROM turns WHERE ended_at IS NULL").get()).toEqual({ n: 0 });
     expect((await t.turns()).map((x) => x.prompt)).toEqual(["look at this"]);
   });
@@ -477,8 +479,8 @@ describe("a photo's path reported as its own prompt", () => {
     await typedPhoto(t, path);
     await t.hook("Stop", { last_assistant_message: "a red square", transcript_path: path });
     append(path, user("look at this"), user(photo), answer("a red square"));
-    await t.hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "b1" });
     expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "idle" });
+    await t.hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "b1" });
     expect(t.db.query("SELECT count(*) AS n FROM turns WHERE ended_at IS NULL").get()).toEqual({ n: 0 });
   });
 
@@ -493,8 +495,8 @@ describe("a photo's path reported as its own prompt", () => {
       answer("a red square"),
     );
     await t.hook("Stop", { last_assistant_message: "a red square", transcript_path: path });
-    await t.hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "b1" });
     expect(t.db.query("SELECT status FROM sessions WHERE id = 's1'").get()).toEqual({ status: "idle" });
+    await t.hook("PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "b1" });
     expect((await t.turns()).map((x) => x.prompt)).toEqual(["look at this"]);
   });
 

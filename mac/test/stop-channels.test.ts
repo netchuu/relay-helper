@@ -11,6 +11,7 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { clearDraftKept, type KeyOps, STOP_MESSAGE } from "../src/daemon/inject.ts";
 import { type HookEnv, Registry } from "../src/daemon/registry.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 // Stop goes out through whichever channel the session has, and the turn ends the same way for each: when the
 // transcript shows it. The fakes only differ in how the key or message arrives.
@@ -139,7 +140,7 @@ for (const k of kinds) {
       let s: ReturnType<typeof setup>;
       s = setup(k.env, () => {
         writeFileSync(s.transcript, s.prompt());
-        setTimeout(() => s.registry.setStatus("s1", "idle"), 20);
+        setTimeout(() => agentsReport(s.registry, "s1", "idle"), 20);
       });
       await s.hook("SessionStart");
       await s.hook("UserPromptSubmit", { prompt: PROMPT });
@@ -190,7 +191,7 @@ test("Esc gets no turn end, the session goes idle, a new send follows: the stopp
   const result = await s.stopper.interrupt("s1", "d");
   expect(result.turnId).toBeNull();
   expect(s.done()).toEqual([]);
-  s.registry.setStatus("s1", "idle");
+  agentsReport(s.registry, "s1", "idle");
   await s.hook("UserPromptSubmit", { prompt: "Next question" });
   s.stopper.endLeftover(["s1"]);
   expect(s.done().map((t) => ({ prompt: t.prompt, summary: t.summary, stopped: t.stopped }))).toEqual([
@@ -203,7 +204,7 @@ test("Esc gets no turn end and the session is idle by then: the turn ends stoppe
   let s: ReturnType<typeof setup>;
   s = setup(ptyEnv, () => {
     writeFileSync(s.transcript, s.prompt() + s.answer());
-    setTimeout(() => s.registry.setStatus("s1", "idle"), 20);
+    setTimeout(() => agentsReport(s.registry, "s1", "idle"), 20);
   });
   await s.hook("SessionStart");
   await s.hook("UserPromptSubmit", { prompt: PROMPT });

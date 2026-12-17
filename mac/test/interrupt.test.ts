@@ -12,11 +12,13 @@ import { type HookEnvelope, HookHandler } from "../src/daemon/hooks.ts";
 import { type KeyOps, postToInbox, STOP_MESSAGE, STOP_TEXT, tmuxKeyArgs } from "../src/daemon/inject.ts";
 import { alertFor, turnAlert } from "../src/daemon/notifier.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
+import { promptStatusSync } from "../src/daemon/promptStatus.ts";
 import { type HookEnv, Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
 import { transcriptTurns } from "../src/daemon/transcript.ts";
 import { answerRequest, KEY_BYTES, type RequestContext } from "../src/shell/ptyShell.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { waitFor } from "./support/wait.ts";
 
 // The phone's Stop ends Claude's current turn, like Esc; the session stays open.
@@ -45,13 +47,9 @@ function setup(opts: { inboxFails?: boolean } = {}) {
   const events = new EventLog(db);
   const registry = new Registry(db, events);
   // As in main.ts: a session's "waiting" follows its open prompts.
-  const broker: Broker = new Broker(db, events, (id) => {
-    const s = registry.get(id);
-    if (!s || s.status === "ended") return;
-    if (broker.hasOpen(id)) {
-      if (s.status !== "waiting") registry.setStatus(id, "waiting");
-    } else if (s.status === "waiting") registry.setStatus(id, "working");
-  });
+  let syncStatus = (_id: string): void => {};
+  const broker: Broker = new Broker(db, events, (id) => syncStatus(id));
+  syncStatus = promptStatusSync(registry, broker);
   const seen: RelayEvent[] = [];
   events.subscribe((e) => seen.push(e));
   const keys: Keys = {
@@ -409,6 +407,7 @@ describe("session.interrupt: Esc in the terminal", () => {
     const { working, rpc, hook, turnsDone } = setup();
     await working("s1", TMUX);
     const pending = rpc("session.interrupt", { sessionId: "s1" }, "d");
+    await Bun.sleep(5); // the Stop arrives once Relay is looking for the marker
     await hook("Stop", "s1", { last_assistant_message: "Done anyway." }, TMUX);
     expect(((await pending) as { result: { turnId: string | null } }).result.turnId).toBeNull();
     expect(turnsDone().map((t) => t.stopped)).toEqual([undefined]);
@@ -586,7 +585,7 @@ describe("Esc at the computer", () => {
     await working("s1", TMUX);
     tx(partial, marker);
     // What reconcile does when `claude agents --json` says idle.
-    registry.setStatus("s1", "idle", { keepUpdatedAt: true });
+    agentsReport(registry, "s1", "idle");
     stopper.endLeftover();
     expect(turnsDone()[0]?.stopped).toBe(true);
     stopper.endLeftover();
@@ -597,7 +596,7 @@ describe("Esc at the computer", () => {
     const { working, registry, stopper, tx, turnsDone } = setup();
     await working("s1", TMUX);
     tx(partial);
-    registry.setStatus("s1", "idle", { keepUpdatedAt: true });
+    agentsReport(registry, "s1", "idle");
     stopper.endLeftover();
     expect(turnsDone()).toHaveLength(0);
   });

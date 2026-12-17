@@ -83,7 +83,7 @@ test("a shell's title is never empty, whatever its command", async () => {
 test("an ended session's upsert (reconcile) carries no stale background", async () => {
   const t = setup();
   await t.hook("Stop", { last_assistant_message: "ok", background_tasks: [SHELL] });
-  t.registry.setStatus("s1", "ended");
+  t.registry.end("s1", "closed");
   const up = t.seen.filter((e) => e.type === "session.upsert").at(-1);
   expect(up?.type === "session.upsert" && up.session.status).toBe("ended");
   expect(up?.type === "session.upsert" && up.session.background).toBeUndefined();

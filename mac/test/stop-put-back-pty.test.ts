@@ -11,6 +11,7 @@ import { clearDraftKept, deliver, type KeyOps, type TypeOps } from "../src/daemo
 import { type HookEnv, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
 import { answerRequest } from "../src/shell/ptyShell.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -41,7 +42,7 @@ for (const [name, message, ignoresCtrlC] of [
     const write = (d: string) => {
       if (d === "\x1b") {
         prompt = PROMPT;
-        setTimeout(() => registry.setStatus("s1", "idle"), 30); // the next agents snapshot
+        setTimeout(() => agentsReport(registry, "s1", "idle"), 30);
         return;
       } // Esc right after send: Claude Code puts the prompt back
       if (d === "\x13" || (d === "\x03" && !ignoresCtrlC)) {

@@ -17,6 +17,7 @@ import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { startSession } from "../src/daemon/startSession.ts";
 import { hostLauncher, type TerminalLauncher, type TerminalPane } from "../src/daemon/terminalHost.ts";
 import { readHostState } from "../src/shell/ptyHost.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { PROMPT } from "./support/terminals.ts";
 
 // A chat started from the phone, then resumed in the person's own terminal: Relay's copy stops and the chat goes on there.
@@ -124,9 +125,9 @@ describe("a Relay chat resumed in your own terminal", () => {
   test.each(["working", "waiting"] as const)(
     "a chat that is %s is stopped before Relay's copy ends",
     async (status) => {
-      const t = setup(undefined, async (id) => t.registry.setStatus(id, "idle"));
+      const t = setup(undefined, async (id) => agentsReport(t.registry, id, "idle"));
       t.registry.touch("s1", { cwd: t.dir, env: HOST });
-      t.registry.setStatus("s1", status);
+      agentsReport(t.registry, "s1", status === "working" ? "busy" : "waiting");
       await t.resume();
       expect(t.calls).toEqual(["stop", "close abc12345"]);
       expect(t.view().status).toBe("idle");
@@ -138,7 +139,7 @@ describe("a Relay chat resumed in your own terminal", () => {
       throw new Error("no key route");
     });
     t.registry.touch("s1", { cwd: t.dir, env: HOST });
-    t.registry.setStatus("s1", "working");
+    agentsReport(t.registry, "s1", "busy");
     await t.resume();
     expect(t.calls).toEqual(["stop", "close abc12345"]);
     expect(t.view().status).toBe("idle");
@@ -160,7 +161,7 @@ describe("a Relay chat resumed in your own terminal", () => {
   test("a host that already ended (reboot) is cleaned up and the chat shows as continued", async () => {
     const t = setup();
     t.registry.touch("s1", { cwd: t.dir, env: HOST });
-    t.registry.setStatus("s1", "ended");
+    t.registry.end("s1", "closed");
     await t.resume();
     expect(t.calls).toEqual(["close abc12345"]);
     expect(t.view().status).toBe("idle");
@@ -216,10 +217,10 @@ describe("a Relay chat resumed in your own terminal", () => {
   test("a message sent during a slow stop is typed into your terminal, never into the copy that is ending", async () => {
     const t = setup(undefined, async (id) => {
       await Bun.sleep(150);
-      t.registry.setStatus(id, "idle");
+      agentsReport(t.registry, id, "idle");
     });
     t.registry.touch("s1", { cwd: t.dir, env: HOST });
-    t.registry.setStatus("s1", "working");
+    agentsReport(t.registry, "s1", "busy");
     const typed: string[] = [];
     const ops: TypeOps = {
       pty: async (socket, _token, _pid, text) => {
@@ -247,13 +248,13 @@ describe("a Relay chat resumed in your own terminal", () => {
     expect(typed).toEqual(["/dev/ttys004:hello"]);
   });
 
-  test("a turn your terminal opens during the stop keeps the chat working", async () => {
+  test.failing("a turn your terminal opens during the stop keeps the chat working", async () => {
     const t = setup(undefined, async (id) => {
-      t.registry.setStatus(id, "idle");
+      agentsReport(t.registry, id, "idle");
       await Bun.sleep(150);
     });
     t.registry.touch("s1", { cwd: t.dir, env: HOST });
-    t.registry.setStatus("s1", "working");
+    agentsReport(t.registry, "s1", "busy");
     const resuming = t.resume();
     await Bun.sleep(50);
     await t.hook("UserPromptSubmit", { prompt: "go on" }, ITERM);

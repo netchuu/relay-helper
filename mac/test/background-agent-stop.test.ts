@@ -10,6 +10,7 @@ import { askToStopTask, defaultTypeOps, type TypeOps } from "../src/daemon/injec
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
+import { agentsReport } from "./support/daemon.ts";
 
 afterEach(() => resetBackground());
 
@@ -120,7 +121,7 @@ function setup(
     );
   };
   hook("Stop", { last_assistant_message: "ok", background_tasks: tasks });
-  registry.setStatus("s1", status);
+  if (status === "working") hook("UserPromptSubmit", { prompt: "go on" });
   t.connect(hook);
   const rpc = createRpc({
     db,
@@ -136,6 +137,7 @@ function setup(
     stop: (id: string) => rpc("session.stopBackground", { sessionId: "s1", taskId: id }, "device:a"),
     send: (text: string) => rpc("session.send", { sessionId: "s1", text }, "device:a"),
     status: () => registry.get("s1")?.status,
+    idles: () => agentsReport(registry, "s1", "idle"),
     openTurns: () =>
       db.query("SELECT id FROM turns WHERE session_id = 's1' AND ended_at IS NULL").all().length,
     hook,
@@ -170,10 +172,12 @@ describe("asking Claude to stop an agent", () => {
   for (const notice of ["during", "after"] as const)
     test(`the turn of the typed request ends on the phone and a reply is typed in (notice ${notice} the turn)`, async () => {
       const t = terminal({ claude: stopsAndEnds(notice) });
-      const { stop, send, status, openTurns } = setup(t);
+      const { stop, send, status, openTurns, idles } = setup(t);
       expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "stopped" } });
       await Bun.sleep(1100);
       expect(openTurns()).toBe(0);
+      // A notice after the Stop reads as working until the next look at Claude Code.
+      idles();
       expect(status()).toBe("idle");
       expect(await send("thanks")).not.toHaveProperty("error");
       expect(t.typed.at(-1)).toBe("thanks");

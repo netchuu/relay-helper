@@ -98,6 +98,9 @@ test("a late SessionEnd doesn't replace the reason already kept", async () => {
 test("reconcile ends a session missing from claude agents as closed", async () => {
   const t = setup();
   await t.hook("SessionStart");
+  // The ledger takes two looks that started after the last hook.
+  await Bun.sleep(2);
+  await t.claudeLists([]);
   await t.claudeLists([]);
   expect(t.wire()?.status).toBe("ended");
   expect(t.wire()?.endReason).toBe("closed");
@@ -184,9 +187,9 @@ test("a cleared chat resumed in the helper and stopped isn't named as replaced",
   await t.hook("SessionStart", {}, "a", proc(10));
   await t.hook("SessionEnd", { reason: "clear" }, "a", proc(10));
   await t.hook("SessionStart", { source: "clear" }, "b", proc(10));
-  t.registry.setStatus("a", "working");
+  await t.hook("SessionStart", { source: "resume" }, "a", proc(10));
   expect(t.wire("a")?.replacedBy).toBeUndefined();
-  t.registry.setStatus("a", "ended", { endReason: "stopped" });
+  t.registry.end("a", "stopped");
   expect(t.wire("a")?.status).toBe("ended");
   expect(t.wire("a")?.replacedBy).toBeUndefined();
 });

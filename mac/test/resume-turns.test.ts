@@ -7,6 +7,7 @@ import { HookHandler } from "../src/daemon/hooks.ts";
 import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { publicSession, Registry, type SessionRecord } from "../src/daemon/registry.ts";
 import { resetLiveSteps, StepTracker } from "../src/daemon/steps.ts";
+import { agentsReport } from "./support/daemon.ts";
 import { StepTranscript } from "./support/step-transcript.ts";
 
 const CWD = "/Users/me/Projects/my-app";
@@ -79,7 +80,7 @@ test("a finished turn is not followed again", async () => {
 test("an open turn of a session that is idle is not followed", async () => {
   const before = daemon();
   await before.hook("UserPromptSubmit", { prompt: "go" });
-  before.registry.setStatus("s1", "idle");
+  agentsReport(before.registry, "s1", "idle");
   const after = daemon(before.db);
   expect(after.hooks.resumeOpenTurns()).toBe(0);
 });
