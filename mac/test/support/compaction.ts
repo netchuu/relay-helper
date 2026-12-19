@@ -29,30 +29,56 @@ export function helper(dirs: string[]) {
   mkdirSync(join(dir, "projects", "p"), { recursive: true });
   const transcript = join(dir, "projects", "p", "t.jsonl");
   writeFileSync(transcript, "");
+  /** The user's home as the helper reads Claude Code's settings: empty. */
+  const home = join(dir, "home");
   const db = openDb(":memory:");
-  const events = new EventLog(db);
-  const registry = new Registry(db, events);
-  const ledger = new SessionLedger();
-  registry.useLedger(ledger);
-  const broker = new Broker(db, events, () => {});
   const seen: RelayEvent[] = [];
-  events.subscribe((e) => seen.push(e));
   const config = { previewChars: 600 } as RelayConfig;
-  const stopper = new TurnStopper({
-    db,
-    events,
-    registry,
-    broker,
-    config,
-    transcriptPath: () => transcript,
-  });
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
-  const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, ledger });
-  const rpc = createRpc({ db, events, registry, broker, presence, config } as unknown as RpcDeps);
+  const rpcExtras: Partial<RpcDeps> = {};
+  const connections: AbortController[] = [];
+  /** Everything the helper holds in memory: a restart makes it anew over the same database. */
+  const build = () => {
+    const events = new EventLog(db);
+    const registry = new Registry(db, events);
+    const ledger = new SessionLedger();
+    registry.useLedger(ledger);
+    const broker = new Broker(db, events, () => {});
+    events.subscribe((e) => seen.push(e));
+    const stopper = new TurnStopper({
+      db,
+      events,
+      registry,
+      broker,
+      config,
+      transcriptPath: () => transcript,
+    });
+    const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, ledger, home });
+    const rpc = createRpc({
+      db,
+      events,
+      registry,
+      broker,
+      presence,
+      config,
+      stopper,
+      ...rpcExtras,
+    } as unknown as RpcDeps);
+    return { events, registry, ledger, broker, stopper, hooks, rpc };
+  };
+  let p = build();
+  let processId = 4242;
+  /** What the hook command reports of its terminal. */
+  const hookEnv: Record<string, unknown> = {};
   /** What the hook prints; a PermissionRequest's promise stays pending until its prompt closes. */
-  const hook = async (event: string, fields: Record<string, unknown> = {}) => {
+  const hook = async (
+    event: string,
+    fields: Record<string, unknown> = {},
+    connection = new AbortController(),
+  ) => {
     advance(10);
-    return hooks.handle(
+    connections.push(connection);
+    return p.hooks.handle(
       {
         payload: {
           session_id: "s1",
@@ -61,33 +87,73 @@ export function helper(dirs: string[]) {
           ...fields,
           hook_event_name: event,
         },
-        env: {},
+        env: hookEnv,
       } as HookEnvelope,
-      new AbortController().signal,
+      connection.signal,
     );
   };
   /** The next `claude agents` look and the sweep that follows it. */
   const sweep = (status: "busy" | "idle" | "waiting" = "busy") => {
     advance(5_000);
-    ledger.snapshot([{ sessionId: "s1", pid: 4242, kind: "interactive", status }], Date.now());
+    p.ledger.snapshot([{ sessionId: "s1", pid: processId, kind: "interactive", status }], Date.now());
     advance(1);
-    registry.followLedger();
-    stopper.endLeftover();
+    p.registry.followLedger();
+    p.stopper.endLeftover();
   };
   return {
     transcript,
     db,
-    registry,
-    ledger,
-    stopper,
-    hooks,
+    get registry() {
+      return p.registry;
+    },
+    get ledger() {
+      return p.ledger;
+    },
+    get stopper() {
+      return p.stopper;
+    },
+    get hooks() {
+      return p.hooks;
+    },
     hook,
     sweep,
     seen,
-    broker,
-    rpc,
+    get broker() {
+      return p.broker;
+    },
+    get rpc() {
+      return p.rpc;
+    },
+    /** Settings the phone's calls use from now on (how the terminal is typed into), and the next restart too. */
+    useRpc: (extras: Partial<RpcDeps>) => {
+      Object.assign(rpcExtras, extras);
+      p = {
+        ...p,
+        rpc: createRpc({
+          db,
+          events: p.events,
+          registry: p.registry,
+          broker: p.broker,
+          presence,
+          config,
+          stopper: p.stopper,
+          ...rpcExtras,
+        } as unknown as RpcDeps),
+      };
+    },
+    /** The process `claude agents` lists for the chat; the helper reads its arguments. */
+    home,
+    hookEnv,
+    setPid: (pid: number) => {
+      processId = pid;
+    },
+    /** The helper stops and starts again: Claude Code's open hook calls lose their connection. */
+    restart: () => {
+      for (const c of connections.splice(0)) c.abort();
+      p = build();
+    },
     done: (): Turn[] => seen.flatMap((e) => (e.type === "turn.done" ? [e.turn] : [])),
-    status: () => registry.get("s1")?.status,
+    status: () => p.registry.get("s1")?.status,
     /** The turns recorded and not yet ended. */
     open: () =>
       db
@@ -95,7 +161,7 @@ export function helper(dirs: string[]) {
         .all()
         .map((r) => (r as { prompt: string }).prompt),
     history: async (before?: number): Promise<Turn[]> => {
-      const reply = await rpc(
+      const reply = await p.rpc(
         "session.turns" as never,
         { sessionId: "s1", limit: 20, before } as never,
         "device:x",

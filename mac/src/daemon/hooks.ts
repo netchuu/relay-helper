@@ -76,6 +76,8 @@ export interface HookDeps {
   config: RelayConfig;
   /** The phone's Stop (session.interrupt); absent in tests that don't need it. */
   stopper?: TurnStopper;
+  /** Where the user's Claude Code settings are read from; tests point it at their own. */
+  home?: string;
   /** Live steps (turn-steps); one is made when absent. Tests pass their own timings. */
   steps?: StepTracker;
   /** Live messages (live-messages); one is made when absent. */
@@ -824,6 +826,7 @@ export class HookHandler {
         sessionId: input.session_id,
         cwd: known?.cwd ?? null,
         args: processArgs(known?.pid ?? null),
+        home: this.d.home,
       });
     }
     const { prompt, reply } = this.d.broker.open(input, approvalModes);

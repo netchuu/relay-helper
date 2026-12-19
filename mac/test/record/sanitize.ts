@@ -4,6 +4,7 @@ import { redact } from "../../src/daemon/redact.ts";
 
 export const FIXTURE_CWD = "/Users/me/Projects/scratch";
 export const FIXTURE_HOME = "/Users/me";
+const FIXTURE_OUTSIDE = "/Users/me/Projects/outside";
 export const FIXTURE_START = Date.parse("2026-11-09T10:00:00.000Z");
 
 export interface Context {
@@ -11,6 +12,8 @@ export interface Context {
   cwds: string[];
   home: string;
   user: string;
+  /** A second scratch folder, outside the session's own. */
+  outside?: string[];
   /** The recorded session's id, and the fixed one it becomes. */
   sessionId: string;
   fixedSessionId: string;
@@ -60,6 +63,7 @@ function scrubString(s: string, c: Context): string {
     out = out.split(cwd).join(FIXTURE_CWD);
     out = out.split(cwd.replace(/[/.]/g, "-")).join(FIXTURE_CWD.replace(/[/.]/g, "-"));
   }
+  for (const dir of c.outside ?? []) out = out.split(dir).join(FIXTURE_OUTSIDE);
   // Only the exact folder: "/Users/jane" must not cut "/Users/janet" in the middle.
   if (c.home)
     out = out.replace(
@@ -167,6 +171,60 @@ export function sanitizeHooks(log: string, transcript: string, c: Context): stri
         lines: kept.slice(0, e.lines).filter(Boolean).length,
         payload: scrub(payload, c),
       });
+    });
+  return `${lines.join("\n")}\n`;
+}
+
+const MODE_HOOK_FIELDS = [
+  ...HOOK_FIELDS,
+  "session_id",
+  "cwd",
+  "permission_mode",
+  "tool_input",
+  "permission_suggestions",
+  "tool_response",
+  "message",
+  "error",
+  "is_interrupt",
+  "agent_id",
+];
+
+/** A mode recording: hooks, the helper's replies, what the phone did, and both screens at each look. */
+export function sanitizeModes(log: string, transcript: string, c: Context): string {
+  const kept = transcript
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => sanitizeEntry(l, c) !== null);
+  const ids = new Map<string, number>();
+  const lines = log
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const e = JSON.parse(l) as Record<string, unknown> & { at: number; kind: string };
+      const out: Record<string, unknown> = {
+        ...e,
+        at: new Date(FIXTURE_START + (e.at - c.firstAt)).toISOString(),
+      };
+      if (typeof e.id === "string") {
+        if (!ids.has(e.id)) ids.set(e.id, ids.size + 1);
+        out.id = ids.get(e.id);
+      }
+      if (typeof e.lines === "number") out.lines = kept.slice(0, e.lines).filter(Boolean).length;
+      if (e.kind === "hook") {
+        const payload = e.payload as Record<string, unknown>;
+        out.payload = Object.fromEntries(
+          MODE_HOOK_FIELDS.filter((k) => k in payload).map((k) => [k, payload[k]]),
+        );
+      }
+      // The banner above the conversation names the account.
+      if (typeof e.screen === "string")
+        out.screen = e.screen
+          .split("\n")
+          .filter((line) => !/Claude Code v|Claude (Max|Pro|Team|API)|Organization|@/.test(line))
+          .map((line) => line.trimEnd())
+          .join("\n")
+          .trim();
+      return JSON.stringify(scrub(out, c));
     });
   return `${lines.join("\n")}\n`;
 }

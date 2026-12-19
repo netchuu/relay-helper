@@ -1,0 +1,118 @@
+{
+  "manual-stop": {
+    "about": "Manual mode: the phone's Stop while a question is open.",
+    "claudeVersion": "2.1.352",
+    "recordedAt": "2026-12-18",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "phone-switch": {
+    "about": "The phone switches the mode while a question is open, during a turn, and while idle.",
+    "claudeVersion": "2.1.352",
+    "recordedAt": "2026-12-18",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-answers": {
+    "about": "Manual mode: Allow, Deny with a reason and Always Allow from the phone, then a matching command.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-always-rule": {
+    "about": "Manual mode: Always Allow from the phone on a command whose suggestion is a rule.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-two-at-once": {
+    "about": "Manual mode: two calls in one step; one answered at the computer while the phone shows it.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-computer-answers": {
+    "about": "Manual mode: Yes, the second choice and No at the computer while the phone shows the question.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-compact": {
+    "about": "Manual mode: /compact typed at the computer, then sent by the phone, while a question is open.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-restart": {
+    "about": "Manual mode: the helper restarts while a question is open, which is then answered at the computer.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "accept-edits": {
+    "about": "Accept edits: an edit inside the folder runs; a command that writes outside it asks.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode acceptEdits",
+    "userSettings": {}
+  },
+  "plan-revise-approve": {
+    "about": "Plan mode: revise, then approve with each edit still asking.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode plan",
+    "userSettings": {}
+  },
+  "plan-accept-edits": {
+    "about": "Plan mode: approve and accept edits.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode plan",
+    "userSettings": {}
+  },
+  "plan-bypass": {
+    "about": "Plan mode: approve and bypass permissions.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode plan --allow-dangerously-skip-permissions",
+    "userSettings": {}
+  },
+  "plan-reject": {
+    "about": "Plan mode: reject the plan.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode plan",
+    "userSettings": {}
+  },
+  "shift-tab": {
+    "about": "Shift+Tab at the computer, while idle and during a turn: when the phone learns of it.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "manual-two-agents": {
+    "about": "Manual mode: two agents each ask at once; one is answered at the computer, the other on the phone.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode default",
+    "userSettings": {}
+  },
+  "plan-auto": {
+    "about": "Plan mode: approve and use auto mode.",
+    "claudeVersion": "2.1.353",
+    "recordedAt": "2026-12-19",
+    "flags": "--permission-mode plan",
+    "userSettings": {
+      "permissions": {
+        "defaultMode": "auto"
+      }
+    }
+  }
+}
