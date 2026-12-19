@@ -436,6 +436,20 @@ export class Registry {
     this.followLedger();
   }
 
+  /** Sessions whose Stop is being processed, by how many: the ledger's status isn't written to them meanwhile. */
+  private readonly idleHeld = new Map<string, number>();
+
+  holdLedgerIdle(id: string): void {
+    this.idleHeld.set(id, (this.idleHeld.get(id) ?? 0) + 1);
+  }
+
+  releaseLedgerIdle(id: string): void {
+    const n = (this.idleHeld.get(id) ?? 1) - 1;
+    if (n > 0) this.idleHeld.set(id, n);
+    else this.idleHeld.delete(id);
+    if (n <= 0) this.followLedger([id], true);
+  }
+
   /** Whether the ledger decides this session's status; the helper's own prompt bookkeeping then stays out of it. */
   ledgerDecides(id: string): boolean {
     return this.governed(this.get(id));
@@ -455,7 +469,7 @@ export class Registry {
     if (!ledger) return;
     const all = ids ?? [...new Set([...this.list().map((s) => s.id), ...ledger.ids()])];
     for (const s of all.map((id) => this.get(id))) {
-      if (!this.governed(s)) continue;
+      if (!this.governed(s) || this.idleHeld.has(s.id)) continue;
       ledger.seed(s.id, s.status, this.hasOpenTurn(s.id) ? true : this.turnsAllEnded(s.id) ? false : null);
       const entry = ledger.get(s.id);
       if (!entry) continue;

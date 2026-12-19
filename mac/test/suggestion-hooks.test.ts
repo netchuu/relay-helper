@@ -94,7 +94,7 @@ test("an empty prompt at the tool hook leaves the Stop known", async () => {
   t.suggestions.clear("h1");
 });
 
-test.failing("text typed after the last tool hook is seen when the Stop arrives", async () => {
+test("text typed after the last tool hook is seen when the Stop arrives", async () => {
   const tab = { screen: screen("❯") };
   const t = setup(tab, { readable: true });
   await t.hook("UserPromptSubmit", { prompt: "go" });

@@ -234,7 +234,20 @@ export class HookHandler {
     }
   }
 
+  /** A Stop reaches phones as idle only once it is processed: the ledger's idle waits until then. */
   async handle(envelope: HookEnvelope, signal: AbortSignal): Promise<HookReply> {
+    const id = envelope.payload.session_id;
+    const event = envelope.payload.hook_event_name;
+    if (!id || (event !== "Stop" && event !== "StopFailure")) return this.handleHook(envelope, signal);
+    this.d.registry.holdLedgerIdle(id);
+    try {
+      return await this.handleHook(envelope, signal);
+    } finally {
+      this.d.registry.releaseLedgerIdle(id);
+    }
+  }
+
+  private async handleHook(envelope: HookEnvelope, signal: AbortSignal): Promise<HookReply> {
     const p = envelope.payload;
     const event = p.hook_event_name;
     const sessionId = p.session_id;
