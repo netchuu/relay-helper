@@ -20,11 +20,13 @@ function setup() {
   registry.useLedger(ledger);
   let release = () => {};
   let slow = false;
+  let delayMs = 0;
   const suggestions = {
     clear() {},
     duringTurn() {},
     turnEnded() {},
-    beforeStop: () => (slow ? new Promise<void>((r) => (release = r)) : Promise.resolve()),
+    beforeStop: () =>
+      delayMs ? Bun.sleep(delayMs) : slow ? new Promise<void>((r) => (release = r)) : Promise.resolve(),
   } as unknown as SuggestionWatcher;
   const hooks = new HookHandler({
     db,
@@ -51,6 +53,9 @@ function setup() {
       slow = true;
     },
     finish: () => release(),
+    delayStops: (ms: number) => {
+      delayMs = ms;
+    },
   };
 }
 
@@ -93,4 +98,19 @@ test("idle follows turn.done, never precedes it", async () => {
   const done = at((e) => e.type === "turn.done");
   expect(done).toBeGreaterThan(-1);
   expect(at((e) => e.type === "session.upsert" && e.session.status === "idle")).toBeGreaterThan(done);
+});
+
+test("a Stop handled late does not reopen a turn a newer Stop ended", async () => {
+  const t = setup();
+  await t.hook("SessionStart");
+  await t.hook("UserPromptSubmit", { prompt: "A", prompt_id: "pa" });
+  await t.hook("UserPromptSubmit", { prompt: "B", prompt_id: "pb" });
+  t.delayStops(100);
+  const stopA = t.hook("Stop", { last_assistant_message: "A done.", prompt_id: "pa" });
+  await Bun.sleep(50);
+  const stopB = t.hook("Stop", { last_assistant_message: "B done.", prompt_id: "pb" });
+  await Promise.all([stopA, stopB]);
+  expect(t.registry.get("s1")?.status).toBe("idle");
+  t.registry.followLedger(["s1"]);
+  expect(t.registry.get("s1")?.status).toBe("idle");
 });

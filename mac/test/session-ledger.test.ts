@@ -346,3 +346,21 @@ test("hooks are ordered by arrival, not by the clock", () => {
   l.hook("s1", "Stop", {}, 50);
   expect(l.status("s1")).toBe("idle");
 });
+
+test("a turn the helper opens after a Stop is working, and a busy snapshot keeps it so", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "Stop", {}, 10);
+  l.turnStarted("s1", 20);
+  expect(l.status("s1")).toBe("working");
+  l.snapshot([{ sessionId: "s1", kind: "interactive", pid: 1, status: "busy" }], 30);
+  expect(l.status("s1")).toBe("working");
+  l.hook("s1", "Stop", {}, 40);
+  expect(l.status("s1")).toBe("idle");
+});
+
+test("a turn the helper opens does not revive an ended session", () => {
+  const l = new SessionLedger();
+  l.hook("s1", "SessionEnd", {}, 10);
+  l.turnStarted("s1", 20);
+  expect(l.status("s1")).toBe("ended");
+});

@@ -841,10 +841,18 @@ export class Registry {
   setStatus(
     id: string,
     status: SessionStatus,
-    extra?: { title?: string; lastSummary?: string; keepUpdatedAt?: boolean; endReason?: EndReason },
+    extra?: {
+      title?: string;
+      lastSummary?: string;
+      keepUpdatedAt?: boolean;
+      endReason?: EndReason;
+      arrival?: number;
+    },
   ): void {
     const now = Date.now();
     // Hook handlers and the phone's actions still say what they saw; for a governed session the ledger has the final word.
+    if (status === "working" && this.ledger && this.governed(this.get(id)))
+      this.ledger.turnStarted(id, undefined, extra?.arrival);
     if (status !== "ended" && this.ledger) {
       const fact = this.ledger.get(id);
       if (fact && fact.status !== "ended" && this.governed(this.get(id))) status = fact.status;

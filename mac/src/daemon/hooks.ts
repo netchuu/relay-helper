@@ -602,9 +602,13 @@ export class HookHandler {
           // starts a turn of its own.
           const next = this.openTurn(sessionId);
           this.d.registry.setStatus(sessionId, next && next.id !== turn.id ? "working" : "idle", {
+            arrival,
             ...(turn.agentStop ? {} : { lastSummary: turn.summary }),
           });
-          if (!(next && next.id !== turn.id)) {
+          if (next && next.id !== turn.id) {
+            // The session read idle at this hook's start, which ended what was following the next turn.
+            this.followOpenTurn(sessionId, next.id, transcript, next.started_at ?? Date.now(), session.cwd);
+          } else {
             this.d.suggestions?.turnEnded(sessionId);
             // Turns a later prompt replaced, with no Stop of their own, end with this one.
             this.d.stopper?.endLeftover([sessionId]);
@@ -629,7 +633,7 @@ export class HookHandler {
               : stopAt - held.at < HELD_NOTICE_MS);
           if (runs && !(next && next.id !== turn.id)) {
             this.beginTurn(sessionId, "", transcript, session.cwd);
-            this.d.registry.setStatus(sessionId, "working");
+            this.d.registry.setStatus(sessionId, "working", { arrival });
           }
           return NO_OUTPUT;
         } finally {
@@ -748,6 +752,18 @@ export class HookHandler {
     this.d.registry.link(only[0], id);
   }
 
+  /** Follows a turn that is already running: its live steps and messages, read from the transcript's start. */
+  private followOpenTurn(
+    sessionId: string,
+    turnId: string,
+    transcript: string | null,
+    startedAt: number,
+    cwd: string | null,
+  ): void {
+    this.steps.turnStarted(sessionId, turnId);
+    this.messages.turnStarted(sessionId, turnId, transcript, startedAt, cwd, true);
+  }
+
   /** After a restart: follows the turns the database still has open, so a running turn keeps its steps and messages. */
   resumeOpenTurns(): number {
     const rows = this.d.db
@@ -765,15 +781,7 @@ export class HookHandler {
         this.d.db
           .query<{ started_at: number | null }, [string]>("SELECT started_at FROM turns WHERE id = ?")
           .get(row.turn_id)?.started_at ?? Date.now();
-      this.steps.turnStarted(row.id, row.turn_id);
-      this.messages.turnStarted(
-        row.id,
-        row.turn_id,
-        transcriptPathFor(session),
-        startedAt,
-        session.cwd,
-        true,
-      );
+      this.followOpenTurn(row.id, row.turn_id, transcriptPathFor(session), startedAt, session.cwd);
       armed++;
     }
     return armed;
@@ -938,7 +946,7 @@ export class HookHandler {
       ...(stdoutCut ? { stdoutCut: true } : {}),
       ...(stderrCut ? { stderrCut: true } : {}),
     });
-    this.d.registry.setStatus(sessionId, "idle");
+    this.d.registry.turnClosed(sessionId);
   }
 
   /** A hook stopped a prompt, or failed: the phone's message gets its outcome, a failure an error notice. */

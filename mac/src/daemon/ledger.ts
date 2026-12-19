@@ -132,6 +132,20 @@ export class SessionLedger {
     } else if (WORKING_HOOKS.has(event)) set("working", true);
   }
 
+  /** The helper opened a turn no hook announced (a queued prompt, a task notice, a `!` command): it is running. */
+  turnStarted(id: string, at: number = this.now(), arrival?: number): void {
+    const e = this.entry(id, at);
+    if (e.status === "ended" || e.status === "working") return;
+    // The hook that opened this turn can be handled after a newer one that already ended it.
+    if (arrival !== undefined && e.hookArrival !== undefined && arrival < e.hookArrival) return;
+    e.status = "working";
+    e.turnOpen = true;
+    e.observedAt = at;
+    e.source = "hook";
+    e.missing = 0;
+    delete e.waitingFor;
+  }
+
   /**
    * The rows of a snapshot that started at `startedAt`. Rows apply only to sessions whose latest fact is older than
    * the snapshot; a session an interactive process no longer lists in two snapshots in a row has ended.

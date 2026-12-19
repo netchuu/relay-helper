@@ -258,6 +258,7 @@ describe("a message sent while Claude is still answering", () => {
     await t.hook("Stop", { last_assistant_message: "Answer to the first." });
     expect(t.done).toHaveLength(1);
     expect(t.done[0]).toMatchObject({ prompt: "first question", summary: "Answer to the first." });
+    expect(t.status()).toBe("working");
 
     t.says("Answer to the second.");
     await t.hook("Stop", { last_assistant_message: "Answer to the second." });
@@ -269,7 +270,7 @@ describe("a message sent while Claude is still answering", () => {
     expect(t.status()).toBe("idle");
   });
 
-  test.failing("the chat shows working for a queued prompt after the first answer's Stop", async () => {
+  test("the chat shows working for a queued prompt after the first answer's Stop", async () => {
     const t = setup();
     await t.hook("SessionStart");
     t.prompt("first question");
@@ -293,6 +294,7 @@ describe("a message sent while Claude is still answering", () => {
     await t.hook("Stop", { last_assistant_message: "Answer to the first." });
     expect(t.done).toHaveLength(1);
     expect(t.done[0]).toMatchObject({ prompt: "first question", summary: "Answer to the first." });
+    expect(t.status()).toBe("working");
 
     t.says("Answer to the second.");
     await t.hook("Stop", { last_assistant_message: "Answer to the second." });
@@ -319,6 +321,7 @@ describe("a message sent while Claude is still answering", () => {
       prompt: "fix the access-token: [redacted:secret-assignment] in login",
       summary: "Answer to the first.",
     });
+    expect(t.status()).toBe("working");
     t.says("Answer to the second.");
     await t.hook("Stop", { last_assistant_message: "Answer to the second." });
     expect(t.done[1]).toMatchObject({ prompt: "second question", summary: "Answer to the second." });
@@ -343,6 +346,7 @@ describe("a message sent while Claude is still answering", () => {
     t.prompt("what about these photos");
     await t.hook("Stop", { last_assistant_message: "Continuing: the flows are running." });
     expect(t.done.map((x) => [x.prompt, x.summary])).toEqual([[".", "Continuing: the flows are running."]]);
+    expect(t.status()).toBe("working");
 
     t.says("The photos show a bug.");
     await t.hook("Stop", { last_assistant_message: "The photos show a bug." });
@@ -370,6 +374,7 @@ describe("a message sent while Claude is still answering", () => {
     t.says("Answer C.");
     t.prompt("question D");
     await t.hook("Stop", { last_assistant_message: "Answer C." });
+    expect(t.status()).toBe("working");
     t.says("Answer D.");
     await t.hook("Stop", { last_assistant_message: "Answer D." });
     expect(t.done.map((x) => [x.prompt, x.summary])).toEqual([
@@ -418,6 +423,7 @@ describe("a message sent while Claude is still answering", () => {
     t.prompt("continue");
     await t.hook("Stop", { last_assistant_message: "Tests ran." });
     expect(t.done[1]).toMatchObject({ prompt: "run the tests", summary: "Tests ran." });
+    expect(t.status()).toBe("working");
   });
 
   test('the same words sent again a moment later ("ok", then "ok") wait their turn', async () => {
@@ -431,6 +437,7 @@ describe("a message sent while Claude is still answering", () => {
     t.prompt("ok");
     await t.hook("Stop", { last_assistant_message: "First ok done." });
     expect(t.done).toHaveLength(1);
+    expect(t.status()).toBe("working");
     t.says("Second ok done.");
     await t.hook("Stop", { last_assistant_message: "Second ok done." });
     expect(t.done.map((x) => x.summary)).toEqual(["First ok done.", "Second ok done."]);
@@ -448,6 +455,7 @@ describe("a message sent while Claude is still answering", () => {
     t.prompt("look\n/Users/me/shot one.png");
     await t.hook("Stop", { last_assistant_message: "First done." });
     expect(t.done.map((x) => [x.prompt, x.summary])).toEqual([["first", "First done."]]);
+    expect(t.status()).toBe("working");
   });
 
   test("a prompt that stands before its answer keeps it, as always", async () => {

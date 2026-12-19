@@ -105,6 +105,7 @@ test("a notice just before the turn's Stop was the next turn: the old turn keeps
   await t.hook("Stop", { last_assistant_message: "Build started." });
   expect(t.dones().map((d) => [d.prompt, d.summary])).toEqual([["Start the build", "Build started."]]);
   expect(t.started().map((e) => e.prompt)).toEqual(["Start the build", ""]);
+  expect(t.registry.get("s1")?.status).toBe("working");
   appendFileSync(t.path, line(say("n1", "The build passed.", Date.now() + 5)));
   await t.hook("Stop", { last_assistant_message: "The build passed." });
   expect(t.dones().map((d) => [d.prompt, d.summary])).toEqual([

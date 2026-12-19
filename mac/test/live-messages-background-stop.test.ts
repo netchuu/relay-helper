@@ -98,7 +98,7 @@ test("a background task's turn whose Stop arrives just after the next typed prom
   await stopAfterTypedPrompt();
 });
 
-test.failing("the typed prompt's turn keeps running and followed after that Stop", async () => {
+test("the typed prompt's turn keeps running and followed after that Stop", async () => {
   const { t, path } = await stopAfterTypedPrompt();
   expect(status(t)).toBe("working");
   append(path, text("n1", "Shipping."));

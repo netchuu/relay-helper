@@ -163,7 +163,7 @@ test("the Stop arriving just after the next prompt's hook still ends the earlier
   await stopAfterNotice();
 });
 
-test.failing("the notification's turn keeps running and followed; its own Stop ends it", async () => {
+test("the notification's turn keeps running and followed; its own Stop ends it", async () => {
   const { t, path, first, second } = await stopAfterNotice();
   expect((t.db.query("SELECT status FROM sessions WHERE id = 's1'").get() as { status: string }).status).toBe(
     "working",

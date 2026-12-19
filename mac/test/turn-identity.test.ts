@@ -364,6 +364,7 @@ describe("turns keyed by prompt_id", () => {
     await s.submit("P1", "<task-notification><status>completed</status></task-notification>");
     s.t.answer("one");
     await s.stop("P1", "one");
+    expect(s.status()).toBe("working");
     s.t.end();
     expect(s.open()).toEqual([{ prompt: "" }]);
     s.t.prompt("P2", "<task-notification><status>completed</status></task-notification>", "system");
@@ -406,6 +407,7 @@ describe("turns keyed by prompt_id", () => {
     }
     s.t.answer("one");
     await s.stop("P1", "one");
+    expect(s.status()).toBe("working");
     s.t.end();
     expect(s.open()).toEqual([{ prompt: "" }]);
     s.t.prompt("P2", NOTICE, "system");

@@ -360,7 +360,7 @@ describe("a Stop arriving just after the next prompt's hook", () => {
     await stopAfterSecondPrompt();
   });
 
-  test.failing("the new turn keeps running, followed, with its steps", async () => {
+  test("the new turn keeps running, followed, with its steps", async () => {
     const { t, path, second } = await stopAfterSecondPrompt();
     expect(t.status()).toBe("working");
     append(path, text("n1", "On it."), toolUse("b", "Bash", { command: "pwd" }));
@@ -417,6 +417,7 @@ describe("which turn a Stop arriving after the next prompt's hook ends", () => {
     await t.hook("Stop", { last_assistant_message: "Build started.", transcript_path: path });
     expect(summaries(t)).toEqual([["t1", "Build started."]]);
     expect(t.doneFor(t.turnIds()[0] as string)?.messages?.map((m) => m.id)).toEqual(["w1"]);
+    expect(t.status()).toBe("working");
   });
 
   test('the same prompt twice ("continue"): a Stop after the second prompt\'s hook ends the first', async () => {
