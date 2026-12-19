@@ -409,7 +409,9 @@ export class TurnStopper {
     }
     if (info?.done || (info?.finished && info.lastAt !== null && Date.now() - info.lastAt >= this.t.quietMs))
       return ended(this.endStopped(r.id, info, false)); // a Stop hook was missed, or Claude finished and nothing came after
-    if (stamp !== null && !(info?.anchored && unanswered(info))) this.looked.set(r.id, seen);
+    // A finished answer still inside the quiet time is read again by the next sweep: the clock moves, the transcript doesn't.
+    const quietPending = info?.finished && info.lastAt !== null;
+    if (stamp !== null && !quietPending && !(info?.anchored && unanswered(info))) this.looked.set(r.id, seen);
     return null;
   }
 

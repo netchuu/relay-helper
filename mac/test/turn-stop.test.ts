@@ -1375,7 +1375,7 @@ describe("a turn left open on an idle session (missed Stop hook)", () => {
     expect(s.turnsDone()).toHaveLength(1);
   });
 
-  test.failing("an answer written just before the session went idle still ends the turn later", async () => {
+  test("an answer written just before the session went idle still ends the turn later", async () => {
     const { s, started } = await begin();
     s.tx(prompt("Rewrite the checkout", started), text("Rewritten.", started + 1000));
     agentsReport(s.registry, "s1", "idle");
