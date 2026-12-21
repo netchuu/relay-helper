@@ -791,8 +791,7 @@ const sends = {
     id: 72,
     error: {
       code: "conflict",
-      message:
-        "Claude Code is asking something on your computer: Choose a theme. Answer it, then send again.",
+      message: "Claude Code is asking something: Choose a theme. Answer it, then send again.",
     },
   },
   waitingDialogEvent: RelayEvent.parse({
@@ -1302,6 +1301,19 @@ const permissionMode = {
     cmdId: "c_mode_1",
   }),
   result: PermissionModeResult.parse({ mode: "acceptEdits" }),
+  // With a question in the way and `wait`: kept, and switched once it is answered.
+  setWait: RpcSchemas["session.permissionMode"].parse({
+    sessionId: session.id,
+    mode: "acceptEdits",
+    wait: true,
+  }),
+  queuedResult: PermissionModeResult.parse({ mode: "plan", queued: true }),
+  sessionPending: Session.parse({
+    ...session,
+    permissionMode: "plan",
+    permissionModes: ["default", "acceptEdits", "plan"],
+    pendingPermissionMode: "acceptEdits",
+  }),
   errors: [
     {
       type: "rpc",

@@ -340,12 +340,15 @@ function commandsRunField(s: SessionRecord): { commandsRun?: boolean } {
   return route ? { commandsRun: route !== "inbox" } : {};
 }
 
-function pickFields(id: string): { pendingModel?: string; pendingEffort?: string; pickRefusal?: string } {
-  const { model, effort } = pendingPicks.get(id);
+function pickFields(
+  id: string,
+): Pick<Session, "pendingModel" | "pendingEffort" | "pendingPermissionMode" | "pickRefusal"> {
+  const { model, effort, permissionMode } = pendingPicks.get(id);
   const refusal = pendingPicks.refusal(id);
   return {
     ...(model !== undefined ? { pendingModel: model } : {}),
     ...(effort !== undefined ? { pendingEffort: effort } : {}),
+    ...(permissionMode !== undefined ? { pendingPermissionMode: permissionMode } : {}),
     ...(refusal !== undefined ? { pickRefusal: refusal } : {}),
   };
 }

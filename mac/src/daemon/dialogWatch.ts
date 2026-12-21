@@ -6,9 +6,15 @@
 import type { Answer, AtMacDialog, Question } from "../../../protocol/index.ts";
 import { errMessage, log } from "../log.ts";
 import type { AnswerResult, Broker } from "./broker.ts";
-import { atMacOf, type Dialog, detectDialog } from "./dialogs.ts";
+import { atMacOf, COVERED, type Dialog, detectDialog } from "./dialogs.ts";
 import type { EventLog } from "./events.ts";
-import { answerScreenDialog, type CloseDialogResult, closeScreenDialog, readScreen } from "./inject.ts";
+import {
+  answerScreenDialog,
+  type CloseDialogResult,
+  closeScreenDialog,
+  coveredScreen,
+  readScreen,
+} from "./inject.ts";
 import type { SessionLedger } from "./ledger.ts";
 import { redact } from "./redact.ts";
 import { type Registry, sessionAlive } from "./registry.ts";
@@ -42,7 +48,6 @@ export const HOOK_DIALOGS = new Set([
   "model_refusal_fallback",
 ]);
 
-/** Dialogs the phone answers as questions, or the helper answers itself: never shown as waiting at the Mac. */
 /** Dialogs that open as a question for the phone: kinds whose real screen is recorded as a test. */
 const ASKED = new Set(["trust", "mcpServer", "rateLimit", "exitTasks", "confirm"]);
 
@@ -107,6 +112,8 @@ export interface DialogDeps {
   phoneConnected?: () => boolean;
   /** A hook prompt is open for the session (a dialog question is not one): the phone shows its own question. */
   hasOpen?: (sessionId: string) => boolean;
+  /** Something from the phone (a message, a pick) waits for the screen to be free. */
+  held?: (sessionId: string) => boolean;
   /** Shows the usage-limit wait or an API retry as the live step of the running turn. */
   steps?: Pick<StepTracker, "waitStarted" | "waitEnded">;
   read?: typeof readScreen;
@@ -141,6 +148,7 @@ export class DialogWatcher {
   private readonly source = new Map<string, "screen" | "hook">();
   private readonly missing = new Map<string, number>();
   private readonly questionGone = new Map<string, number>();
+  private readonly coveredReads = new Map<string, number>();
   private readonly lastLook = new Map<string, number>();
   private readonly waiting = new Set<string>();
   /** Sessions whose `atMac` `unseenQuestion` put up: it comes down without a phone's screen looks. */
@@ -172,13 +180,16 @@ export class DialogWatcher {
     if (this.d.phoneConnected && !this.d.phoneConnected()) return;
     const now = (this.d.now ?? Date.now)();
     for (const s of this.d.registry.list()) {
-      if (s.status === "working") {
+      // Held actions need the screen even while the session counts as working.
+      const held = this.d.held?.(s.id) === true;
+      if (s.status === "working" && !held) {
         if (this.source.get(s.id) === "screen") this.clear(s.id);
         await this.lookLimitWait(s, now);
         continue;
       }
       if (s.status === "ended" || !s.canReceive) continue;
-      const every = now - s.updatedAt > FAST_FOR_MS && !shown.has(s.id) ? LOOK_IDLE_EVERY_MS : LOOK_EVERY_MS;
+      const quiet = !held && !shown.has(s.id) && now - s.updatedAt > FAST_FOR_MS;
+      const every = quiet ? LOOK_IDLE_EVERY_MS : LOOK_EVERY_MS;
       if (now - (this.lastLook.get(s.id) ?? -Infinity) < every) continue;
       this.lastLook.set(s.id, now);
       await this.look(s.id);
@@ -213,8 +224,11 @@ export class DialogWatcher {
     }
   }
 
-  /** Reads the session's screen once and sets or clears what it shows. */
-  async look(sessionId: string): Promise<void> {
+  /**
+   * Reads the session's screen once and sets or clears what it shows. `blocked`: an action was just refused by this
+   * screen, so one read is enough to say the prompt is covered.
+   */
+  async look(sessionId: string, blocked = false): Promise<void> {
     const session = this.d.registry.get(sessionId);
     if (!session || session.status === "ended") {
       this.closeQuestion(sessionId, "superseded");
@@ -239,6 +253,16 @@ export class DialogWatcher {
         this.set(sessionId, atMacOf(found), "screen");
         return;
       }
+      // Only when something waits: many screens have no prompt line, and nobody asked for those.
+      if (!found && this.d.held?.(sessionId) && coveredScreen(screen)) {
+        const reads = (this.coveredReads.get(sessionId) ?? 0) + (blocked ? GONE_AFTER : 1);
+        this.coveredReads.set(sessionId, reads);
+        if (reads >= GONE_AFTER) {
+          this.missing.delete(sessionId);
+          this.set(sessionId, COVERED, "screen");
+          return;
+        }
+      } else this.coveredReads.delete(sessionId);
       if (this.source.get(sessionId) !== "screen") return;
       if ((this.missing.get(sessionId) ?? 0) + 1 < GONE_AFTER) {
         this.missing.set(sessionId, (this.missing.get(sessionId) ?? 0) + 1);
@@ -364,6 +388,7 @@ export class DialogWatcher {
 
   clear(sessionId: string): void {
     this.missing.delete(sessionId);
+    this.coveredReads.delete(sessionId);
     this.source.delete(sessionId);
     this.unseen.delete(sessionId);
     if (shown.delete(sessionId)) this.d.registry.publish(sessionId);

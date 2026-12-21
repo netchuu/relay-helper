@@ -36,6 +36,7 @@ import { listAgents, SessionLedger, ShadowCheck, takeSnapshot, worthLooking } fr
 import { lockDaemon } from "./lock.ts";
 import { MessageTracker } from "./messages.ts";
 import { Notifier } from "./notifier.ts";
+import { pendingPicks } from "./pendingPick.ts";
 import { Phones } from "./phones.ts";
 import { PresenceMonitor } from "./presence.ts";
 import { promptStatusSync } from "./promptStatus.ts";
@@ -159,6 +160,7 @@ export async function runDaemon(): Promise<void> {
     broker,
     phoneConnected: () => phones.connected,
     hasOpen: (id) => broker.listOpen(id).some((p) => !p.dialog),
+    held: (id) => pendingPicks.isBlocked(id) || replies.list(id).some((r) => r.waitsFor === "dialog"),
     steps,
   });
   dialogs.start();

@@ -1,7 +1,7 @@
 /** Switching Claude Code's permission mode the way the terminal does: Shift+Tab, until the footer shows the mode. */
 import { detectDialog } from "./dialogs.ts";
 import { notePermissionMode, noteSeenModes, seenModesOf } from "./held.ts";
-import { pressShiftTab, readScreen, type TypeOps } from "./inject.ts";
+import { coveredScreen, pressShiftTab, readScreen, type TypeOps } from "./inject.ts";
 import type { SessionRecord } from "./registry.ts";
 
 /** The modes the phone offers for any session; the rest join once the session has shown them. */
@@ -98,16 +98,14 @@ async function cycleTo(
   opts: SwitchOptions,
 ): Promise<string> {
   const { settleMs = 1500, maxPresses = 6 } = opts;
-  const read = async () => {
-    const screen = await kb.read();
-    return screen === null ? null : modeFromScreen(screen);
-  };
+  // A covered screen can still show footer words ("? for shortcuts"), so it reads as no mode.
+  const modeOn = (screen: string | null) =>
+    screen === null || coveredScreen(screen) ? null : modeFromScreen(screen);
+  const read = async () => modeOn(await kb.read());
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const covered = new ModeSwitchError(
-    "Claude Code is showing a question. Answer it at the computer, then try again.",
-  );
+  const covered = new ModeSwitchError("Claude Code is showing a question. Answer it, then try again.");
   const first = await kb.read();
-  let shown = first === null ? null : modeFromScreen(first);
+  let shown = modeOn(first);
   if (shown === null) {
     if (first !== null && detectDialog(first)) throw covered;
     throw new ModeSwitchError("Claude Code's screen can't be read right now.");

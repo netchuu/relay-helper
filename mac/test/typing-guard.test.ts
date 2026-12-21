@@ -88,8 +88,7 @@ test("an older phone is refused with the sentence, and nothing is typed or held"
   expect(out).toEqual({
     error: {
       code: "conflict",
-      message:
-        "Claude Code is asking something on your computer: Choose a theme. Answer it, then send again.",
+      message: "Claude Code is asking something: Choose a theme. Answer it, then send again.",
     },
   });
   expect(typed).toEqual([]);
@@ -159,18 +158,12 @@ test("a tmux chat with a dialog open is held, and nothing is typed", async () =>
   expect(tmuxTyped).toEqual([]);
 });
 
-test("a screen with no prompt on it is not typed into, and not held as a question", async () => {
+test("a screen with no prompt on it is not typed into, and the message is held", async () => {
   for (const screen of [STATUS, LOGIN]) {
     const { rpc, typed, state } = setup();
     state.tab = { front: false, screen };
     const out = await rpc("session.send", msg, "phone", { dialogs: true });
-    expect(out).toEqual({
-      error: {
-        code: "unavailable",
-        message:
-          "Claude Code's prompt isn't showing on your computer. Close what is open there, then send again",
-      },
-    });
+    expect(out).toEqual({ result: { via: "queued", reason: "dialog" } });
     expect(typed).toEqual([]);
   }
 });

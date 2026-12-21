@@ -44,6 +44,7 @@ import { canMakeBackground } from "./channel.ts";
 import { chatFile, listChats } from "./chats.ts";
 import { type CommandOutcome, Commands } from "./commands.ts";
 import { agentStopField, audit, type DB, getSetting } from "./db.ts";
+import { detectDialog } from "./dialogs.ts";
 import type { DialogWatcher } from "./dialogWatch.ts";
 import { defaultEndOps, EndError, type EndOps, type EndWaits, endChat } from "./endChat.ts";
 import type { EventLog } from "./events.ts";
@@ -53,6 +54,7 @@ import { type HelperUpdate, UpdateRefused } from "./helperUpdate.ts";
 import {
   askToStopTask,
   confirmModelSwitch,
+  coveredScreen,
   DeliveryError,
   DialogOpen,
   DraftInPrompt,
@@ -62,6 +64,7 @@ import {
   modelResultsOnScreen,
   PHONE_PREFIX,
   pressKey,
+  readScreen,
   stopAgentByKeys,
   stopBackgroundShell,
   stopRequestText,
@@ -258,6 +261,8 @@ export type DaemonRpc = RpcCall & {
 
 /** Claude started working between the check and the typing: the pick waits. */
 class StillBusy extends Error {}
+/** A question or something unreadable is where the prompt should be: the pick waits for that instead. */
+class ScreenBlocked extends StillBusy {}
 
 // /background typed here; the process list needs a moment before the row reads as background.
 const BACKGROUND_REPEAT_MS = 15_000;
@@ -721,7 +726,14 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         audit(d.db, actor, "session.model", { sessionId, model, effort, via: res.via });
         return { via: res.via } satisfies ModelResult;
       } catch (err) {
-        if (err instanceof StillBusy) return queue();
+        if (err instanceof StillBusy) {
+          const queued = queue();
+          if (err instanceof ScreenBlocked) {
+            pendingPicks.setBlocked(sessionId, true);
+            lookAtBlock(sessionId);
+          }
+          return queued;
+        }
         throw err;
       }
     },
@@ -812,20 +824,36 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       }
     },
 
-    "session.permissionMode": async ({ sessionId, mode }, actor) => {
+    "session.permissionMode": async ({ sessionId, mode, wait }, actor) => {
       const session = d.registry.get(sessionId);
       if (!session || session.status === "ended")
         throw new RpcFailure("not_found", "This session has ended.");
       if (!offeredModes(sessionId).includes(mode))
         throw new RpcFailure("unavailable", "This session can't switch to that mode.");
+      const queue = () => {
+        pendingPicks.set(sessionId, "permissionMode", mode);
+        d.registry.publish(sessionId);
+        pendingPicks.setBlocked(sessionId, true);
+        lookAtBlock(sessionId);
+        audit(d.db, actor, "session.permissionMode", { sessionId, mode, via: "queued" });
+        const current = d.registry.get(sessionId)?.permissionMode ?? "default";
+        return { mode: current, queued: true } satisfies PermissionModeResult;
+      };
+      if (wait && d.broker.hasOpen(sessionId)) return queue();
       try {
-        const shown = await inOrder(sessionId, () =>
-          switchPermissionMode(session, mode, d.typeOps ?? defaultTypeOps),
-        );
+        const shown = await inOrder(sessionId, async () => {
+          const held = pendingPicks.get(sessionId).permissionMode;
+          const now = await switchPermissionMode(session, mode, d.typeOps ?? defaultTypeOps);
+          clearModePick(sessionId, held);
+          return now;
+        });
         audit(d.db, actor, "session.permissionMode", { sessionId, mode: shown });
         return { mode: shown } satisfies PermissionModeResult;
       } catch (err) {
-        if (err instanceof ModeSwitchError) throw new RpcFailure("unavailable", err.message);
+        if (err instanceof ModeSwitchError) {
+          if (wait && (await screenBlocked(session))) return queue();
+          throw new RpcFailure("unavailable", err.message);
+        }
         throw err;
       } finally {
         d.registry.publish(sessionId);
@@ -1102,6 +1130,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       if (!dialogs || !d.replies) throw new RpcFailure("conflict", err.message);
       d.replies.add(sessionId, text, Date.now(), "dialog", sendId);
       d.events.emit({ type: "reply.waiting", sessionId, reason: "dialog" });
+      lookAtBlock(sessionId);
       return { via: "queued", reason: "dialog" };
     };
     // Earlier messages still wait for the dialog: this one goes behind them.
@@ -1184,12 +1213,18 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         // Answered before the next queued message is typed, which would land in the question.
         if (model !== undefined) {
           const answer = await confirmModelSwitch(session, delivered.via, model, d.typeOps, resultsBefore);
-          if (answer === "other")
-            throw new RpcFailure("conflict", "The computer is asking something else. Answer it there.");
+          if (answer === "other") {
+            lookAtBlock(sessionId);
+            throw new RpcFailure(
+              "conflict",
+              "Claude Code is asking something else. Answer it, then try again.",
+            );
+          }
         }
         return delivered;
       } catch (err) {
-        if (err instanceof DialogOpen) throw new RpcFailure("conflict", err.message);
+        // The pick waits for the question, as it does for a busy Claude.
+        if (err instanceof DialogOpen) throw new ScreenBlocked();
         if (err instanceof DraftInPrompt)
           throw new RpcFailure(
             "conflict",
@@ -1201,6 +1236,15 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       }
     });
   }
+
+  /** A dialog, or something unreadable, sits where the prompt should be. */
+  async function screenBlocked(session: SessionRecord): Promise<boolean> {
+    const screen = await readScreen(session, d.typeOps ?? defaultTypeOps);
+    return typeof screen === "string" && (detectDialog(screen) !== null || coveredScreen(screen));
+  }
+
+  /** Puts what blocked an action on the phone now, not at the watcher's next round. */
+  const lookAtBlock = (sessionId: string) => void d.dialogs?.look(sessionId, true);
 
   const applyingPicks = new Map<string, Promise<boolean>>();
 
@@ -1227,8 +1271,17 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       pendingPicks.clear(id);
       return true;
     }
-    if (modelBusy(id)) return false;
     try {
+      const mode = pendingPicks.get(id).permissionMode;
+      if (mode !== undefined && !d.broker.hasOpen(id)) await applyMode(session);
+      const { model, effort } = pendingPicks.get(id);
+      if (model === undefined && effort === undefined)
+        return pendingPicks.get(id).permissionMode === undefined;
+      // Typing into a covered screen would only fail again each second.
+      if (modelBusy(id)) return false;
+      const blocked = await screenBlocked(session);
+      pendingPicks.setBlocked(id, blocked);
+      if (blocked) return false;
       for (const kind of ["model", "effort"] as const) {
         const value = pendingPicks.get(id)[kind];
         if (value === undefined) continue;
@@ -1242,17 +1295,44 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         d.registry.publish(id);
         audit(d.db, "queue", "session.model", { sessionId: id, [kind]: value, via: res.via });
       }
+      if (pendingPicks.get(id).permissionMode !== undefined) return false;
     } catch (err) {
       if (err instanceof StillBusy) return false;
-      const message =
-        err instanceof RpcFailure && err.message ? err.message : "Couldn't change the model. Try again.";
-      if (!(err instanceof RpcFailure)) log.error("queued pick failed", { err: errMessage(err) });
+      const said = err instanceof RpcFailure || err instanceof ModeSwitchError;
+      const message = said && err.message ? err.message : "Couldn't change the model. Try again.";
+      if (!said) log.error("queued pick failed", { err: errMessage(err) });
       pendingPicks.clear(id);
       pendingPicks.refuse(id, message);
       d.registry.publish(id);
       pendingPicks.clearRefusal(id);
     }
     return true;
+  }
+
+  /** The held mode switch; it stays held while the screen is blocked. */
+  async function applyMode(session: SessionRecord): Promise<void> {
+    if (await screenBlocked(session)) return;
+    try {
+      const shown = await inOrder(session.id, async () => {
+        // Read at its turn: a pick made while this one waited replaces or cancels it.
+        const mode = pendingPicks.get(session.id).permissionMode;
+        if (mode === undefined) return;
+        const now = await switchPermissionMode(session, mode, d.typeOps ?? defaultTypeOps);
+        clearModePick(session.id, mode);
+        return now;
+      });
+      if (shown !== undefined)
+        audit(d.db, "queue", "session.permissionMode", { sessionId: session.id, mode: shown });
+    } catch (err) {
+      if (err instanceof ModeSwitchError && (await screenBlocked(session))) return;
+      throw err;
+    }
+    d.registry.publish(session.id);
+  }
+
+  /** Drops the held mode, unless another was picked since `mode` was read. */
+  function clearModePick(sessionId: string, mode: string | undefined): void {
+    if (pendingPicks.get(sessionId).permissionMode === mode) pendingPicks.clear(sessionId, "permissionMode");
   }
 
   function attachmentsOrFail(): AttachmentStore {

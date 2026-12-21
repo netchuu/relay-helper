@@ -15,7 +15,7 @@ describe("the dialog and ending fixtures", () => {
 
   test("an older phone is refused with the title and what to do", () => {
     expect(load("sends.json").dialogRefused.error.message).toMatch(
-      /^Claude Code is asking something on your computer: .+\. Answer it, then send again\.$/,
+      /^Claude Code is asking something: .+\. Answer it, then send again\.$/,
     );
   });
 

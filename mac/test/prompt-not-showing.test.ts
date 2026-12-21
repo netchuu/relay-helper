@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DeliveryError, DialogOpen, deliver, type GuiOps, type TypeOps } from "../src/daemon/inject.ts";
+import { deliver, type GuiOps, PromptCovered, type TypeOps } from "../src/daemon/inject.ts";
 import type { SessionRecord } from "../src/daemon/registry.ts";
 
 const RULE = "─".repeat(100);
@@ -50,7 +50,7 @@ test("a prompt that comes back within a moment takes the message", async () => {
   expect(typed).toEqual(["hello"]);
 });
 
-test("a prompt that never shows is no question on the computer, and nothing is typed", async () => {
+test("a prompt that never shows is reported as covering the prompt, and nothing is typed", async () => {
   const typed: string[] = [];
   const sleeps: number[] = [];
   const err = await deliver(
@@ -59,8 +59,7 @@ test("a prompt that never shows is no question on the computer, and nothing is t
     opts,
     ops(() => redrawing, typed, sleeps),
   ).catch((e) => e);
-  expect(err).toBeInstanceOf(DeliveryError);
-  expect(err).not.toBeInstanceOf(DialogOpen);
+  expect(err).toBeInstanceOf(PromptCovered);
   expect(typed).toEqual([]);
   expect(sleeps.length).toBeGreaterThan(0);
 });

@@ -31,7 +31,7 @@
     "id": 72,
     "error": {
       "code": "conflict",
-      "message": "Claude Code is asking something on your computer: Choose a theme. Answer it, then send again."
+      "message": "Claude Code is asking something: Choose a theme. Answer it, then send again."
     }
   },
   "waitingDialogEvent": {

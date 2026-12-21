@@ -24,7 +24,7 @@ import { KEY_BYTES, type KeyName } from "../shell/ptyKeys.ts";
 import type { TypeReply, TypeRequest } from "../shell/ptyShell.ts";
 import { cleanTypedText } from "../shell/typedText.ts";
 import { type AgentManager, readAgentManager, rowsTitled } from "./agentManager.ts";
-import { detectDialog } from "./dialogs.ts";
+import { COVERED, detectDialog } from "./dialogs.ts";
 import {
   type PaneInfo,
   type PaneTarget,
@@ -78,7 +78,15 @@ export class OpenEditorPanel extends DeliveryError {
 /** A terminal dialog is on the screen: typing now would answer it, so nothing is typed. */
 export class DialogOpen extends DeliveryError {
   constructor(readonly title: string) {
-    super(`Claude Code is asking something on your computer: ${title}. Answer it, then send again.`);
+    super(`Claude Code is asking something: ${title}. Answer it, then send again.`);
+  }
+}
+
+/** Something Relay can't read covers the prompt. Held like a dialog; the phone offers to close it. */
+export class PromptCovered extends DialogOpen {
+  constructor() {
+    super(COVERED.title);
+    this.message = `${COVERED.title}. Close what is open, then send again.`;
   }
 }
 
@@ -304,7 +312,10 @@ async function deliverVia(
       const unsent = submitted === false || (typed.partial && submitted !== true);
       return unsent ? { via: typed.route, submitted: false } : { via: typed.route };
     }
-    if (opts.terminalOnly) throw new DeliveryError("Relay can't type into this session's terminal.");
+    if (opts.terminalOnly) {
+      if (why.noPrompt) throw new PromptCovered();
+      throw new DeliveryError("Relay can't type into this session's terminal.");
+    }
     if (desktopSessionWithoutPermission(session.id)) {
       const asked = askForAccessibility();
       if (asked !== "skipped") log.info("accessibility", { result: asked, for: session.id });
@@ -341,10 +352,7 @@ async function deliverVia(
   if (!session.socketPath || !inboxUsable(session)) {
     if (hidden) throw new DeliveryError("Unlock your Mac to send to the Claude app");
     if (opts.preferTyping && noPanel) throw new OpenEditorPanel();
-    if (why.noPrompt)
-      throw new DeliveryError(
-        "Claude Code's prompt isn't showing on your computer. Close what is open there, then send again",
-      );
+    if (why.noPrompt) throw new PromptCovered();
     if (session.kind === "background")
       throw new DeliveryError(
         "Relay can't type into this background session right now, and Claude Code doesn't deliver messages sent any other way",
@@ -583,6 +591,9 @@ const PROMPT_POLL_MS = 250;
 
 /** The screen has content but no prompt line to type into. */
 const promptMissing = (screen: string) => screen.trim() !== "" && promptTextRead(screen) === undefined;
+
+/** A screen with neither a prompt line nor a dialog Relay can read. */
+export const coveredScreen = (screen: string) => !detectDialog(screen) && promptMissing(screen);
 
 /**
  * Types into the session's own terminal at once; null when none is reachable. Every message is typed after Claude
@@ -1234,6 +1245,10 @@ export async function closeScreenDialog(
     const screen = (await route.read().catch(() => null))?.screen;
     if (typeof screen !== "string") continue;
     readable = true;
+    if (dialogId === COVERED.id) {
+      if (!coveredScreen(screen)) return "conflict";
+      return (await ready.key("escape").catch(() => false)) ? "closed" : "unavailable";
+    }
     const found = detectDialog(screen);
     if (found?.id !== dialogId) return "conflict";
     if (!found.canClose) return "unavailable";

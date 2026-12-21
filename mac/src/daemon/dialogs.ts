@@ -120,7 +120,8 @@ export function detectDialog(screen: string): Dialog | null {
     options: shown,
     cursor,
     canClose: known?.canClose ?? true,
-    id: dialogId(kind, title, shown),
+    // Not `kind`: the phone's answer moves the cursor, and it must still be the same dialog.
+    id: dialogId(known?.kind ?? (confirm ? "confirm" : "other"), title, shown),
   };
 }
 
@@ -131,6 +132,14 @@ export function dialogId(kind: string, title: string, options: string[]): string
     .digest("hex");
   return `d_${h.slice(0, 8)}`;
 }
+
+/** No prompt line and no dialog Relay can read: only closing it is offered. One id, so a redraw is the same card. */
+export const COVERED: AtMacDialog = {
+  id: "d_covered",
+  kind: "covered",
+  title: "Claude Code's prompt isn't showing",
+  canClose: true,
+};
 
 export function atMacOf(d: Dialog): AtMacDialog {
   return { id: d.id, kind: d.kind, title: d.title, canClose: d.canClose };

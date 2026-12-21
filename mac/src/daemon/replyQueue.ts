@@ -7,9 +7,19 @@
 import { errMessage, log } from "../log.ts";
 import { platform } from "../platform/index.ts";
 import type { DB } from "./db.ts";
+import { detectDialog } from "./dialogs.ts";
 import type { EventLog } from "./events.ts";
 import type { HeldReplies } from "./held.ts";
-import { DeliveryError, DialogOpen, deliver, OpenEditorPanel, PHONE_PREFIX, type TypeOps } from "./inject.ts";
+import {
+  coveredScreen,
+  DeliveryError,
+  DialogOpen,
+  deliver,
+  OpenEditorPanel,
+  PHONE_PREFIX,
+  readScreen,
+  type TypeOps,
+} from "./inject.ts";
 import type { Registry, SessionRecord } from "./registry.ts";
 import type { SentMessages } from "./sentMessages.ts";
 
@@ -190,6 +200,12 @@ export function deliverQueued(opts: {
 }): Deliver {
   return async (session, text, reply) => {
     if (opts.hasOpenPrompt(session.id)) throw new PromptOpen();
+    // One quiet read while the question is still there, not a whole delivery attempt each second.
+    if (reply.waitsFor === "dialog") {
+      const screen = await readScreen(session, opts.typeOps);
+      if (typeof screen === "string" && (detectDialog(screen) || coveredScreen(screen)))
+        throw new PromptOpen();
+    }
     const { locked } = await platform.presence.read({
       tmuxSockets: session.tmuxSocket ? [session.tmuxSocket] : [],
     });

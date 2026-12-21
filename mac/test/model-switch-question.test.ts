@@ -134,7 +134,10 @@ describe("the model question at the computer", () => {
     const { rpc, log } = setup(QUESTION);
     const out = await rpc("session.model", { sessionId: "s1", model: "opus" }, "phone");
     expect(out).toEqual({
-      error: { code: "conflict", message: "The computer is asking something else. Answer it there." },
+      error: {
+        code: "conflict",
+        message: "Claude Code is asking something else. Answer it, then try again.",
+      },
     });
     expect(log).toEqual(["type /model opus"]);
   });

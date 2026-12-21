@@ -415,6 +415,8 @@ export const Session = z.object({
   pendingModel: z.string().optional(),
   /** Same for an effort level. */
   pendingEffort: z.string().optional(),
+  /** A permission mode picked while a question covers Claude Code's prompt, switched to once it is answered. */
+  pendingPermissionMode: z.string().optional(),
   /** Why a queued pick could not be applied: a plain sentence, sent once with the update that drops the pick. */
   pickRefusal: z.string().optional(),
   /** What is left of the plan limits and the session's context (usage-left); absent when the helper has none. */
@@ -616,7 +618,11 @@ export const PermissionModeName = z.enum(PERMISSION_MODES);
 export type PermissionModeName = z.infer<typeof PermissionModeName>;
 
 /** `session.permissionMode`'s result: the mode the terminal showed once Claude Code switched. */
-export const PermissionModeResult = z.object({ mode: z.string() });
+export const PermissionModeResult = z.object({
+  mode: z.string(),
+  /** With `wait`: a question is in the way, so the switch happens after it (`Session.pendingPermissionMode`); `mode` is the current one. */
+  queued: z.literal(true).optional(),
+});
 export type PermissionModeResult = z.infer<typeof PermissionModeResult>;
 
 /** `session.model`'s result: the command that was typed, or `queued` while Claude works (the session then carries `pendingModel` or `pendingEffort`). The new model shows in the session once Claude Code reports it. */
@@ -1215,6 +1221,8 @@ export const RpcSchemas = {
   "session.permissionMode": z.object({
     sessionId: z.string(),
     mode: PermissionModeName,
+    /** The phone shows a held switch: with a question in the way the helper keeps it instead of refusing. */
+    wait: z.boolean().optional(),
     /** As in `session.model`. */
     cmdId: CmdId.optional(),
   }),
