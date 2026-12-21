@@ -91,6 +91,29 @@ describe("switchPermissionMode", () => {
     expect(t.presses()).toBe(3);
   });
 
+  test("a question already open is named and gets no key", async () => {
+    let presses = 0;
+    const dialog = [
+      "─".repeat(40),
+      " Do you want to proceed?",
+      " ❯ 1. Yes",
+      "   2. No",
+      "",
+      " tab to amend · esc to cancel",
+    ].join("\n");
+    const ops: Pick<TypeOps, "ptyScreen" | "ptyShiftTab"> = {
+      ptyScreen: async () => dialog,
+      ptyShiftTab: async () => {
+        presses++;
+        return { ok: true };
+      },
+    };
+    await expect(switchPermissionMode(target, "plan", ops as TypeOps, fast)).rejects.toThrow(
+      "showing a question",
+    );
+    expect(presses).toBe(0);
+  });
+
   test("a dialog that covers the footer after a press stops the switch", async () => {
     let presses = 0;
     const dialog = [

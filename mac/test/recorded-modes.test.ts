@@ -298,7 +298,7 @@ describe("the phone switches the mode", () => {
     expect(decision(played, 4)).toEqual({ behavior: "allow" });
   });
 
-  test.failing("while a question is open the phone is told to answer it first", async () => {
+  test("while a question is open the phone is told to answer it first", async () => {
     const { played } = await play("phone-switch");
     expect(played.calls[0]?.error?.message).toContain("question");
   });

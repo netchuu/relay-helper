@@ -1,4 +1,5 @@
 /** Switching Claude Code's permission mode the way the terminal does: Shift+Tab, until the footer shows the mode. */
+import { detectDialog } from "./dialogs.ts";
 import { notePermissionMode, noteSeenModes, seenModesOf } from "./held.ts";
 import { pressShiftTab, readScreen, type TypeOps } from "./inject.ts";
 import type { SessionRecord } from "./registry.ts";
@@ -102,13 +103,17 @@ async function cycleTo(
     return screen === null ? null : modeFromScreen(screen);
   };
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  let shown = await read();
-  if (shown === null) throw new ModeSwitchError("Claude Code's screen can't be read right now.");
-  noteShown(sessionId, shown);
-  if (shown === target) return shown;
   const covered = new ModeSwitchError(
     "Claude Code is showing a question. Answer it at the computer, then try again.",
   );
+  const first = await kb.read();
+  let shown = first === null ? null : modeFromScreen(first);
+  if (shown === null) {
+    if (first !== null && detectDialog(first)) throw covered;
+    throw new ModeSwitchError("Claude Code's screen can't be read right now.");
+  }
+  noteShown(sessionId, shown);
+  if (shown === target) return shown;
   for (let press = 0; press < maxPresses; press++) {
     if (press > 0) {
       shown = await read();
