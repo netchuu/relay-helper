@@ -9,8 +9,9 @@ import type { AnswerResult, Broker } from "./broker.ts";
 import { atMacOf, type Dialog, detectDialog } from "./dialogs.ts";
 import type { EventLog } from "./events.ts";
 import { answerScreenDialog, type CloseDialogResult, closeScreenDialog, readScreen } from "./inject.ts";
+import type { SessionLedger } from "./ledger.ts";
 import { redact } from "./redact.ts";
-import type { Registry } from "./registry.ts";
+import { type Registry, sessionAlive } from "./registry.ts";
 import type { StepTracker } from "./steps.ts";
 import { head } from "./text.ts";
 
@@ -86,6 +87,9 @@ const GONE_AFTER = 2;
 /** Claude Code redraws a beat after an Esc: until then a read still shows the dialog just closed. */
 const CLOSE_SETTLE_MS = 500;
 
+/** A question Claude Code asks with no card for it: its hook went with the last run, or never reached one. */
+const UNSEEN = "permission_prompt";
+
 const shown = new Map<string, AtMacDialog>();
 
 /** The dialog waiting at the Mac for the session, for `publicSession`. */
@@ -109,12 +113,38 @@ export interface DialogDeps {
   now?: () => number;
 }
 
+/**
+ * After a restart: closes the cards no hook waits for. The returned call shows their questions as waiting at the
+ * Mac; run it only where the ledger will decide statuses (nothing else moves them on after a No), just before it does.
+ */
+export function closeOrphaned(
+  registry: Pick<Registry, "list" | "setStatus">,
+  ledger: Pick<SessionLedger, "status">,
+  broker: Pick<Broker, "closeOrphans">,
+  dialogs: DialogWatcher,
+): () => void {
+  // Read first: closing a session's last card reads as answered and moves it on.
+  // Rows, not cards: an earlier restart may have closed the card already.
+  const waiting = registry.list().filter((s) => s.status === "waiting");
+  broker.closeOrphans();
+  return () => {
+    for (const s of waiting) {
+      // A chat that quit while the helper was down asks nothing; a hook since the start knows better.
+      if (!sessionAlive(s) || (ledger.status(s.id) ?? "waiting") !== "waiting") continue;
+      registry.setStatus(s.id, "waiting", { keepUpdatedAt: true });
+      void dialogs.unseenQuestion(s.id);
+    }
+  };
+}
+
 export class DialogWatcher {
   private readonly source = new Map<string, "screen" | "hook">();
   private readonly missing = new Map<string, number>();
   private readonly questionGone = new Map<string, number>();
   private readonly lastLook = new Map<string, number>();
   private readonly waiting = new Set<string>();
+  /** Sessions whose `atMac` `unseenQuestion` put up: it comes down without a phone's screen looks. */
+  private readonly unseen = new Set<string>();
   private readonly closing = new Map<string, { dialogId: string; result: Promise<CloseDialogResult> }>();
   private readonly closed = new Map<string, { dialogId: string; at: number }>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -138,6 +168,7 @@ export class DialogWatcher {
   /** One round: looks at each session whose turn comes. */
   async tick(): Promise<void> {
     this.closeForEnded();
+    this.clearUnseen();
     if (this.d.phoneConnected && !this.d.phoneConnected()) return;
     const now = (this.d.now ?? Date.now)();
     for (const s of this.d.registry.list()) {
@@ -299,6 +330,33 @@ export class DialogWatcher {
     this.set(sessionId, { id: `h_${type}`, kind: type, title, canClose: false }, "hook");
   }
 
+  /** A question that waits with no card: read from the screen where there is one, else shown as waiting at the Mac. */
+  async unseenQuestion(sessionId: string, message?: string): Promise<void> {
+    const session = this.d.registry.get(sessionId);
+    if (session?.status !== "waiting" || shown.has(sessionId) || this.d.hasOpen?.(sessionId)) return;
+    if (session.canReceive) {
+      const screen = await (this.d.read ?? readScreen)(session).catch(() => null);
+      if (typeof screen === "string") {
+        await this.look(sessionId);
+        if (shown.has(sessionId)) this.unseen.add(sessionId);
+        return;
+      }
+      if (shown.has(sessionId) || this.d.hasOpen?.(sessionId)) return;
+    }
+    this.fromHook(sessionId, UNSEEN, message);
+    this.unseen.add(sessionId);
+  }
+
+  /** A call ran or was refused, or a card opened: the question with no card is over. */
+  answered(sessionId: string): void {
+    if (this.unseen.has(sessionId)) this.clear(sessionId);
+  }
+
+  /** No hook follows a No at the computer, or comes before an allowed call ends: the status says it is answered. */
+  private clearUnseen(): void {
+    for (const id of this.unseen) if (this.d.registry.get(id)?.status !== "waiting") this.answered(id);
+  }
+
   /** The turn went on, or the hook that closes the dialog came. */
   hookCleared(sessionId: string): void {
     this.clear(sessionId);
@@ -307,6 +365,7 @@ export class DialogWatcher {
   clear(sessionId: string): void {
     this.missing.delete(sessionId);
     this.source.delete(sessionId);
+    this.unseen.delete(sessionId);
     if (shown.delete(sessionId)) this.d.registry.publish(sessionId);
   }
 
@@ -316,6 +375,8 @@ export class DialogWatcher {
     shown.set(sessionId, dialog);
     this.source.set(sessionId, source);
     this.d.registry.publish(sessionId);
+    // The screen naming the question already announced is no news.
+    if (before?.kind === UNSEEN && source === "screen") return;
     this.d.events.emit({
       type: "session.notice",
       sessionId,

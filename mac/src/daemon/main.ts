@@ -22,7 +22,7 @@ import {
 import { Broker } from "./broker.ts";
 import { atLedgerFloor, claudeNotice, readClaudeVersion } from "./claudeFloor.ts";
 import { getSetting, openDb, setSetting } from "./db.ts";
-import { DialogWatcher } from "./dialogWatch.ts";
+import { closeOrphaned, DialogWatcher } from "./dialogWatch.ts";
 import { loadOrCreateIdentity } from "./e2e.ts";
 import { EventLog } from "./events.ts";
 import { Handover } from "./handover.ts";
@@ -242,7 +242,7 @@ export async function runDaemon(): Promise<void> {
   const rpc = createRpc(deps);
 
   // Prompts from before a restart have no waiting hook any more; their terminals still show the dialog.
-  broker.closeOrphans();
+  const showOrphaned = closeOrphaned(registry, ledger, broker, dialogs);
 
   if (existsSync(paths.hookSock)) {
     const alive = await fetch("http://relay/health", { unix: paths.hookSock }).then(
@@ -308,8 +308,10 @@ export async function runDaemon(): Promise<void> {
   if (claudeBin) {
     const version = await readClaudeVersion(claudeBin);
     setClaudeNotice(claudeNotice(version));
-    if (version && atLedgerFloor(version)) registry.useLedger(ledger);
-    else log.info("claude below the ledger floor: the registry keeps its own status logic", { version });
+    if (version && atLedgerFloor(version)) {
+      showOrphaned();
+      registry.useLedger(ledger);
+    } else log.info("claude below the ledger floor: the registry keeps its own status logic", { version });
     const reconcile = () =>
       registry
         .reconcile(claudeBin)
@@ -388,6 +390,7 @@ export async function runDaemon(): Promise<void> {
     dialogs.stop();
     relayLink?.stop();
     hiddenAttach.closeAll();
+    broker.shutDown();
     local.stop(true);
     app.stop(true);
     try {

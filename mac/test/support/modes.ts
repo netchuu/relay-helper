@@ -42,7 +42,7 @@ type Helper = ReturnType<typeof helper>;
 export interface Look {
   label: string;
   /** The helper's own view, as the phone gets it. */
-  phone: { status?: string; mode?: string; questions: string[]; openTurns: number };
+  phone: { status?: string; mode?: string; questions: string[]; openTurns: number; atMac?: string };
   /** What was recorded at the same moment. */
   terminal: { agents: string | null; screen: string; recordedPhone: Entry };
 }
@@ -195,6 +195,7 @@ async function replay(t: Helper, name: string): Promise<Played> {
       case "look": {
         reach(e.at);
         t.sweep(STATUS[e.agents ?? "idle"] ?? "idle");
+        await t.lookForDialogs();
         played.looks.push({
           label: e.label as string,
           phone: {
@@ -202,6 +203,7 @@ async function replay(t: Helper, name: string): Promise<Played> {
             mode: permissionModeField("s1").permissionMode,
             questions: t.broker.listOpen().map(questionName),
             openTurns: t.open().length,
+            atMac: t.atMac()?.title,
           },
           terminal: { agents: e.agents ?? null, screen: e.screen ?? "", recordedPhone: e },
         });

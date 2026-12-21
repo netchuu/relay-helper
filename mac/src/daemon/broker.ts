@@ -122,6 +122,7 @@ const DIALOG_GONE = "That question is no longer open on your computer.";
 export class Broker {
   private readonly waiters = new Map<string, Waiter>();
   private readonly answering = new Set<string>();
+  private stopping = false;
 
   constructor(
     private readonly db: DB,
@@ -458,6 +459,11 @@ export class Broker {
     for (const r of rows) this.close(r.id, "timeout");
   }
 
+  /** The helper is going away: hooks dropping now say nothing about their questions, which stay open for the next run. */
+  shutDown(): void {
+    this.stopping = true;
+  }
+
   /** After a daemon restart nobody is waiting on old prompts any more. */
   closeOrphans(): void {
     const rows = this.db.query("SELECT id FROM prompts WHERE status = 'open'").all() as { id: string }[];
@@ -465,6 +471,7 @@ export class Broker {
   }
 
   close(promptId: string, by: ResolvedBy, answer?: StoredAnswer): void {
+    if (this.stopping) return;
     const res = this.db
       .query(
         "UPDATE prompts SET status = 'closed', resolved_by = ?, answer_json = ?, resolved_at = ? WHERE id = ? AND status = 'open' RETURNING session_id, payload_json",

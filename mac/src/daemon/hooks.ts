@@ -299,8 +299,14 @@ export class HookHandler {
         if (type && HOOK_DIALOGS.has(type)) this.d.dialogs.fromHook(sessionId, type, str("message"));
         else if (type === "elicitation_complete" || type === "elicitation_response")
           this.d.dialogs.hookCleared(sessionId);
+        else if (type === "permission_prompt") void this.d.dialogs.unseenQuestion(sessionId, str("message"));
       } else if (["UserPromptSubmit", "PreToolUse", "Stop", "SessionEnd"].includes(event)) {
         this.d.dialogs.hookCleared(sessionId);
+      } else if (
+        event === "PermissionRequest" ||
+        (["PostToolUse", "PostToolUseFailure", "PermissionDenied"].includes(event) && !str("agent_id"))
+      ) {
+        this.d.dialogs.answered(sessionId);
       }
     }
 

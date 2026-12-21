@@ -7,9 +7,11 @@ import type { RelayEvent, Turn } from "../../../protocol/index.ts";
 import type { RelayConfig } from "../../src/config.ts";
 import { Broker } from "../../src/daemon/broker.ts";
 import { openDb } from "../../src/daemon/db.ts";
+import { atMacOfSession, closeOrphaned, DialogWatcher } from "../../src/daemon/dialogWatch.ts";
 import { EventLog } from "../../src/daemon/events.ts";
 import { type HookEnvelope, HookHandler } from "../../src/daemon/hooks.ts";
 import { SessionLedger } from "../../src/daemon/ledger.ts";
+import { promptStatusSync } from "../../src/daemon/promptStatus.ts";
 import { Registry } from "../../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../../src/daemon/rpc.ts";
 import { TurnStopper } from "../../src/daemon/stop.ts";
@@ -37,13 +39,16 @@ export function helper(dirs: string[]) {
   const presence = { noteLocalActivity: () => {}, get: () => ({ present: false }) } as never;
   const rpcExtras: Partial<RpcDeps> = {};
   const connections: AbortController[] = [];
+  /** What the terminal shows; null when the helper has no way to read it. */
+  let screen: string | null = null;
   /** Everything the helper holds in memory: a restart makes it anew over the same database. */
   const build = () => {
     const events = new EventLog(db);
     const registry = new Registry(db, events);
     const ledger = new SessionLedger();
-    registry.useLedger(ledger);
-    const broker = new Broker(db, events, () => {});
+    let syncStatus: (sessionId: string) => void = () => {};
+    const broker = new Broker(db, events, (sessionId) => syncStatus(sessionId));
+    syncStatus = promptStatusSync(registry, broker);
     events.subscribe((e) => seen.push(e));
     const stopper = new TurnStopper({
       db,
@@ -53,7 +58,17 @@ export function helper(dirs: string[]) {
       config,
       transcriptPath: () => transcript,
     });
-    const hooks = new HookHandler({ db, events, registry, broker, presence, config, stopper, ledger, home });
+    const dialogs = new DialogWatcher({
+      registry,
+      broker,
+      events,
+      hasOpen: (id) => broker.listOpen(id).some((q) => !q.dialog),
+      read: async () => screen as string,
+      // Nobody's phone is looking: what a restart puts up must come down anyway.
+      phoneConnected: () => false,
+    });
+    const deps = { db, events, registry, broker, presence, config, stopper, ledger, home, dialogs };
+    const hooks = new HookHandler(deps);
     const rpc = createRpc({
       db,
       events,
@@ -64,9 +79,12 @@ export function helper(dirs: string[]) {
       stopper,
       ...rpcExtras,
     } as unknown as RpcDeps);
-    return { events, registry, ledger, broker, stopper, hooks, rpc };
+    return { events, registry, ledger, broker, stopper, hooks, rpc, dialogs };
   };
   let p = build();
+  p.registry.useLedger(p.ledger);
+  // What waits at the Mac is kept per process, and every test names its session s1.
+  p.dialogs.clear("s1");
   let processId = 4242;
   /** What the hook command reports of its terminal. */
   const hookEnv: Record<string, unknown> = {};
@@ -149,9 +167,21 @@ export function helper(dirs: string[]) {
     },
     /** The helper stops and starts again: Claude Code's open hook calls lose their connection. */
     restart: () => {
+      p.broker.shutDown();
       for (const c of connections.splice(0)) c.abort();
+      p.dialogs.clear("s1");
       p = build();
+      // As the daemon starts: the ledger takes over only after the orphans are closed.
+      const showOrphaned = closeOrphaned(p.registry, p.ledger, p.broker, p.dialogs);
+      showOrphaned();
+      p.registry.useLedger(p.ledger);
     },
+    showScreen: (text: string | null) => {
+      screen = text;
+    },
+    /** The dialog watcher's next round. */
+    lookForDialogs: () => p.dialogs.tick(),
+    atMac: () => atMacOfSession("s1"),
     done: (): Turn[] => seen.flatMap((e) => (e.type === "turn.done" ? [e.turn] : [])),
     status: () => p.registry.get("s1")?.status,
     /** The turns recorded and not yet ended. */

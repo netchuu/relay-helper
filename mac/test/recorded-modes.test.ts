@@ -14,6 +14,17 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+/** A question opens, and the helper restarts under it. */
+async function asksThenRestarts(t: ReturnType<typeof helper>, pid = process.pid) {
+  // Only a chat whose process still runs has its question shown again.
+  t.hookEnv.claudePid = pid;
+  t.setPid(pid);
+  await t.hook("UserPromptSubmit", { prompt: "go" });
+  void t.hook("PermissionRequest", { tool_name: "Bash", tool_input: { command: "touch a" } });
+  t.restart();
+  await Bun.sleep(0);
+}
+
 async function play(name: string) {
   const t = helper(dirs);
   return { t, played: await playModes(t, name) };
@@ -93,7 +104,11 @@ describe("manual mode: more than one question, or the computer answers", () => {
     expect(played.printed.get(8)).toBe("");
     expect(played.printed.get(10)).toBe("");
     expect(look(played, "asked").terminal.agents).toBe("waiting");
-    expect(look(played, "asked").phone).toMatchObject({ status: "waiting", questions: [] });
+    expect(look(played, "asked").phone).toMatchObject({
+      status: "waiting",
+      questions: [],
+      atMac: "Claude needs your permission",
+    });
   });
 
   test.failing("the phone shows the question of a background agent while it waits at the computer", async () => {
@@ -135,17 +150,95 @@ describe("manual mode: a question is open when something else happens", () => {
     expect(look(played, "next").phone).toMatchObject({ status: "idle", questions: [], openTurns: 0 });
   });
 
-  test("a helper restart drops the question; the turn stays open until it ends at the computer", async () => {
-    const { played } = await play("manual-restart");
+  test("after a helper restart the question shows as waiting at the computer until it is answered there", async () => {
+    const { t, played } = await play("manual-restart");
     expect(played.printed.get(4)).toBe("");
-    expect(look(played, "restarted").phone).toMatchObject({ status: "waiting", questions: [], openTurns: 1 });
+    expect(look(played, "restarted").phone).toMatchObject({
+      status: "waiting",
+      questions: [],
+      openTurns: 1,
+      atMac: "A question on your computer",
+    });
     expect(look(played, "restarted").terminal.agents).toBe("waiting");
     expect(look(played, "answered").phone).toMatchObject({ status: "idle", questions: [], openTurns: 0 });
+    expect(look(played, "answered").phone.atMac).toBeUndefined();
+    expect(t.seen.filter((e) => e.type === "session.notice" && e.level === "attention")).toHaveLength(1);
   });
 
-  test.failing("the phone shows the question that is still open at the computer after a restart", async () => {
-    const { played } = await play("manual-restart");
-    expect(look(played, "restarted").phone.questions.length).toBeGreaterThan(0);
+  test("an allowed call that runs long stops showing as waiting before it ends", async () => {
+    const t = helper(dirs);
+    await asksThenRestarts(t);
+    expect(t.atMac()).toBeDefined();
+    t.sweep("busy");
+    await t.lookForDialogs();
+    expect(t.atMac()).toBeUndefined();
+    expect(t.status()).toBe("working");
+  });
+
+  test("a second restart still shows it", async () => {
+    const t = helper(dirs);
+    await asksThenRestarts(t);
+    t.restart();
+    await Bun.sleep(0);
+    expect(t.status()).toBe("waiting");
+    expect(t.atMac()?.title).toBe("A question on your computer");
+    await t.hook("PostToolUse", { tool_name: "Bash", tool_use_id: "a" });
+    expect(t.atMac()).toBeUndefined();
+  });
+
+  test("a chat that quit while the helper was down gets no notice", async () => {
+    const t = helper(dirs);
+    // No process has this pid.
+    await asksThenRestarts(t, 999_999_999);
+    expect(t.atMac()).toBeUndefined();
+    expect(t.seen.filter((e) => e.type === "session.notice" && e.level === "attention")).toEqual([]);
+  });
+
+  test("a No at the computer, which no hook follows, clears it", async () => {
+    const t = helper(dirs);
+    await asksThenRestarts(t);
+    t.sweep("idle");
+    await t.lookForDialogs();
+    expect(t.atMac()).toBeUndefined();
+  });
+
+  test("a call that ran clears it at once", async () => {
+    const t = helper(dirs);
+    await asksThenRestarts(t);
+    await t.hook("PostToolUse", { tool_name: "Bash", tool_use_id: "a" });
+    expect(t.atMac()).toBeUndefined();
+  });
+
+  test("a permission notice with no card shows the question as waiting at the computer", async () => {
+    const t = helper(dirs);
+    await t.hook("UserPromptSubmit", { prompt: "go" });
+    await t.hook("Notification", {
+      notification_type: "permission_prompt",
+      message: "Claude needs your permission",
+    });
+    expect(t.atMac()?.title).toBe("Claude needs your permission");
+    expect(t.status()).toBe("waiting");
+  });
+
+  test("a permission notice with its card open adds nothing", async () => {
+    const t = helper(dirs);
+    await t.hook("UserPromptSubmit", { prompt: "go" });
+    void t.hook("PermissionRequest", { tool_name: "Bash", tool_input: { command: "touch a" } });
+    await t.hook("Notification", { notification_type: "permission_prompt" });
+    expect(t.broker.listOpen()).toHaveLength(1);
+    expect(t.atMac()).toBeUndefined();
+  });
+
+  test("where the screen can be read, it names the question after a restart", async () => {
+    const t = helper(dirs);
+    t.hookEnv.pty = "/tmp/p.sock";
+    t.hookEnv.ptyToken = "t";
+    t.showScreen(timeline("manual-restart").find((e) => e.label === "restarted")?.screen as string);
+    await asksThenRestarts(t);
+    expect(t.atMac()).toMatchObject({ title: "Bash command", canClose: true });
+    t.sweep("busy");
+    await t.lookForDialogs();
+    expect(t.atMac()).toBeUndefined();
   });
 });
 
