@@ -134,7 +134,7 @@ export class EventLog {
   }
 
   /** Each session's newest stored background list (background-work), for a restarted helper. */
-  latestBackground(): { sessionId: string; tasks: unknown }[] {
+  latestBackground(): { sessionId: string; tasks: unknown; stoppedTasks?: unknown }[] {
     const rows = this.db
       .query(
         `SELECT data_json FROM events WHERE type = 'session.background' AND seq IN (
@@ -142,11 +142,16 @@ export class EventLog {
            GROUP BY json_extract(data_json, '$.sessionId'))`,
       )
       .all() as { data_json: string }[];
-    const out: { sessionId: string; tasks: unknown }[] = [];
+    const out: ReturnType<EventLog["latestBackground"]> = [];
     for (const r of rows) {
       try {
-        const e = JSON.parse(r.data_json) as { sessionId?: unknown; tasks?: unknown };
-        if (typeof e.sessionId === "string") out.push({ sessionId: e.sessionId, tasks: e.tasks });
+        const e = JSON.parse(r.data_json) as {
+          sessionId?: unknown;
+          tasks?: unknown;
+          stoppedTasks?: unknown;
+        };
+        if (typeof e.sessionId === "string")
+          out.push({ sessionId: e.sessionId, tasks: e.tasks, stoppedTasks: e.stoppedTasks });
       } catch {
         // a row that isn't JSON is skipped
       }

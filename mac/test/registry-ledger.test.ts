@@ -225,3 +225,16 @@ test("a Claude Code below the floor gets a plain notice, a newer or unreadable o
   expect(claudeNotice(null)).toBeNull();
   expect(claudeNotice("garbage")).toBeNull();
 });
+
+test("a background agent's permission, answered after the turn ended, leaves the chat idle", async () => {
+  const { registry, hook, look } = setup();
+  await hook("UserPromptSubmit", { prompt: "start the agents" });
+  await hook("Stop", { last_assistant_message: "started" });
+  void hook("PermissionRequest", { tool_name: "Bash", tool_input: { command: "ls" }, agent_id: "a1" });
+  expect(registry.get("s1")?.status).toBe("waiting");
+  registry.promptAnswered("s1");
+  expect(registry.get("s1")?.status).toBe("idle");
+  // Claude Code calls the session busy for as long as the agent runs.
+  look([row("interactiveBusy")], 1000);
+  expect(registry.get("s1")?.status).toBe("idle");
+});

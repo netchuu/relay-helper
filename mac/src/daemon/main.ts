@@ -284,6 +284,10 @@ export async function runDaemon(): Promise<void> {
     setInterval(() => {
       for (const id of hooks.pendingSlashSessions()) hooks.scanCommands(id);
     }, 500),
+    setInterval(
+      () => void rpc.applyStops().catch((err) => log.warn("held stops", { err: errMessage(err) })),
+      1_000,
+    ),
     // Replies an older helper left waiting go out now.
     setInterval(
       () =>

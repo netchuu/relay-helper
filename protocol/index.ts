@@ -197,6 +197,10 @@ export const BackgroundTask = z.object({
   startedAt: z.number(),
   /** An agent's newest tool call, in the live form ("Running sleep 15"). */
   activity: TurnStep.optional(),
+  /** A phone asked to stop it: held until Claude Code is free, or being carried out. Sent only when true. */
+  stopping: z.boolean().optional(),
+  /** Why the last stop failed; gone when another is asked. */
+  stopError: z.string().max(200).optional(),
 });
 export type BackgroundTask = z.infer<typeof BackgroundTask>;
 
@@ -407,6 +411,8 @@ export const Session = z.object({
   turnId: z.string().optional(),
   /** Shells and agents still running in the background (background-work); absent when none. */
   background: z.array(BackgroundTask).optional(),
+  /** Ids of background tasks a phone's Stop ended; a task that left the list and is not here finished by itself. */
+  stoppedTasks: z.array(z.string()).optional(),
   /** The model the session runs, as people read it ("Fable 5.2"); absent when the helper doesn't know. */
   model: z.string().optional(),
   /** The session's effort level ("medium"), when known; absent otherwise. */
@@ -831,9 +837,12 @@ export type MakeBackgroundResult = z.infer<typeof MakeBackgroundResult>;
 export const EndResult = z.object({ via: z.enum(["exit", "signal", "stop", "ended"]) });
 export type EndResult = z.infer<typeof EndResult>;
 
-/** What `session.stopBackground` did: "stopped", "finished" (it had ended already) or "unreachable" (nothing was pressed). */
+/**
+ * What `session.stopBackground` did: "stopped", "finished" (it had ended already), "unreachable" (nothing was
+ * pressed) or "held" (it will be done when Claude Code is free; the task's `stopping` and `stopError` say how it goes).
+ */
 export const BackgroundStopResult = z.object({
-  outcome: z.enum(["stopped", "finished", "unreachable"]),
+  outcome: z.enum(["stopped", "finished", "unreachable", "held"]),
   /** One plain sentence for the phone to show. */
   message: z.string(),
 });
@@ -915,6 +924,8 @@ export const EventBody = z.discriminatedUnion("type", [
     type: z.literal("session.background"),
     sessionId: z.string(),
     tasks: z.array(BackgroundTask),
+    /** As in `Session.stoppedTasks`. */
+    stoppedTasks: z.array(z.string()).optional(),
     rev: Rev.optional(),
   }),
   z.object({ type: z.literal("turn.done"), turn: Turn, rev: Rev.optional() }),

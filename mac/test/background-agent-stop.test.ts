@@ -1,7 +1,7 @@
 // The phone's Stop for a background agent: a plain request typed into an idle prompt, proved by Claude's own TaskStop hooks.
 import { afterEach, describe, expect, test } from "bun:test";
 import type { RelayConfig } from "../src/config.ts";
-import { BackgroundTracker, backgroundOf, resetBackground } from "../src/daemon/background.ts";
+import { BackgroundTracker, backgroundOf, resetBackground, stoppedField } from "../src/daemon/background.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
@@ -132,6 +132,7 @@ function setup(
     typeOps: t.ops,
     config: { previewChars: 600, preferTyping: true } as RelayConfig,
     stopWaitMs: 40,
+    stopRetryMs: 0,
   } as unknown as RpcDeps);
   return {
     stop: (id: string) => rpc("session.stopBackground", { sessionId: "s1", taskId: id }, "device:a"),
@@ -141,6 +142,10 @@ function setup(
     openTurns: () =>
       db.query("SELECT id FROM turns WHERE session_id = 's1' AND ended_at IS NULL").all().length,
     hook,
+    applyStops: rpc.applyStops,
+    background,
+    events,
+    db,
   };
 }
 
@@ -210,16 +215,16 @@ describe("asking Claude to stop an agent", () => {
     expect(t.typed.join("")).not.toContain("Count to three");
   });
 
-  test("a working session gets nothing typed and keeps the row", async () => {
+  test("a working session gets nothing typed: the stop is held on the row", async () => {
     const t = terminal({ claude: stopsAgent });
     const { stop } = setup(t, "working");
     const res = await stop(AGENT_ID);
     expect(res).toEqual({
-      result: { outcome: "unreachable", message: "Claude is working. Try again when it finishes." },
+      result: { outcome: "held", message: "Relay will stop it when Claude is free." },
     });
     expect(t.typed).toEqual([]);
     expect(t.keys).toEqual([]);
-    expect(backgroundOf("s1").length).toBe(1);
+    expect(backgroundOf("s1")).toMatchObject([{ stopping: true }]);
   });
 
   test("an agent the helper no longer lists had finished: nothing typed", async () => {
@@ -290,20 +295,20 @@ describe("asking Claude to stop an agent", () => {
   test("a question on the screen or text in the prompt gets nothing typed", async () => {
     const draft = terminal({ draft: "fix the login bug", claude: stopsAgent });
     expect(await setup(draft).stop(AGENT_ID)).toMatchObject({
-      result: { outcome: "unreachable", message: expect.stringContaining("text in Claude Code's prompt") },
+      result: { outcome: "held" },
     });
     const question = terminal({
       screen: ["Do you want to proceed?", "❯ 1. Yes", "  2. No", "Esc to cancel"].join("\n"),
       claude: stopsAgent,
     });
-    expect(await setup(question).stop(AGENT_ID)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(await setup(question).stop(AGENT_ID)).toMatchObject({ result: { outcome: "held" } });
     expect(draft.typed.concat(question.typed)).toEqual([]);
   });
 
   test("a shell still goes through the task list, never a typed request", async () => {
     const t = terminal({});
     const { stop } = setup(t, "working", [SHELL]);
-    expect(await stop(SHELL.id)).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(await stop(SHELL.id)).toMatchObject({ result: { outcome: "held" } });
     expect(t.typed).toEqual([]);
   });
 
@@ -332,5 +337,118 @@ describe("asking Claude to stop an agent", () => {
       routes: () => [],
     });
     expect(res).toMatchObject({ sent: false });
+  });
+});
+
+const AGENT_2 = { ...AGENT, id: "a11bcf0042aa17e90", description: "Read the docs" };
+
+/** Claude answers each typed request with the TaskStop for the id it names. */
+const stopsNamed: Claude = (text, hook) => {
+  const id = /task with id (\S+)/.exec(text)?.[1];
+  if (!id) return;
+  hook("PostToolUse", {
+    tool_name: "TaskStop",
+    tool_use_id: `u-${id}`,
+    tool_input: { task_id: id },
+    tool_response: { task_id: id },
+  });
+  setTimeout(() => hook("Stop", { last_assistant_message: "Stopped it." }), 5);
+};
+
+describe("a stop that can't run yet", () => {
+  test("two agents under a working chat: both held, then stopped with no second tap", async () => {
+    const t = terminal({ claude: stopsNamed });
+    const { stop, applyStops, hook } = setup(t, "working", [AGENT, AGENT_2]);
+    expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "held" } });
+    expect(await stop(AGENT_2.id)).toMatchObject({ result: { outcome: "held" } });
+    expect(await stop(AGENT_ID)).toMatchObject({ result: { outcome: "held" } });
+    await applyStops();
+    expect(t.typed).toEqual([]);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [AGENT, AGENT_2] });
+    await Bun.sleep(50);
+    expect(backgroundOf("s1").map((x) => x.stopping)).toEqual([true, true]);
+    await applyStops();
+    await Bun.sleep(50);
+    await applyStops();
+    expect(t.typed.length).toBe(2);
+    expect(backgroundOf("s1")).toEqual([]);
+  });
+
+  test("a held stop that then fails brings the row back with its reason", async () => {
+    const t = terminal({});
+    const { stop, applyStops, hook } = setup(t, "working");
+    await stop(AGENT_ID);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [AGENT] });
+    await Bun.sleep(50);
+    await applyStops();
+    const [task] = backgroundOf("s1");
+    expect(task?.stopping).toBeUndefined();
+    expect(task?.stopError).toBe("Claude hasn't stopped it yet. Look in the chat.");
+    await applyStops();
+    expect(t.typed.length).toBe(1);
+  });
+
+  test("a draft in the prompt holds it until the prompt is clear", async () => {
+    const screen = { draft: "fix the login bug", claude: stopsNamed };
+    const t = terminal(screen);
+    const { stop, applyStops } = setup(t);
+    await stop(AGENT_ID);
+    await applyStops();
+    expect(t.typed).toEqual([]);
+    screen.draft = "";
+    await applyStops();
+    expect(backgroundOf("s1")).toEqual([]);
+  });
+
+  /** The background lists a phone that syncs only now gets. */
+  const synced = (events: EventLog) =>
+    events.sinceForSync(0).flatMap((e) => (e.type === "session.background" ? [e] : []));
+
+  test("a held task that ends by itself is not listed as stopped", async () => {
+    const t = terminal({});
+    const { stop, hook, events } = setup(t, "working");
+    await stop(AGENT_ID);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [] });
+    await Bun.sleep(50);
+    expect(synced(events).map((e) => [e.tasks, e.stoppedTasks])).toEqual([[[], undefined]]);
+  });
+
+  test("a later sync still says which task the held stop ended", async () => {
+    const t = terminal({ claude: stopsNamed });
+    const { stop, applyStops, hook, events } = setup(t, "working", [AGENT, AGENT_2]);
+    await stop(AGENT_ID);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [AGENT, AGENT_2] });
+    await Bun.sleep(50);
+    await applyStops();
+    await Bun.sleep(50);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [] });
+    await Bun.sleep(50);
+    expect(synced(events).map((e) => [e.tasks, e.stoppedTasks])).toEqual([[[], [AGENT_ID]]]);
+  });
+
+  test("a stopped task that had already left the list is still said to be stopped", async () => {
+    const t = terminal({});
+    const { hook, events, background } = setup(t);
+    hook("Stop", { last_assistant_message: "done", background_tasks: [] });
+    await Bun.sleep(50);
+    background.remove("s1", AGENT_ID, true);
+    expect(synced(events)[0]?.stoppedTasks).toEqual([AGENT_ID]);
+    resetBackground();
+    const restarted = new BackgroundTracker(events, { throttleMs: 0 });
+    restarted.restore(() => true);
+    expect(stoppedField("s1")).toEqual({ stoppedTasks: [AGENT_ID] });
+    // A resumed agent is listed again, so it isn't stopped any more.
+    restarted.stopped("s1", [AGENT]);
+    expect(stoppedField("s1")).toEqual({});
+  });
+
+  test("a helper restart keeps the held stop", async () => {
+    const t = terminal({ claude: stopsNamed });
+    const { stop, events } = setup(t, "working");
+    await stop(AGENT_ID);
+    resetBackground();
+    const restarted = new BackgroundTracker(events, { throttleMs: 0 });
+    restarted.restore(() => true);
+    expect(restarted.heldStops()).toEqual([{ sessionId: "s1", taskId: AGENT_ID }]);
   });
 });

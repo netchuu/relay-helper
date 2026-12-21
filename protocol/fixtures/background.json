@@ -86,6 +86,50 @@
     "outcome": "finished",
     "message": "It had already finished."
   },
+  "held": {
+    "outcome": "held",
+    "message": "Relay will stop it when Claude is free."
+  },
+  "stoppingTask": {
+    "id": "bonwwqtte",
+    "kind": "shell",
+    "title": "Start the dev server",
+    "detail": "npm run dev -- --port 5180",
+    "startedAt": 1793617180000,
+    "stopping": true
+  },
+  "stoppedList": {
+    "seq": 43,
+    "ts": 1793620000000,
+    "type": "session.background",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "tasks": [
+      {
+        "id": "a009ac2509eecfda6",
+        "kind": "agent",
+        "title": "Test the helper side",
+        "agentType": "general-purpose",
+        "prompt": "Run the helper tests and report which ones fail.\nDo not change any file.",
+        "startedAt": 1793619629000,
+        "activity": {
+          "kind": "run",
+          "label": "Running bun test",
+          "at": 1793619996000
+        }
+      }
+    ],
+    "stoppedTasks": [
+      "bonwwqtte"
+    ]
+  },
+  "failedTask": {
+    "id": "bonwwqtte",
+    "kind": "shell",
+    "title": "Start the dev server",
+    "detail": "npm run dev -- --port 5180",
+    "startedAt": 1793617180000,
+    "stopError": "Claude Code didn't stop it. Stop it at the computer."
+  },
   "unreachable": {
     "outcome": "unreachable",
     "message": "Relay can't reach Claude Code's terminal. Stop it at the computer."

@@ -829,7 +829,7 @@ export class HookHandler {
     // A phone Stop ends the turn itself; "working" in between would flash.
     if (reply && (reply.stopped || reply.stdout === stopHookOutput())) return;
     if (this.d.registry.get(sessionId)?.status === "waiting" && !this.d.broker.hasOpen(sessionId))
-      this.d.registry.setStatus(sessionId, "working");
+      this.d.registry.promptAnswered(sessionId);
   }
 
   private async permissionRequest(input: PermissionRequestInput, signal: AbortSignal): Promise<HookReply> {

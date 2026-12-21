@@ -22,7 +22,7 @@ import {
   writtenBeforeBoot,
 } from "../platform/processIdentity.ts";
 import { hostIdOf, readHostState } from "../shell/ptyHost.ts";
-import { backgroundOf } from "./background.ts";
+import { backgroundOf, stoppedField } from "./background.ts";
 import {
   addressOf,
   type ChannelAddress,
@@ -270,7 +270,7 @@ export function publicSession(s: SessionRecord): Session {
     ...(s.pinnedAt != null ? { pinnedAt: s.pinnedAt } : {}),
     ...stepOf(s),
     // An ended session runs nothing (its list is cleared right after this upsert goes out).
-    ...(s.status === "ended" ? {} : backgroundField(s.id)),
+    ...(s.status === "ended" ? {} : { ...backgroundField(s.id), ...stoppedField(s.id) }),
     ...replyRouteOf(s),
     ...channelField(s),
     ...commandsRunField(s),
@@ -839,6 +839,11 @@ export class Registry {
   turnClosed(id: string, extra?: { lastSummary?: string }): void {
     this.ledger?.hook(id, "Stop");
     this.setStatus(id, "idle", extra);
+  }
+
+  /** The last question of a session was answered: its turn goes on, or there was none and it is idle. */
+  promptAnswered(id: string): void {
+    this.setStatus(id, this.ledger?.promptAnswered(id) ? "idle" : "working");
   }
 
   setStatus(

@@ -126,9 +126,10 @@ export class SessionLedger {
     if (event === "SessionEnd") set("ended", null);
     else if (event === "Stop" || event === "StopFailure") set("idle", false);
     else if (event === "SessionStart") set("idle", false);
-    else if (event === "PermissionRequest" || event === "Elicitation") set("waiting", true);
+    // A question opens no turn: a background agent asks after its chat's turn ended, and no Stop would close one.
+    else if (event === "PermissionRequest" || event === "Elicitation") set("waiting");
     else if (event === "Notification") {
-      if (WAITING_NOTIFICATIONS.has(type)) set("waiting", true);
+      if (WAITING_NOTIFICATIONS.has(type)) set("waiting");
     } else if (WORKING_HOOKS.has(event)) set("working", true);
   }
 
@@ -144,6 +145,18 @@ export class SessionLedger {
     e.source = "hook";
     e.missing = 0;
     delete e.waitingFor;
+  }
+
+  /** The question was answered. Returns whether no turn was open under it, so the session is idle again. */
+  promptAnswered(id: string): boolean {
+    const e = this.sessions.get(id);
+    if (e?.turnOpen !== false) return false;
+    if (e.status === "waiting") {
+      e.status = "idle";
+      e.observedAt = this.now();
+      delete e.waitingFor;
+    }
+    return true;
   }
 
   /**

@@ -10,6 +10,18 @@ import { cutDetail, inputText, shownOutput, shownText } from "./timeline.ts";
 
 const lists = new Map<string, BackgroundTask[]>();
 
+/** Tasks a phone's Stop ended, newest last: a phone that only sees the latest list still learns of them. */
+const stoppedIds = new Map<string, string[]>();
+const STOPPED_KEPT = 16;
+
+const stopKey = (sessionId: string, taskId: string) => `${sessionId}\0${taskId}`;
+
+/** `stoppedTasks` as sessions and lists carry it. */
+export function stoppedField(sessionId: string): { stoppedTasks?: string[] } {
+  const ids = stoppedIds.get(sessionId);
+  return ids?.length ? { stoppedTasks: [...ids] } : {};
+}
+
 /** The session's background list, for `publicSession`. */
 export function backgroundOf(sessionId: string): BackgroundTask[] {
   return lists.get(sessionId) ?? [];
@@ -23,6 +35,7 @@ export function runsInBackground(sessionId: string): boolean {
 /** Tests only. */
 export function resetBackground(): void {
   lists.clear();
+  stoppedIds.clear();
 }
 
 interface RawTask {
@@ -139,6 +152,8 @@ export class BackgroundTracker {
   private readonly trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
   private readonly tasksRoot: string;
+  /** Stops being carried out right now; a task marked `stopping` and not here waits for Claude Code to be free. */
+  private readonly running = new Set<string>();
 
   constructor(
     private readonly events: EventLog,
@@ -153,8 +168,13 @@ export class BackgroundTracker {
 
   /** After a restart: reload each live session's last list (phones already have it, so nothing is sent). */
   restore(isLive: (sessionId: string) => boolean): void {
-    for (const { sessionId, tasks } of this.events.latestBackground()) {
+    for (const { sessionId, tasks, stoppedTasks } of this.events.latestBackground()) {
       if (!Array.isArray(tasks) || !isLive(sessionId)) continue;
+      if (Array.isArray(stoppedTasks))
+        stoppedIds.set(
+          sessionId,
+          stoppedTasks.filter((x) => str(x) !== null),
+        );
       const kept = tasks.flatMap((t) => {
         const parsed = BackgroundTask.safeParse(t);
         return parsed.success ? [parsed.data] : [];
@@ -199,6 +219,8 @@ export class BackgroundTracker {
         ...(launch ? { prompt: launch.prompt, ...(launch.promptCut ? { promptCut: true } : {}) } : {}),
         startedAt: old?.startedAt ?? now,
         ...(!shell && (old?.activity ?? earlyActivity) ? { activity: old?.activity ?? earlyActivity } : {}),
+        ...(old?.stopping ? { stopping: true } : {}),
+        ...(old?.stopError ? { stopError: old.stopError } : {}),
       });
     }
     this.early.delete(sessionId);
@@ -349,12 +371,58 @@ export class BackgroundTracker {
   }
 
   /** The phone stopped this task (or found it gone): it leaves the list now, ahead of any notification. */
-  remove(sessionId: string, taskId: string): void {
+  remove(sessionId: string, taskId: string, stopped = false): void {
+    this.running.delete(stopKey(sessionId, taskId));
+    if (stopped) {
+      const ids = (stoppedIds.get(sessionId) ?? []).filter((id) => id !== taskId);
+      stoppedIds.set(sessionId, [...ids, taskId].slice(-STOPPED_KEPT));
+    }
     const list = lists.get(sessionId);
-    if (!list?.some((t) => t.id === taskId)) return;
+    if (list?.some((t) => t.id === taskId))
+      this.set(
+        sessionId,
+        list.filter((t) => t.id !== taskId),
+      );
+    // A Stop hook or a notice took it off first: the list is the same, but now says it was stopped.
+    else if (stopped) this.send(sessionId);
+  }
+
+  /** A stop of this task is being carried out. */
+  stopBegan(sessionId: string, taskId: string): void {
+    this.running.add(stopKey(sessionId, taskId));
+    this.mark(sessionId, taskId, { stopping: true });
+  }
+
+  /** It can't run now: the task stays `stopping` until `heldStops` hands it out again. */
+  stopHeld(sessionId: string, taskId: string): void {
+    this.running.delete(stopKey(sessionId, taskId));
+    this.mark(sessionId, taskId, { stopping: true });
+  }
+
+  stopFailed(sessionId: string, taskId: string, reason: string): void {
+    this.running.delete(stopKey(sessionId, taskId));
+    this.mark(sessionId, taskId, { stopError: reason });
+  }
+
+  /** The stops waiting for their turn, including those a restart of the helper cut off. */
+  heldStops(): { sessionId: string; taskId: string }[] {
+    return [...lists].flatMap(([sessionId, tasks]) =>
+      tasks
+        .filter((t) => t.stopping && !this.running.has(stopKey(sessionId, t.id)))
+        .map((t) => ({ sessionId, taskId: t.id })),
+    );
+  }
+
+  private mark(sessionId: string, taskId: string, state: { stopping?: true; stopError?: string }): void {
+    const list = lists.get(sessionId);
+    if (!list) return;
     this.set(
       sessionId,
-      list.filter((t) => t.id !== taskId),
+      list.map((t) => {
+        if (t.id !== taskId) return t;
+        const { stopping: _s, stopError: _e, ...rest } = t;
+        return { ...rest, ...state };
+      }),
     );
   }
 
@@ -398,11 +466,19 @@ export class BackgroundTracker {
     this.stoppedAt.delete(sessionId);
     this.stopRequests.delete(sessionId);
     for (const w of this.stopWaiters.get(sessionId) ?? []) w.settle("silent");
+    stoppedIds.delete(sessionId);
     if (lists.has(sessionId)) this.set(sessionId, []);
   }
 
   private set(sessionId: string, next: BackgroundTask[]): void {
     const before = lists.get(sessionId) ?? [];
+    // A task that is listed again (a resumed agent) is no longer a stopped one.
+    const ids = stoppedIds.get(sessionId);
+    if (ids?.length)
+      stoppedIds.set(
+        sessionId,
+        ids.filter((id) => !next.some((t) => t.id === id)),
+      );
     if (next.length) lists.set(sessionId, next);
     else lists.delete(sessionId);
     if (JSON.stringify(before) === JSON.stringify(next)) return;
@@ -446,6 +522,7 @@ export class BackgroundTracker {
       type: "session.background",
       sessionId,
       tasks: backgroundOf(sessionId).map((t) => ({ ...t })),
+      ...stoppedField(sessionId),
     });
   }
 }

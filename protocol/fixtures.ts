@@ -592,6 +592,22 @@ const background = {
   stopParams: RpcSchemas["session.stopBackground"].parse({ sessionId: session.id, taskId: devServer.id }),
   stopped: BackgroundStopResult.parse({ outcome: "stopped", message: "Stopped." }),
   finished: BackgroundStopResult.parse({ outcome: "finished", message: "It had already finished." }),
+  // Claude is busy: the helper keeps the stop and the task says so until it is done or has failed.
+  held: BackgroundStopResult.parse({ outcome: "held", message: "Relay will stop it when Claude is free." }),
+  stoppingTask: BackgroundTask.parse({ ...devServer, stopping: true }),
+  // The held Stop happened: the list no longer has the task, and says it was stopped.
+  stoppedList: RelayEvent.parse({
+    seq: 43,
+    ts: now,
+    type: "session.background",
+    sessionId: session.id,
+    tasks: [helperTests],
+    stoppedTasks: [devServer.id],
+  }),
+  failedTask: BackgroundTask.parse({
+    ...devServer,
+    stopError: "Claude Code didn't stop it. Stop it at the computer.",
+  }),
   unreachable: BackgroundStopResult.parse({
     outcome: "unreachable",
     message: "Relay can't reach Claude Code's terminal. Stop it at the computer.",

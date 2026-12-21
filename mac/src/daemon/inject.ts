@@ -1278,6 +1278,10 @@ const TASK_WORDS = {
 const TASKS_SETTLE_MS = 150;
 const TASKS_POLLS = 20;
 
+/** A refusal that passes by itself: a question or a draft on screen. The stop waits for it. */
+export const stopCanWait = (message: string) =>
+  message === TASK_WORDS.covered || message === TASK_WORDS.draft;
+
 /**
  * Stops the background shell running `command` through Claude Code's `/tasks` list: opens it, moves the cursor to the
  * one row whose command matches (reading the screen again before every key), presses x, and closes the list. A

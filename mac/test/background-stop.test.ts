@@ -339,7 +339,7 @@ describe("session.stopBackground", () => {
     const { stop, seen } = setup("idle", t.ops);
     expect(await stop("b1")).toEqual({ result: { outcome: "stopped", message: "Stopped." } });
     expect(backgroundOf("s1").map((x) => x.id)).toEqual(["a1"]);
-    expect(seen).toEqual([["a1"]]);
+    expect(seen).toEqual([["b1", "a1"], ["a1"]]);
   });
 
   test("a task the helper no longer lists had finished", async () => {
@@ -349,10 +349,10 @@ describe("session.stopBackground", () => {
     });
   });
 
-  test("a session that is working is left alone", async () => {
+  test("a session that is working has its stop held, with nothing typed", async () => {
     const t = terminal({ rows: ["npm run dev"] });
     const busy = setup("working", t.ops);
-    expect(await busy.stop("b1")).toMatchObject({ result: { outcome: "unreachable" } });
+    expect(await busy.stop("b1")).toMatchObject({ result: { outcome: "held" } });
     expect(t.log).toEqual([]);
     expect(backgroundOf("s1").length).toBe(2);
   });
