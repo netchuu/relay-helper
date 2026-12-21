@@ -38,6 +38,7 @@ const LIMIT = [
 const UNREADABLE = ["  some output", RULE, "  Showing detailed transcript · ? for shortcuts"].join("\n");
 
 const read = platform.presence.read;
+const tabRoutes = platform.typing.routes;
 // The watcher's cards outlive a test, so each one gets its own session.
 let count = 0;
 let id = "s0";
@@ -46,9 +47,12 @@ beforeEach(() => {
   forgetHeld(id);
   for (const other of pendingPicks.ids()) pendingPicks.clear(other);
   platform.presence.read = async () => ({ idleSeconds: 60, locked: false, source: "test" });
+  // The session is an iTerm tab, which the session update only knows a route for on macOS.
+  platform.typing.routes = (t) => (t === "iTerm.app" || !t ? ["iterm"] : []);
 });
 afterEach(() => {
   platform.presence.read = read;
+  platform.typing.routes = tabRoutes;
 });
 
 /** An iTerm tab: a prompt with the mode's footer, or `cover` over it until a key closes it. */
