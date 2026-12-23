@@ -276,7 +276,7 @@ describe("session.send: no wait for typing, a draft or a locked Mac", () => {
 
   test("a locked Mac with only the desktop app and no inbox socket: fails at once with a plain line", async () => {
     locked = true;
-    const r = rig({ claudePid: 4242 });
+    const r = rig({ claudePid: process.pid });
     const gui: GuiOps = {
       desktopReady: async () => true,
       sendToDesktop: async () => "locked",

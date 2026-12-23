@@ -109,7 +109,7 @@ export async function runDaemon(): Promise<void> {
   // The lists the phones last saw survive a restart (background-work).
   background.restore((id) => {
     const s = registry.get(id);
-    return Boolean(s && s.status !== "ended");
+    return Boolean(s && s.status !== "ended" && !s.idleStopped);
   });
   const held = new HeldReplies({ events, registry });
   const sent = new SentMessages(undefined, undefined, undefined, db, (c) =>
@@ -236,6 +236,8 @@ export async function runDaemon(): Promise<void> {
     const kept = registry.reviveAfterReboot(lastAliveAt);
     if (kept > 0) log.info("chats kept open after a reboot", { kept });
   }
+  // Before any phone asks: nothing whose process is gone is shown as running.
+  registry.sweepDead();
   const beat = () => setSetting(db, "helper.lastAliveAt", Date.now());
   beat();
   const hooks = new HookHandler(deps);

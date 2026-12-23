@@ -366,11 +366,11 @@ describe("route order", () => {
 
   test("no route at all, and the real inbox client on a socket that isn't there: unavailable", async () => {
     const none = setup();
-    await none.working("s1", { claudePid: 4242 });
+    await none.working("s1", { claudePid: process.pid });
     expect(errOf(await none.rpc("session.interrupt", { sessionId: "s1" }, "d"))?.code).toBe("unavailable");
     const real = setup({ inbox: "real" });
     const dir = tmp("relay-noinbox-");
-    await real.working("s2", { socket: join(dir, "gone.sock"), token: "t", claudePid: 4242 });
+    await real.working("s2", { socket: join(dir, "gone.sock"), token: "t", claudePid: process.pid });
     expect(errOf(await real.rpc("session.interrupt", { sessionId: "s2" }, "d"))?.code).toBe("unavailable");
     expect(real.registry.get("s2")?.status).toBe("working");
     expect(real.turnsDone()).toEqual([]);

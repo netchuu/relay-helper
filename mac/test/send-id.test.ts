@@ -43,7 +43,7 @@ function helper(extra: Partial<RpcDeps> = {}) {
   const registry = new Registry(db, events);
   registry.touch("s1", {
     cwd: "/Users/me/Projects/web-shop",
-    env: { termProgram: "iTerm.app", claudePid: 4242 },
+    env: { termProgram: "iTerm.app", claudePid: process.pid },
   });
   registry.touch("s2", { cwd: "/Users/me/Projects/api", env: { termProgram: "iTerm.app", claudePid: 4343 } });
   const queue = new ReplyQueue(db, events, registry);

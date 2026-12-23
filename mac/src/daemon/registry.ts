@@ -246,6 +246,8 @@ function toRecord(r: SessionRow): SessionRecord {
 
 /** The public view sent to clients: never includes socket tokens or local paths beyond cwd. */
 export function publicSession(s: SessionRecord): Session {
+  // No process runs it: nothing live is shown, only what a message can continue.
+  const over = s.status === "ended" || s.idleStopped === true;
   const atMac = atMacOfSession(s.id);
   return {
     id: s.id,
@@ -254,8 +256,8 @@ export function publicSession(s: SessionRecord): Session {
     project: s.project,
     branch: s.branch,
     kind: s.kind,
-    status: atMac && s.status !== "ended" ? "waiting" : s.status,
-    ...(atMac && s.status !== "ended" ? { atMac } : {}),
+    status: atMac && !over ? "waiting" : s.status,
+    ...(atMac && !over ? { atMac } : {}),
     ...(s.status === "ended" && s.endReason ? { endReason: s.endReason } : {}),
     ...(s.status === "ended" && s.replacedBy ? { replacedBy: s.replacedBy } : {}),
     ...(s.replaces ? { replaces: s.replaces } : {}),
@@ -269,22 +271,22 @@ export function publicSession(s: SessionRecord): Session {
     ...(s.originalName !== undefined ? { originalName: s.originalName } : {}),
     ...(s.pinnedAt != null ? { pinnedAt: s.pinnedAt } : {}),
     ...stepOf(s),
-    // An ended session runs nothing (its list is cleared right after this upsert goes out).
-    ...(s.status === "ended" ? {} : { ...backgroundField(s.id), ...stoppedField(s.id) }),
+    // Such a session runs nothing (its list is cleared right after this upsert goes out).
+    ...(over ? {} : { ...backgroundField(s.id), ...stoppedField(s.id) }),
     ...replyRouteOf(s),
     ...channelField(s),
     ...commandsRunField(s),
-    ...(s.status === "ended" ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
+    ...(over ? {} : { ...heldField(s.id), ...permissionModeField(s.id) }),
     ...(s.idleStopped && s.status !== "ended" ? { idleStopped: true as const } : {}),
-    ...(s.movedAt != null && s.status !== "ended" ? { movedToTerminal: true as const } : {}),
+    ...(s.movedAt != null && !over ? { movedToTerminal: true as const } : {}),
     // The menu of modes the phone can switch to: only where the helper can press Shift+Tab in the session's terminal.
-    ...(s.status === "ended" || !modeChangeable(s) ? {} : { permissionModes: offeredModes(s.id) }),
+    ...(over || !modeChangeable(s) ? {} : { permissionModes: offeredModes(s.id) }),
     // Model and effort as Claude Code reports them; left out for app sessions, which get no model picker.
-    ...(s.status === "ended" || !modelChangeable(s) ? {} : { ...modelOf(s.id), ...pickFields(s.id) }),
+    ...(over || !modelChangeable(s) ? {} : { ...modelOf(s.id), ...pickFields(s.id) }),
     // What is left of the limits (usage-left); an ended session shows none.
-    ...(s.status === "ended" ? {} : usageField(s.id)),
+    ...(over ? {} : usageField(s.id)),
     // Claude Code's suggested next message (suggestion): only while idle, and only where messages can be sent.
-    ...(s.status === "idle" && s.canReceive ? suggestionField(s.id) : {}),
+    ...(s.status === "idle" && s.canReceive && !over ? suggestionField(s.id) : {}),
   };
 }
 
@@ -782,14 +784,24 @@ export class Registry {
       .get(sessionId);
   }
 
+  /** Ends the session when its own process is gone, whatever hooks or `claude agents` last said about it. */
+  endIfDead(id: string): void {
+    const s = this.get(id);
+    if (!s || s.status === "ended" || s.idleStopped || this.parked.has(id)) return;
+    if (s.pid && !sessionAlive(s)) this.endDead(s);
+  }
+
+  /** `running`: sessions a look has just listed with a process. */
+  sweepDead(running: Array<{ sessionId: string; pid?: number }> = []): void {
+    const listed = new Set(running.filter((r) => r.pid).map((r) => r.sessionId));
+    for (const s of this.list()) if (!listed.has(s.id)) this.endIfDead(s.id);
+  }
+
   /** Without `claude agents`: a session whose process is gone has ended; "working" with nothing written for half an hour was left open. */
   private sweep(): void {
+    this.sweepDead();
     for (const s of this.list()) {
       if (s.idleStopped || this.parked.has(s.id)) continue;
-      if (s.pid && !sessionAlive(s)) {
-        this.endDead(s);
-        continue;
-      }
       const { changed, lastActivity } = this.correctTimes(s, undefined);
       if (
         !this.ledger &&
@@ -1019,6 +1031,7 @@ export class Registry {
       this.ledger.snapshot(looked, lookStartedAt);
       this.followLedger();
       this.discover(live);
+      this.sweepDead(live);
       return;
     }
     const liveIds = new Set(live.map((s) => s.sessionId));
@@ -1063,6 +1076,7 @@ export class Registry {
       if (Math.max(this.touchedAt.get(s.id) ?? 0, this.workingAt.get(s.id) ?? 0) > askedAt) continue;
       this.endDead(s);
     }
+    this.sweepDead(live);
   }
 
   /** With the ledger: adds sessions the hooks never reported and fixes their times; status and ends come from the ledger. */

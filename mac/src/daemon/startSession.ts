@@ -258,6 +258,11 @@ export async function startSession(opts: StartOptions): Promise<{ sessionId: str
 
 const opening = new Map<string, Promise<{ sessionId: string; alreadyOpen?: true }>>();
 
+/** A start of this chat that is still on its way. */
+export function openingChat(chatId: string): Promise<unknown> | undefined {
+  return opening.get(chatId);
+}
+
 /**
  * `session.openChat`: continues a past chat of the folder `sessionId` runs in, in a terminal the helper types into.
  * A chat that is open already is returned as it is; two calls for one chat share one start.

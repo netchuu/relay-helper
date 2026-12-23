@@ -493,12 +493,12 @@ describe("session.interrupt: through the inbox", () => {
 
   test("an unreachable inbox, or no route at all, is unavailable", async () => {
     const a = setup({ inboxFails: true });
-    await a.working("s1", INBOX);
+    await a.working("s1", { ...INBOX, claudePid: process.pid });
     expect(await a.rpc("session.interrupt", { sessionId: "s1" }, "d")).toMatchObject({
       error: { code: "unavailable" },
     });
     const b = setup();
-    await b.working("s1", { claudePid: 4242 });
+    await b.working("s1", { claudePid: process.pid });
     expect(await b.rpc("session.interrupt", { sessionId: "s1" }, "d")).toMatchObject({
       error: { code: "unavailable" },
     });

@@ -87,7 +87,7 @@ import { withoutIdeContext } from "./render.ts";
 import type { ReplyQueue } from "./replyQueue.ts";
 import { SentMessages, sendIdsField } from "./sentMessages.ts";
 import { slashCommandsFor } from "./slashCommands.ts";
-import { openChat, StartError, sessionDirectories, startSession } from "./startSession.ts";
+import { openChat, openingChat, StartError, sessionDirectories, startSession } from "./startSession.ts";
 import { liveStep, parseStepsJson } from "./steps.ts";
 import { StopError, stopWaitsForSend, type TurnStopper } from "./stop.ts";
 import type { SuggestionWatcher } from "./suggestion.ts";
@@ -278,9 +278,20 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     actor: string,
     sendId?: string,
   ): Promise<SessionResumed> {
+    if (!text.trim()) throw new RpcFailure("bad_request", "Write a message to continue the session with.");
+    // Already being continued (the phone's Continue): the message follows it, no second start.
+    const starting = openingChat(sessionId);
+    if (starting) {
+      await starting.catch(() => {});
+      if (d.registry.get(sessionId)?.status !== "ended" && !d.registry.get(sessionId)?.idleStopped) {
+        await send(sessionId, text, undefined, actor, sendId, true);
+        audit(d.db, actor, "session.resume", { sessionId, chars: text.length });
+        return { via: "headless" } satisfies SessionResumed;
+      }
+    }
+    d.registry.endIfDead(sessionId);
     const session = d.registry.get(sessionId);
     if (!session) throw new RpcFailure("not_found", "session not found");
-    if (!text.trim()) throw new RpcFailure("bad_request", "Write a message to continue the session with.");
     if (!d.terminal || !d.claudeBin)
       throw new RpcFailure("unavailable", "Sessions can't be continued on this computer.");
     // Never a second copy of a session that is still alive: its terminal, app or editor has the process.
@@ -556,6 +567,11 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     },
 
     "session.openChat": async ({ sessionId, chatId }, actor) => {
+      d.registry.endIfDead(chatId);
+      const chat = d.registry.get(chatId);
+      // Never a second copy of a process that is still alive.
+      if (chat?.status === "ended" && holdsProcess(chat))
+        throw new RpcFailure("conflict", "This session is still running on the computer.");
       try {
         const opened = await openChat({
           registry: d.registry,
@@ -563,6 +579,8 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           terminal: d.terminal,
           sessionId,
           chatId,
+          // Continuing itself: its conversation may be filed outside its folder, as for session.resume.
+          chatExists: chatId === sessionId && chat !== null && hasTranscript(chat),
         });
         audit(d.db, actor, "session.openChat", {
           sessionId,
@@ -729,6 +747,13 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         return await d.stopper.interrupt(sessionId, actor, turnId);
       } catch (err) {
         if (err instanceof StopError) {
+          // Unreachable because its process is gone: the chat has ended, nothing to press Esc on.
+          if (err.code === "unavailable") {
+            d.registry.endIfDead(sessionId);
+            const now = d.registry.get(sessionId);
+            if (!now || now.status === "ended" || now.idleStopped)
+              throw new RpcFailure("conflict", "nothing to stop: the session isn't working");
+          }
           log.info("session.interrupt refused", { sessionId, code: err.code, reason: err.message });
           throw new RpcFailure(err.code, err.message);
         }
@@ -1129,8 +1154,13 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         audit(d.db, actor, "session.send", { sessionId, via: res.via, chars: text.length, files });
         return res;
       } catch (err) {
-        if (err instanceof DeliveryError)
+        if (err instanceof DeliveryError) {
+          // Its process is gone: the chat has ended, and the phone continues it with this message.
+          d.registry.endIfDead(sessionId);
+          const after = d.registry.get(sessionId);
+          if (gone(after)) throw goneError(after);
           throw new RpcFailure("unavailable", err.message, canResume(session) ? true : undefined);
+        }
         throw err;
       } finally {
         if (withFiles) for (const id of ids ?? []) held.delete(id);
@@ -1143,9 +1173,10 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     d.hasTranscript ??
     ((s: SessionRecord) => transcriptPathFor(s) !== null || chatFile(s.cwd, s.id) !== null);
 
-  /** A cleared chat keeps the pid of the Claude Code process that went on in its successor, so that process is not its own. */
+  /** A chat left with /clear or /resume keeps the pid of a process that went on to another chat, so it isn't its own. */
   function holdsProcess(session: SessionRecord): boolean {
-    if (session.status === "ended" && session.endReason === "clear") return false;
+    if (session.status === "ended" && (session.endReason === "clear" || session.endReason === "resume"))
+      return false;
     return sessionAlive(session);
   }
 

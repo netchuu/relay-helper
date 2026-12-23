@@ -162,7 +162,8 @@ export class BackgroundTracker {
     this.throttleMs = opts.throttleMs ?? 1000;
     this.tasksRoot = opts.tasksRoot ?? process.env.CLAUDE_CODE_TMPDIR ?? "/tmp";
     events.subscribe((e) => {
-      if (e.type === "session.upsert" && e.session.status === "ended") this.clear(e.session.id);
+      if (e.type === "session.upsert" && (e.session.status === "ended" || e.session.idleStopped))
+        this.clear(e.session.id);
     });
   }
 

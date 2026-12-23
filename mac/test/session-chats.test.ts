@@ -11,9 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatList, ChatOpened, RpcSchemas } from "../../protocol/index.ts";
+import type { RelayConfig } from "../src/config.ts";
+import { Broker } from "../src/daemon/broker.ts";
 import { chatFile } from "../src/daemon/chats.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
+import { HookHandler } from "../src/daemon/hooks.ts";
+import type { PresenceMonitor } from "../src/daemon/presence.ts";
 import { Registry } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { resumeCommand } from "../src/daemon/startSession.ts";
@@ -36,6 +40,7 @@ let home: string;
 let cwd: string;
 let folder: string;
 let registry: Registry;
+let hooks: HookHandler;
 let ran: { cmd: string[]; cwd: string }[];
 let screen: string;
 let rpc: ReturnType<typeof createRpc>;
@@ -61,6 +66,14 @@ beforeEach(() => {
   const events = new EventLog(db);
   registry = new Registry(db, events);
   registry.touch("current", { cwd });
+  hooks = new HookHandler({
+    db,
+    events,
+    registry,
+    broker: new Broker(db, events),
+    presence: { noteLocalActivity() {} } as unknown as PresenceMonitor,
+    config: { previewChars: 600 } as RelayConfig,
+  });
   ran = [];
   screen = PROMPT;
   rpc = createRpc({
@@ -250,6 +263,28 @@ describe("session.openChat", () => {
     registry.setStatus(id(1), "ended");
     await call("session.openChat", { sessionId: "current", chatId: id(1) });
     expect(registry.get(id(1))?.status).toBe("idle");
+  });
+
+  test.each([
+    ["the chat its process went on to", 2],
+    ["itself", 1],
+  ])("a chat left with /resume opens again from %s", async (_from, from) => {
+    const hook = (event: string, n: number, fields: object) =>
+      hooks.handle(
+        {
+          payload: { hook_event_name: event, session_id: id(n), cwd, ...fields },
+          env: { claudePid: process.pid },
+        },
+        new AbortController().signal,
+      );
+    chat(1, [user("Past", at(1))], at(1));
+    chat(2, [user("Now", at(2))], at(2));
+    await hook("SessionStart", 1, {});
+    await hook("SessionEnd", 1, { reason: "resume" });
+    await hook("SessionStart", 2, { source: "resume" });
+    const res = await call("session.openChat", { sessionId: id(from as number), chatId: id(1) });
+    expect(res.result).toEqual({ sessionId: id(1) });
+    expect(ran).toHaveLength(1);
   });
 
   test("a chat that is open already is opened, not started again", async () => {

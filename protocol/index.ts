@@ -392,7 +392,7 @@ export const Session = z.object({
   commandsRun: z.boolean().optional(),
   /** Set by older helpers while a session ran in a headless Claude Code process they started; current helpers continue a chat in a terminal of their own and never set it. */
   runsInHelper: z.literal(true).optional(),
-  /** Set by older helpers for an idle chat they stopped: no terminal and no process, still listed, and a message continues it (`session.resume`). */
+  /** No process runs the chat (the computer restarted under it, or an older helper stopped it): still listed, and a message or `session.openChat` with its own id continues it. */
   idleStopped: z.literal(true).optional(),
   /** True when the chat started from the phone and was then continued in the person's own terminal (`terminal` says which). */
   movedToTerminal: z.literal(true).optional(),

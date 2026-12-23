@@ -3,13 +3,14 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RelayConfig } from "../src/config.ts";
+import { BackgroundTracker, backgroundOf, resetBackground } from "../src/daemon/background.ts";
 import { Broker } from "../src/daemon/broker.ts";
 import { type DB, openDb } from "../src/daemon/db.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { HookHandler } from "../src/daemon/hooks.ts";
 import { closeOnKeptOpen } from "../src/daemon/keptOpen.ts";
 import { SessionLedger } from "../src/daemon/ledger.ts";
-import { Registry, sessionAlive } from "../src/daemon/registry.ts";
+import { publicSession, Registry, type SessionRecord, sessionAlive } from "../src/daemon/registry.ts";
 import { createRpc, type RpcDeps } from "../src/daemon/rpc.ts";
 import { SentMessages } from "../src/daemon/sentMessages.ts";
 import { TurnStopper } from "../src/daemon/stop.ts";
@@ -119,6 +120,7 @@ beforeEach(() => {
     claudeBin,
     terminal: launcher,
     typeOps: terminals.ops,
+    stopper,
     config,
     presence: { get: () => ({ present: false }), noteLocalActivity() {} },
   } as unknown as RpcDeps);
@@ -336,5 +338,92 @@ describe("a restart or shutdown that ran its hooks before the helper stopped", (
     db.query("UPDATE sessions SET ended_at = ? WHERE id = 'a1'").run(BEFORE);
     db.query("INSERT INTO session_end_reasons (session_id, reason) VALUES ('a1', 'other')").run();
     expect(registry.reviveAfterReboot(BEFORE + 1000)).toBe(0);
+  });
+});
+
+describe("a session whose process and inbox are gone", () => {
+  /** A live row with its turn open, a socket nothing listens on and a pid nothing runs. */
+  function dead(status = "working") {
+    saved(ID, { status });
+    registry.resolveChannel(ID, { socket: join(work, "gone.sock"), token: "t", claudePid: 99_999_991 });
+    openTurn();
+  }
+  const listing = (rows: unknown[]) =>
+    writeFileSync(claudeBin, `#!/bin/sh\necho '${JSON.stringify(rows)}'\n`);
+
+  test("ends on the next look though `claude agents` still lists it as working", async () => {
+    listing([{ sessionId: ID, kind: "background", cwd: work, state: "working" }]);
+    registry.useLedger(new SessionLedger());
+    dead();
+    await registry.reconcile(claudeBin);
+    expect(registry.get(ID)).toMatchObject({ status: "idle", idleStopped: true, socketPath: null });
+  });
+
+  test("is left alone while the look lists it with a process", async () => {
+    listing([{ sessionId: ID, cwd: work, pid: process.pid, status: "busy" }]);
+    registry.useLedger(new SessionLedger());
+    dead();
+    await registry.reconcile(claudeBin);
+    expect(registry.get(ID)?.idleStopped).toBeUndefined();
+    expect(registry.get(ID)?.status).not.toBe("ended");
+  });
+
+  test("shows no background work, to phones or after a helper restart", () => {
+    resetBackground();
+    const events = new EventLog(db);
+    registry = new Registry(db, events);
+    const tracker = new BackgroundTracker(events);
+    dead("idle");
+    tracker.stopped(ID, [{ id: "b1", type: "shell", status: "running", command: "sleep 100" }]);
+    expect(backgroundOf(ID)).toHaveLength(1);
+    registry.sweepDead();
+    expect(backgroundOf(ID)).toHaveLength(0);
+    const shown = publicSession(registry.get(ID) as SessionRecord);
+    expect(shown).toMatchObject({ status: "idle", idleStopped: true });
+    expect(shown.background).toBeUndefined();
+    expect(shown.turnId).toBeUndefined();
+  });
+
+  test("Stop says there is nothing to stop, not that the session is out of reach", async () => {
+    dead();
+    const res = await call("session.interrupt", { sessionId: ID });
+    expect(res.error?.code).toBe("conflict");
+    expect(registry.get(ID)?.idleStopped).toBe(true);
+  });
+
+  test("a message that finds it dead is refused as one that can continue the chat", async () => {
+    dead("idle");
+    terminals.ops.routes = () => [];
+    const res = await call("session.send", { sessionId: ID, text: "go on" });
+    expect(res.error).toMatchObject({ code: "not_found", canResume: true });
+  });
+
+  test("Continue starts it with no message, and one typed meanwhile follows without a second start", async () => {
+    dead("idle");
+    registry.sweepDead();
+    const opened = call("session.openChat", { sessionId: ID, chatId: ID });
+    // What the phone does: the send is refused as one that can continue, and resume follows the start.
+    expect((await call("session.send", { sessionId: ID, text: "x" })).error).toMatchObject({
+      canResume: true,
+    });
+    const sentNow = await call("session.resume", { sessionId: ID, text: "typed meanwhile" });
+    expect((await opened).result).toEqual({ sessionId: ID });
+    expect(sentNow.result).toBeDefined();
+    expect(launched).toHaveLength(1);
+    expect(terminals.typed).toEqual(["pty:typed meanwhile"]);
+    expect(registry.get(ID)?.idleStopped).toBeUndefined();
+  });
+
+  test("Continue finds a conversation filed outside the chat's folder", async () => {
+    saved(ID, { status: "idle", transcript: false });
+    const folder = join(process.env.HOME as string, ".claude", "projects", "-another-folder");
+    mkdirSync(folder, { recursive: true });
+    const elsewhere = join(folder, `${ID}.jsonl`);
+    writeFileSync(elsewhere, "{}\n");
+    db.query("UPDATE sessions SET transcript = ? WHERE id = ?").run(elsewhere, ID);
+    registry.sweepDead();
+    const opened = await call("session.openChat", { sessionId: ID, chatId: ID });
+    expect(opened.result).toEqual({ sessionId: ID });
+    expect(launched).toHaveLength(1);
   });
 });
