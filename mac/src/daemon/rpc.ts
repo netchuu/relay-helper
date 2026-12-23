@@ -54,7 +54,6 @@ import type { HeldReplies } from "./held.ts";
 import { type HelperUpdate, UpdateRefused } from "./helperUpdate.ts";
 import {
   askToStopTask,
-  confirmModelSwitch,
   coveredScreen,
   DeliveryError,
   DialogOpen,
@@ -62,7 +61,6 @@ import {
   defaultTypeOps,
   deliver,
   type KeyOps,
-  modelResultsOnScreen,
   PHONE_PREFIX,
   pressKey,
   readScreen,
@@ -1095,7 +1093,8 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       text = composeMessage(message, refs);
       files = refs.length;
     }
-    if (d.broker.hasOpen(sessionId))
+    // A dialog's question holds the message (a phone that knows the reason); any other prompt refuses it.
+    if (d.broker.hasOpen(sessionId) && !(dialogs && d.replies && dialogAsked(sessionId)))
       throw new RpcFailure("conflict", "the session is waiting for an answer; answer its prompt instead");
     if (pendingPicks.ids().includes(sessionId)) await applyPicks(sessionId);
     // One send per session at a time, so messages arrive in the order they were sent.
@@ -1200,8 +1199,12 @@ export function createRpc(d: RpcDeps): DaemonRpc {
       lookAtBlock(sessionId);
       return { via: "queued", reason: "dialog" };
     };
-    // Earlier messages still wait for the dialog: this one goes behind them.
-    if (dialogs && d.replies?.list(sessionId).some((r) => r.waitsFor === "dialog"))
+    // The dialog's question is on the phone, or earlier messages still wait for one: this one goes behind them.
+    if (
+      dialogs &&
+      (d.replies?.list(sessionId).some((r) => r.waitsFor === "dialog") ||
+        (d.broker.hasOpen(sessionId) && dialogAsked(sessionId)))
+    )
       return holdForDialog(new DialogOpen(""));
     // Fresh reading, not the 5 s presence poll: the lock decides whether the desktop app can be typed into.
     const { idleSeconds, locked } = await platform.presence.read({
@@ -1212,7 +1215,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     // Watching for the hook before the post: a message through the inbox that Claude Code doesn't take is held.
     const watch = d.held?.expect(sessionId, `${PHONE_PREFIX}\n${text}`, { sendId });
     try {
-      const res = await deliver(
+      const { modelQuestion, ...res } = await deliver(
         session,
         text,
         {
@@ -1224,6 +1227,7 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         d.typeOps,
       );
       sent.delivered(sessionId, text);
+      if (modelQuestion) lookAtBlock(sessionId);
       if (res.submitted === false) {
         const name = session.name ?? session.project ?? "the session";
         d.events.emit({
@@ -1249,6 +1253,10 @@ export function createRpc(d: RpcDeps): DaemonRpc {
     }
   }
 
+  /** The only thing the session asks is a terminal dialog's question. */
+  const dialogAsked = (sessionId: string): boolean =>
+    !!d.broker.openDialogOf(sessionId) && d.broker.listOpen(sessionId).every((p) => !!p.dialog);
+
   /** Claude is working or waiting for an answer: the prompt isn't free for a command. */
   const modelBusy = (sessionId: string) =>
     d.registry.get(sessionId)?.status === "working" || d.broker.hasOpen(sessionId);
@@ -1265,7 +1273,6 @@ export function createRpc(d: RpcDeps): DaemonRpc {
         tmuxSockets: session.tmuxSocket ? [session.tmuxSocket] : [],
       });
       try {
-        const resultsBefore = model !== undefined ? await modelResultsOnScreen(session, d.typeOps) : 0;
         const delivered = await deliver(
           session,
           command,
@@ -1277,17 +1284,12 @@ export function createRpc(d: RpcDeps): DaemonRpc {
           },
           d.typeOps,
         );
-        // Answered before the next queued message is typed, which would land in the question.
-        if (model !== undefined) {
-          const answer = await confirmModelSwitch(session, delivered.via, model, d.typeOps, resultsBefore);
-          if (answer === "other") {
-            lookAtBlock(sessionId);
-            throw new RpcFailure(
-              "conflict",
-              "Claude Code is asking something else. Answer it, then try again.",
-            );
-          }
-        }
+        if (delivered.modelQuestion) lookAtBlock(sessionId);
+        if (delivered.modelQuestion === "other")
+          throw new RpcFailure(
+            "conflict",
+            "Claude Code is asking something else. Answer it, then try again.",
+          );
         return delivered;
       } catch (err) {
         // The pick waits for the question, as it does for a busy Claude.

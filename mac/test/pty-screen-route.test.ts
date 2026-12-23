@@ -191,4 +191,13 @@ describe("the pty route reads its screen", () => {
     expect(await confirmModelSwitch(sessionWith(), "pty", "sonnet", ops, 0, 50)).toBe("confirmed");
     expect(keys).toEqual(["enter"]);
   });
+
+  test("Switch model? is read through the host screen's colour codes", async () => {
+    const styled = readFileSync(
+      new URL("./fixtures/screens/claude-2.1.357-switch-model-question-styled.txt", import.meta.url),
+      "utf8",
+    );
+    const ops = ptyOps({ ptyScreen: async () => styled, enterPty: async () => ({ ok: true }) });
+    expect(await confirmModelSwitch(sessionWith(), "pty", "sonnet", ops, 0, 50)).toBe("confirmed");
+  });
 });

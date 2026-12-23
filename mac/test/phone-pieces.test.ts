@@ -237,6 +237,10 @@ describe("a whole attachment file as one message", () => {
     expect((await hostInfo()).capabilities).toContain("pickIds");
   });
 
+  test("the helper says dialogHold in its capabilities", async () => {
+    expect((await hostInfo()).capabilities).toContain("dialogHold");
+  });
+
   test("the helper says attachmentBody in its capabilities", async () => {
     expect((await hostInfo()).capabilities).toContain("attachmentBody");
   });

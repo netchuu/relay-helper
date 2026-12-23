@@ -1,5 +1,6 @@
 // What a question or an unreadable screen blocks is held, shown on the phone, and carried out once the screen is free.
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { Broker } from "../src/daemon/broker.ts";
 import { openDb } from "../src/daemon/db.ts";
 import { DialogWatcher } from "../src/daemon/dialogWatch.ts";
@@ -37,6 +38,11 @@ const LIMIT = [
 // The transcript view's footer holds the words that also mark manual mode.
 const UNREADABLE = ["  some output", RULE, "  Showing detailed transcript · ? for shortcuts"].join("\n");
 
+const SWITCH = readFileSync(
+  new URL("./fixtures/screens/claude-2.1.357-switch-model-question.txt", import.meta.url),
+  "utf8",
+);
+
 const read = platform.presence.read;
 const tabRoutes = platform.typing.routes;
 // The watcher's cards outlive a test, so each one gets its own session.
@@ -72,6 +78,10 @@ function setup(cover: string) {
     keys: [] as string[],
     typed: [] as string[],
     onKey: undefined as ((key: string) => void) | undefined,
+    onType: undefined as (() => void) | undefined,
+    beforeEnter: undefined as (() => Promise<void>) | undefined,
+    /** Enter leaves the question drawn, as before Claude Code redraws. */
+    lingers: false,
   };
   const screen = () => term.cover ?? [RULE, "❯ ", RULE, FOOTERS[MODES[term.mode] as string]].join("\n");
   const ops: TypeOps = {
@@ -84,11 +94,13 @@ function setup(cover: string) {
     peek: async () => ({ front: true, screen: screen() }),
     type: async (_route, _tty, text) => {
       term.typed.push(text);
+      term.onType?.();
       return true;
     },
     enter: async () => {
+      await term.beforeEnter?.();
       term.keys.push("enter");
-      term.cover = null;
+      if (!term.lingers) term.cover = null;
       return true;
     },
     tabKey: async (_route, _tty, key) => {
@@ -326,3 +338,75 @@ for (const first of ["the new pick", "the held pick"]) {
     expect(t.pending()).toBeUndefined();
   });
 }
+
+const switchDone = "Yes, switch to Sonnet 5.6";
+
+test("a /model question left for the phone is a card, and messages wait behind it", async () => {
+  const t = setup("");
+  t.term.cover = null;
+  t.term.onType = () => {
+    t.term.cover = SWITCH;
+  };
+  expect(await t.call("session.send", { sessionId: id, text: "/model opus", sendId: "m0" })).toEqual({
+    result: { via: "iterm" },
+  });
+  t.term.onType = undefined;
+  await t.settle();
+  expect(t.broker.listOpen(id).map((p) => p.dialog?.kind)).toEqual(["modelSwitch"]);
+  expect(t.atMac()).toBeUndefined();
+
+  expect(await t.call("session.send", send())).toEqual({ result: { via: "queued", reason: "dialog" } });
+  await t.drain();
+  expect(t.term.typed).toEqual(["/model opus"]);
+
+  await t.answer(switchDone);
+  expect(t.term.keys.at(-1)).toBe("enter");
+  await t.drain();
+  expect(t.term.typed).toEqual(["/model opus", "Ship it"]);
+});
+
+test("a /model question for the model asked is answered without a card, even if the screen is read meanwhile", async () => {
+  const t = setup("");
+  t.term.cover = null;
+  t.term.onType = () => {
+    t.term.cover = SWITCH;
+  };
+  const cards: number[] = [];
+  t.term.beforeEnter = async () => {
+    await t.dialogs.look(id, true);
+    cards.push(t.broker.listOpen(id).length);
+  };
+  expect(await t.call("session.send", { sessionId: id, text: "/model sonnet" })).toEqual({
+    result: { via: "iterm" },
+  });
+  expect([t.term.keys, cards, t.broker.listOpen(id)]).toEqual([["stash", "enter"], [0], []]);
+});
+
+test("a switch question opened at the computer goes to the phone", async () => {
+  const t = setup(SWITCH);
+  await t.dialogs.look(id);
+  expect(t.broker.listOpen(id).map((p) => p.dialog)).toEqual([
+    { kind: "modelSwitch", title: "Switch model?" },
+  ]);
+  expect(await t.call("session.send", send())).toEqual({ result: { via: "queued", reason: "dialog" } });
+  t.term.onKey = (key) => {
+    if (key === "down") t.term.cover = SWITCH.replace("❯ 1.", "  1.").replace("  2. No", "❯ 2. No");
+  };
+  await t.answer("No, go back");
+  expect(t.term.keys).toEqual(["down", "enter"]);
+  await t.drain();
+  expect(t.term.typed).toEqual(["Ship it"]);
+});
+
+test("a /model question still drawn just after its Enter raises no card", async () => {
+  const t = setup("");
+  t.term.cover = null;
+  t.term.onType = () => {
+    t.term.cover = SWITCH;
+  };
+  t.term.lingers = true;
+  await t.call("session.send", { sessionId: id, text: "/model sonnet" });
+  expect(t.term.keys.at(-1)).toBe("enter");
+  await t.dialogs.look(id);
+  expect(t.broker.listOpen(id)).toEqual([]);
+});

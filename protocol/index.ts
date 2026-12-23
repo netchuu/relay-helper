@@ -747,7 +747,7 @@ export const HostInfo = z.object({
   latestVersion: z.string().max(40).optional(),
   /** Whether `helper.update` works here: true only for a Homebrew install run by launchd or systemd. Older helpers lack it: the phone offers no update. */
   canUpdate: z.boolean().optional(),
-  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`, `turnStop` (`session.interrupt` checks `turnId`), `pickIds` (`session.model` and `session.permissionMode` take `cmdId`). A phone ignores a name it doesn't know. */
+  /** What this helper does beyond the base protocol: `promptIdTurns`, `rev`, `ledger`, `resume`, `phonePieces`, `attachmentBody`, `turnStop` (`session.interrupt` checks `turnId`), `pickIds` (`session.model` and `session.permissionMode` take `cmdId`), `dialogHold` (`session.send` under a dialog's question is held until it is answered, not refused). A phone ignores a name it doesn't know. */
   capabilities: z.array(z.string().max(50)).max(50).optional(),
 });
 export type HostInfo = z.infer<typeof HostInfo>;

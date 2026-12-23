@@ -14,6 +14,7 @@ import {
   closeScreenDialog,
   coveredScreen,
   readScreen,
+  switchingModel,
 } from "./inject.ts";
 import type { SessionLedger } from "./ledger.ts";
 import { redact } from "./redact.ts";
@@ -49,10 +50,10 @@ export const HOOK_DIALOGS = new Set([
 ]);
 
 /** Dialogs that open as a question for the phone: kinds whose real screen is recorded as a test. */
-const ASKED = new Set(["trust", "mcpServer", "rateLimit", "exitTasks", "confirm"]);
+const ASKED = new Set(["trust", "mcpServer", "rateLimit", "exitTasks", "modelSwitch", "confirm"]);
 
 // The /tasks list is Relay's own tool (the phone's Stop) or the user looking: not a question.
-const NOT_AT_MAC = new Set([...ASKED, "modelSwitch", "tasks"]);
+const NOT_AT_MAC = new Set([...ASKED, "tasks"]);
 
 const TRUST_NOTE = "Claude Code will be able to read, edit, and run files here.";
 const TRUST_EFFECT: Record<string, string> = {
@@ -180,8 +181,8 @@ export class DialogWatcher {
     if (this.d.phoneConnected && !this.d.phoneConnected()) return;
     const now = (this.d.now ?? Date.now)();
     for (const s of this.d.registry.list()) {
-      // Held actions need the screen even while the session counts as working.
-      const held = this.d.held?.(s.id) === true;
+      // Held actions, and an open card answered at the Mac mid-turn, need the screen while it counts as working.
+      const held = this.d.held?.(s.id) === true || !!this.d.broker?.openDialogOf(s.id);
       if (s.status === "working" && !held) {
         if (this.source.get(s.id) === "screen") this.clear(s.id);
         await this.lookLimitWait(s, now);
@@ -239,6 +240,7 @@ export class DialogWatcher {
       return;
     }
     const readAt = this.nowMs();
+    const switching = switchingModel(sessionId);
     try {
       const screen = await (this.d.read ?? readScreen)(session);
       // Unreadable: keep what is known.
@@ -247,7 +249,9 @@ export class DialogWatcher {
       const last = this.closed.get(sessionId);
       if (last && readAt < last.at + CLOSE_SETTLE_MS) return;
       const found = detectDialog(screen);
-      this.syncQuestion(sessionId, found);
+      // A `/model` typed from here answers its own question.
+      const own = found?.kind === "modelSwitch" && (switching || switchingModel(sessionId));
+      this.syncQuestion(sessionId, own ? null : found);
       if (found && !NOT_AT_MAC.has(found.kind)) {
         this.missing.delete(sessionId);
         this.set(sessionId, atMacOf(found), "screen");

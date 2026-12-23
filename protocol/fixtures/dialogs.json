@@ -89,6 +89,35 @@
       "title": "Usage limit reached"
     }
   },
+  "modelSwitch": {
+    "id": "p_switch",
+    "sessionId": "4375b77a-1111-2222-3333-444455556666",
+    "kind": "question",
+    "payload": {
+      "kind": "question",
+      "questions": [
+        {
+          "question": "Your next response will be slower and use more tokens",
+          "options": [
+            {
+              "label": "Yes, switch to Sonnet 5.6"
+            },
+            {
+              "label": "No, go back"
+            }
+          ]
+        }
+      ]
+    },
+    "status": "open",
+    "resolvedBy": null,
+    "createdAt": 1793620000000,
+    "resolvedAt": null,
+    "dialog": {
+      "kind": "modelSwitch",
+      "title": "Switch model?"
+    }
+  },
   "unknownKind": {
     "id": "p_new",
     "sessionId": "4375b77a-1111-2222-3333-444455556666",

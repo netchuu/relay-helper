@@ -27,6 +27,7 @@ export async function hostInfo(): Promise<HostInfo> {
     "ledger",
     "turnStop",
     "pickIds",
+    "dialogHold",
   ];
   const update = updateInfo?.() ?? {};
   return canStartSessions

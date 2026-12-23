@@ -64,6 +64,8 @@ export interface DeliveryResult {
   via: DeliveryRoute;
   /** False when the message was typed but never seen to arrive (terminal: Enter pressed twice; app or editor: no transcript). */
   submitted?: false;
+  /** A `/model` left a question open that wasn't answered here. */
+  modelQuestion?: "asked" | "other";
 }
 
 export class DeliveryError extends Error {}
@@ -274,7 +276,11 @@ export async function deliver(
 ): Promise<DeliveryResult> {
   const why: Why = {};
   try {
-    const res = await deliverVia(session, raw, opts, ops, why);
+    const model = MODEL_COMMAND.exec(raw)?.[1];
+    const res =
+      model === undefined
+        ? await deliverVia(session, raw, opts, ops, why)
+        : await switchModel(session, raw, model, opts, ops, why);
     log.info("send", {
       sessionId: session.id,
       route: res.via,
@@ -516,8 +522,8 @@ function plainOpts(sessionId: string, route: { plainText?: boolean }, ops: TypeO
   };
 }
 
-/** What a `/model` left on the screen: nothing to answer, the cache question answered, or some other question. */
-export type ModelSwitchAnswer = "none" | "confirmed" | "other";
+/** What a `/model` left on the screen: nothing, the cache question answered or left to the person, or another question. */
+export type ModelSwitchAnswer = "none" | "confirmed" | "asked" | "other";
 
 const MODEL_QUESTION = /^\s*Switch model\?\s*$/m;
 const MODEL_QUESTION_YES = /^\s*(?:❯\s*)?1\.\s+Yes, switch to (.+?)\s*$/m;
@@ -533,8 +539,15 @@ function sameModel(asked: string, shown: string): boolean {
   return family !== "" && wanted.includes(family);
 }
 
+/** The screen's words alone: a tmux or Relay host read keeps its colour codes. */
+const plainText = (screen: string) =>
+  screen
+    .split("\n")
+    .map((l) => styledLine(l).text)
+    .join("\n");
+
 function countModelResults(screen: string): number {
-  return [...screen.matchAll(new RegExp(MODEL_DONE.source, "gm"))].length;
+  return [...plainText(screen).matchAll(new RegExp(MODEL_DONE.source, "gm"))].length;
 }
 
 /** How many `Set model` / `Kept model` lines the session's screen shows now; read before `/model` is typed. */
@@ -549,7 +562,7 @@ export async function modelResultsOnScreen(
   return 0;
 }
 
-/** Accepts Claude Code's "Switch model?" for the very model asked; any other question is left ("other"). */
+/** Accepts Claude Code's "Switch model?" for the very model asked; one naming another model is left ("asked"). */
 export async function confirmModelSwitch(
   session: SessionRecord,
   route: DeliveryRoute,
@@ -567,12 +580,12 @@ export async function confirmModelSwitch(
     const screen = (await found.read())?.screen;
     if (screen == null) return "none";
     // Only the bottom of the screen: the history may hold an answered question.
-    const tail = screen.trimEnd().split("\n").slice(-14).join("\n");
+    const tail = plainText(screen).trimEnd().split("\n").slice(-14).join("\n");
     if (MODEL_QUESTION.test(tail)) {
       const yes = MODEL_QUESTION_YES.exec(tail);
-      if (!yes?.[1] || !sameModel(model, yes[1])) return "other";
+      if (!yes?.[1] || !sameModel(model, yes[1])) return "asked";
       const ready = await found.probe();
-      if (!ready || !(await ready.key("enter").catch(() => false))) return "other";
+      if (!ready || !(await ready.key("enter").catch(() => false))) return "asked";
       return "confirmed";
     }
     if (ASKING.test(tail)) return "other";
@@ -585,6 +598,40 @@ export async function confirmModelSwitch(
 /** How long `/model` is watched for its question, and how often the screen is read meanwhile. */
 const MODEL_QUESTION_WAIT_MS = 3000;
 const MODEL_QUESTION_POLL_MS = 250;
+
+const MODEL_COMMAND = /^\s*\/model[ \t]+(\S+)\s*$/;
+
+const switchingUntil = new Map<string, number>();
+/** Until then a read may still show the question just answered. */
+const MODEL_REDRAW_MS = 500;
+
+/** Whether a `/model` typed from here may still answer its own question: the phone isn't asked meanwhile. */
+export const switchingModel = (sessionId: string): boolean =>
+  (switchingUntil.get(sessionId) ?? 0) > Date.now();
+
+/** Types `/model <name>` and answers Claude Code's question about that model, whichever way the command came. */
+async function switchModel(
+  session: SessionRecord,
+  raw: string,
+  model: string,
+  opts: DeliverOptions,
+  ops: TypeOps,
+  why: Why,
+): Promise<DeliveryResult> {
+  switchingUntil.set(session.id, Number.POSITIVE_INFINITY);
+  let answer: ModelSwitchAnswer = "none";
+  try {
+    const before = await modelResultsOnScreen(session, ops);
+    // A command has no prompt hook to wait for, and the question has to be answered at once.
+    const res = await deliverVia(session, raw, { ...opts, submitted: undefined }, ops, why);
+    if (res.submitted !== false)
+      answer = await confirmModelSwitch(session, res.via, model, ops, before).catch(() => "none" as const);
+    return answer === "asked" || answer === "other" ? { ...res, modelQuestion: answer } : res;
+  } finally {
+    if (answer === "confirmed") switchingUntil.set(session.id, Date.now() + MODEL_REDRAW_MS);
+    else switchingUntil.delete(session.id);
+  }
+}
 
 const PROMPT_POLLS = 6;
 const PROMPT_POLL_MS = 250;

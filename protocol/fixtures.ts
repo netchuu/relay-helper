@@ -1626,6 +1626,13 @@ const dialogs = {
     "Stop and wait for the limit to reset",
     "Switch to another model",
   ]),
+  modelSwitch: dialogQuestion(
+    "p_switch",
+    "modelSwitch",
+    "Switch model?",
+    "Your next response will be slower and use more tokens",
+    ["Yes, switch to Sonnet 5.6", "No, go back"],
+  ),
   // A kind this phone doesn't know reads as a plain question.
   unknownKind: dialogQuestion("p_new", "newKind", "Something new", "Pick one", ["A", "B"]),
   opened: RelayEvent.parse({

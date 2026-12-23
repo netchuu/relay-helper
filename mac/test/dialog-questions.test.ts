@@ -320,3 +320,29 @@ test("a permission prompt opened at idle puts the session to working when it clo
   broker.close(prompt.id, "phone");
   expect(registry.get("tq")?.status).toBe("working");
 });
+
+test("a card answered at the computer closes while the session counts as working", async () => {
+  const db = openDb(":memory:");
+  const events = new EventLog(db);
+  const broker = new Broker(db, events);
+  let screen = trustScreen(0);
+  let status: SessionRecord["status"] = "waiting";
+  let now = Date.now();
+  const w = new DialogWatcher({
+    registry: { get: () => ({ ...SESSION, status }), list: () => [{ ...SESSION, status }], publish() {} },
+    events,
+    broker,
+    read: async () => screen,
+    now: () => now,
+  });
+  await w.look("tq");
+  expect(broker.listOpen("tq")).toHaveLength(1);
+  status = "working";
+  screen = PROMPT;
+  // Two rounds: one read can catch a redraw.
+  for (let round = 0; round < 2; round++) {
+    now += 60_000;
+    await w.tick();
+  }
+  expect(broker.listOpen("tq")).toEqual([]);
+});

@@ -130,14 +130,10 @@ describe("the model question at the computer", () => {
     expect(log).toEqual(["type /model opus", "enter"]);
   });
 
-  test("a question about another model is left alone", async () => {
+  test("a question about another model is left for the phone", async () => {
     const { rpc, log } = setup(QUESTION);
-    const out = await rpc("session.model", { sessionId: "s1", model: "opus" }, "phone");
-    expect(out).toEqual({
-      error: {
-        code: "conflict",
-        message: "Claude Code is asking something else. Answer it, then try again.",
-      },
+    expect(await rpc("session.model", { sessionId: "s1", model: "opus" }, "phone")).toEqual({
+      result: { via: "iterm" },
     });
     expect(log).toEqual(["type /model opus"]);
   });
@@ -161,5 +157,37 @@ describe("the model question at the computer", () => {
     const { rpc, log } = setup(QUESTION);
     await rpc("session.model", { sessionId: "s1", effort: "low" }, "phone");
     expect(log).toEqual(["type /effort low"]);
+  });
+});
+
+describe("a /model typed in the phone's message box", () => {
+  const QUESTION_NOW = screen("claude-2.1.357-switch-model-question.txt");
+
+  test("is answered Yes like the picker's", async () => {
+    const { rpc, log } = setup(QUESTION_NOW);
+    expect(await rpc("session.send", { sessionId: "s1", text: "/model sonnet" }, "phone")).toEqual({
+      result: { via: "iterm" },
+    });
+    expect(log).toEqual(["type /model sonnet", "enter"]);
+  });
+
+  test("a question about another model is left, and the message isn't an error", async () => {
+    const { rpc, log } = setup(QUESTION_NOW);
+    expect(await rpc("session.send", { sessionId: "s1", text: "/model opus" }, "phone")).toEqual({
+      result: { via: "iterm" },
+    });
+    expect(log).toEqual(["type /model opus"]);
+  });
+
+  test("the question is read through the terminal's colour codes", async () => {
+    const { rpc, log } = setup(screen("claude-2.1.357-switch-model-question-styled.txt"));
+    await rpc("session.send", { sessionId: "s1", text: "/model sonnet" }, "phone");
+    expect(log).toEqual(["type /model sonnet", "enter"]);
+  });
+
+  test("other text that starts with /model answers nothing", async () => {
+    const { rpc, log } = setup(QUESTION_NOW);
+    await rpc("session.send", { sessionId: "s1", text: "/model sonnet is slow, why?" }, "phone");
+    expect(log).toEqual(["type /model sonnet is slow, why?"]);
   });
 });
